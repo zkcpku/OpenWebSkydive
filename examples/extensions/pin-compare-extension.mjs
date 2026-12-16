@@ -44,7 +44,20 @@ export default defineDuplexExtension((bus) => {
         { coordSpace: "pixel" }
       );
       ctx.vfs.append("pins.md", `- @(${params.x},${params.y}) ${params.note}`);
+      ctx.events.emit("pin:added", { x: params.x, y: params.y, note: params.note });
       return `Pinned "${params.note}" to pins.md`;
+    },
+  });
+
+  bus.registerCommand("pins", {
+    description: "Show or clear comparison notes in pins.md (/pins [clear])",
+    handler: (args, ctx) => {
+      if (args.trim().toLowerCase() === "clear") {
+        ctx.vfs.write("pins.md", "");
+        return "Cleared pins.md";
+      }
+      const raw = ctx.vfs.readRaw("pins.md")?.trim();
+      return raw || "(pins.md is empty)";
     },
   });
 

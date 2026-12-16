@@ -178,6 +178,18 @@ export async function startOmniGatewayServer(
           return;
         }
 
+        if (req.method === "POST" && reqUrl.pathname === "/api/commands") {
+          const body = await readJsonBody(req);
+          if (typeof body.command !== "string" || !body.command.trim()) {
+            sendJson(res, 400, { ok: false, error: "Missing non-empty 'command' string" });
+            return;
+          }
+          const target = resolveSession(body.sessionId);
+          const out = await target.executeCommand(body.command);
+          sendJson(res, 200, { ok: true, sessionId: target.id, ...out });
+          return;
+        }
+
         if (req.method === "POST" && reqUrl.pathname === "/api/dsl") {
           const body = await readJsonBody(req);
           if (typeof body.dsl !== "string" || !body.dsl.trim()) {

@@ -172,6 +172,19 @@ export class BrowserOmniRuntime {
     return this.kernel.diagnostics();
   }
 
+  getCommands() {
+    return this.kernel.getCommands();
+  }
+
+  async executeCommand(rawInput: string) {
+    const prevMutations = this.vfs.mutationCount;
+    const res = await this.kernel.executeCommand(rawInput);
+    if (this.vfs.mutationCount !== prevMutations) {
+      this.emitVfsUpdate();
+    }
+    return res;
+  }
+
   /**
    * Mounts an additional `DuplexExtension` onto the live BrowserOmniRuntime kernel
    * (zero downtime, preserves VFS, epoch, and active streams).

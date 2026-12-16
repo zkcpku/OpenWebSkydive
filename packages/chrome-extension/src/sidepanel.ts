@@ -1012,8 +1012,11 @@ async function handleSlashCommand(cmdLine: string): Promise<boolean> {
 
   if (cmd === "/extensions" || cmd === "/ext") {
     const localDiag = runtime?.getDuplexDiagnostics();
+    const cmdList = localDiag?.commands?.length
+      ? localDiag.commands.map((c) => `/${c}`).join(", ")
+      : "—";
     let msg = localDiag
-      ? `[DuplexBus epoch=#${localDiag.epoch}] extensions=[${localDiag.extensions.join(", ")}] verbs=[${localDiag.customVerbs.join(", ") || "core-33"}] valves=${localDiag.valveCalls} (mean=${localDiag.meanValveUs}µs, max=${localDiag.maxValveUs}µs) tapErrors=${localDiag.tapErrors}`
+      ? `[DuplexBus epoch=#${localDiag.epoch}] extensions=[${localDiag.extensions.join(", ")}] verbs=[${localDiag.customVerbs.join(", ") || "core-33"}] commands=[${cmdList}] valves=${localDiag.valveCalls} (mean=${localDiag.meanValveUs}µs, max=${localDiag.maxValveUs}µs) tapErrors=${localDiag.tapErrors}`
       : "[DuplexBus] Session not connected yet.";
     if (modeSelect.value === "gateway-bridge") {
       const httpBase = deriveGatewayHttpBase(gatewayInput.value);
@@ -1063,6 +1066,40 @@ async function handleSlashCommand(cmdLine: string): Promise<boolean> {
   if (cmd === "/preempt" || cmd === "/stop") {
     preemptBtn.click();
     return true;
+  }
+
+  // Dispatch extension-registered `/command` (`bus.registerCommand`) locally or on Gateway
+  if (runtime) {
+    const localRes = await runtime.executeCommand(cmdLine);
+    if (localRes.handled) {
+      const text = `[/${localRes.name}] ${localRes.output ?? "OK"}`;
+      appendChatLog("system", text);
+      appendDslLog(text, "ready");
+      return true;
+    }
+  }
+  if (modeSelect.value === "gateway-bridge") {
+    const httpBase = deriveGatewayHttpBase(gatewayInput.value);
+    if (httpBase) {
+      try {
+        const resp = await fetch(`${httpBase}/api/commands`, {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ command: cmdLine }),
+        });
+        if (resp.ok) {
+          const gwRes = (await resp.json()) as { handled?: boolean; name?: string; output?: string };
+          if (gwRes.handled) {
+            const text = `[/${gwRes.name}] ${gwRes.output ?? "OK"}`;
+            appendChatLog("system", text);
+            appendDslLog(text, "ready");
+            return true;
+          }
+        }
+      } catch {
+        // Ignore if bridge lacks /api/commands
+      }
+    }
   }
 
   return false;

@@ -1,4 +1,10 @@
-import { DuplexKernelEngine } from "@openskydive/duplex-core";
+import {
+  DuplexKernelEngine,
+  type DuplexCommandInfo,
+  type DuplexCommandResult,
+  type DuplexCommandSpec,
+  type DuplexEventBus,
+} from "@openskydive/duplex-core";
 import {
   ContextWindowLedger,
 } from "./context-window.js";
@@ -161,6 +167,8 @@ export interface DuplexHookContext {
   readonly ledger: ContextWindowLedger;
   readonly timing: AVASTimingProfiler;
   readonly state: Map<string, unknown>;
+  /** Reload-safe inter-extension pub/sub bus (`pi.events` counterpart). */
+  readonly events: DuplexEventBus;
   readonly activeTasks: Map<string, SpokenTaskState>;
   readonly latestFrame: DuplexFramePercept | null;
   readonly lastUserIntentText: string;
@@ -245,6 +253,8 @@ export type PreemptListener = (
 export interface DuplexExtensionAPI {
   /** Assign a human-readable identifier for diagnostics and hot-reload. */
   name: (extensionName: string) => void;
+  /** Reload-safe inter-extension pub/sub bus (`pi.events` counterpart). */
+  readonly events: DuplexEventBus;
   /** Synchronous sensory filter (`< 1 ms`) on the afferent stream `S_in(t)`. Return `null` to drop/shield. */
   onPercept: (filter: PerceptFilter) => void;
   /** Strictly synchronous (`< 0.1 ms`, ZERO `await`) motor valve on `S_out(t)`. */
@@ -255,6 +265,8 @@ export interface DuplexExtensionAPI {
   registerVerb: <TParams extends Record<string, unknown> = Record<string, unknown>>(
     spec: DuplexVerbSpec<TParams>
   ) => void;
+  /** Register an interactive `/command` (`pi.registerCommand` counterpart). */
+  registerCommand: (name: string, spec: DuplexCommandSpec<DuplexHookContext>) => void;
   /** Compose compact domain guidelines into the system prompt. */
   onPrompt: (mutator: PromptMutator) => void;
   /** Synchronous cleanup hook fired immediately when causal `epoch` advances. */
@@ -307,6 +319,7 @@ export interface DuplexDiagnostics {
   batchSeq: number;
   extensions: string[];
   customVerbs: string[];
+  commands: string[];
   valveCalls: number;
   maxValveUs: number;
   meanValveUs: number;
@@ -341,6 +354,7 @@ export class DuplexAgent {
   readonly ledger: ContextWindowLedger;
   readonly timing = new AVASTimingProfiler();
   readonly state: Map<string, unknown>;
+  readonly events: DuplexEventBus;
   readonly activeTasks = new Map<string, SpokenTaskState>();
 
   private readonly parser: StreamingDslParser;
@@ -364,6 +378,7 @@ export class DuplexAgent {
         this.opts.onTapError?.(channel as TapChannel, err, extName),
     });
     this.state = this.kernel.state;
+    this.events = this.kernel.events;
     this.ledger = new ContextWindowLedger(
       opts.ledgerOptions ?? { maxWindowTokens: 16_384, contextResetPercent: 0.8 }
     );
@@ -407,6 +422,7 @@ export class DuplexAgent {
     this.kernel.mountExtension(fallbackName || extension.name, (reg) => {
       extension({
         name: reg.setName,
+        events: reg.events,
         onPercept: reg.addFilter,
         onImpulse: reg.addValve,
         tap: reg.addTap,
@@ -418,11 +434,20 @@ export class DuplexAgent {
           this.customVerbs.set(key, spec);
           this.parser.registerVerb(spec);
         },
+        registerCommand: reg.addCommand,
         onPrompt: reg.addPromptMutator,
         onPreempt: reg.addPreemptListener,
       });
     });
     return this;
+  }
+
+  getCommands(): DuplexCommandInfo[] {
+    return this.kernel.getCommands();
+  }
+
+  executeCommand(rawInput: string): Promise<DuplexCommandResult> {
+    return this.kernel.executeCommand(rawInput, this.createHookContext(this.kernel.epoch));
   }
 
   /**
@@ -463,6 +488,7 @@ export class DuplexAgent {
       ledger: this.ledger,
       timing: this.timing,
       state: this.state,
+      events: this.events,
       activeTasks: this.activeTasks,
       latestFrame: this.currentFrame,
       lastUserIntentText: this.recentUserIntentText,
@@ -913,6 +939,7 @@ export class DuplexAgent {
       batchSeq: this.currentBatchSeq,
       extensions: k.extensions,
       customVerbs: Array.from(this.customVerbs.keys()),
+      commands: k.commands,
       valveCalls: k.valveCalls,
       maxValveUs: k.maxValveUs,
       meanValveUs: k.meanValveUs,

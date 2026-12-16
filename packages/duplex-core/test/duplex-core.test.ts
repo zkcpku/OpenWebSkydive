@@ -272,5 +272,28 @@ test("Domain 3 (Stream Concurrency Torture): 1-byte chunk <think> splits & concu
     { kind: "overlay", label: "badge:pin" },
     { kind: "type", text: "a < b" },
   ]);
+
+  // Verify `bus.events` reload-safe pub/sub + `bus.registerCommand` (`pi` parity)
+  let eventHits = 0;
+  const cmdAndEventExt = defineCoreExtension<unknown, Action>((b) => {
+    b.name("pi:events-and-cmd");
+    b.events.on("custom:ping", () => {
+      eventHits += 1;
+    });
+    b.registerCommand("ping", {
+      description: "Emit custom:ping event",
+      handler: (args, ctx) => {
+        ctx.events.emit("custom:ping", { args });
+        return `pong:${args}`;
+      },
+    });
+  });
+
+  bus.reloadExtensions([ext, cmdAndEventExt]);
+  bus.reloadExtensions([ext, cmdAndEventExt]); // Reload twice to prove old event listeners don't leak!
+  const cmdRes = await bus.executeCommand("/ping fast");
+  assert.equal(cmdRes.handled, true);
+  assert.equal(cmdRes.output, "pong:fast");
+  assert.equal(eventHits, 1, "Reload-safe DuplexEventBus cleaned up prior listeners (exact 1 hit)");
 });
 

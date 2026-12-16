@@ -640,7 +640,7 @@ test("OmniGateway E2E: loads ESM DuplexExtension (-e), injects custom DSL verb +
   }
 });
 
-test("Examples gallery: composes pin-compare, domain-reflex, and flight-recorder ESM extensions cleanly", async () => {
+test("Examples gallery: composes pin-compare, domain-reflex, flight-recorder, and guide-mode ESM extensions cleanly", async () => {
   const __dirname = path.dirname(fileURLToPath(import.meta.url));
   const extDir = path.resolve(__dirname, "../../../../examples/extensions");
   const loaded = await loadDuplexExtensions(
@@ -648,12 +648,14 @@ test("Examples gallery: composes pin-compare, domain-reflex, and flight-recorder
       path.join(extDir, "pin-compare-extension.mjs"),
       path.join(extDir, "domain-reflex-extension.mjs"),
       path.join(extDir, "flight-recorder-extension.mjs"),
+      path.join(extDir, "guide-mode-extension.mjs"),
     ],
     { autoDiscover: false }
   );
-  assert.equal(loaded.extensions.length, 3);
+  assert.equal(loaded.extensions.length, 4);
 
   const emittedKinds: string[] = [];
+  const pubsubEvents: string[] = [];
   const kernel = new DuplexAgent({
     coordSpace: "pixel",
     viewportWidth: 1280,
@@ -665,6 +667,10 @@ test("Examples gallery: composes pin-compare, domain-reflex, and flight-recorder
       }
     },
   });
+  kernel.events.on<{ enabled: boolean }>("guide:toggled", (p) =>
+    pubsubEvents.push(`guide:${p.enabled}`)
+  );
+  kernel.events.on<{ note: string }>("pin:added", (p) => pubsubEvents.push(`pin:${p.note}`));
 
   kernel.ingestPercept({
     kind: "frame",
@@ -698,13 +704,35 @@ test("Examples gallery: composes pin-compare, domain-reflex, and flight-recorder
   assert.ok(emittedKinds.includes("label"));
 
   // 3. Checkout transmutation + Flight Recorder Tap side-channel
-  kernel.feedTokens("click 640,480\n", { groundingCaptureTs: 1000 });
+  kernel.feedTokens("pin 300,420 : Studio Display\nclick 640,480\n", { groundingCaptureTs: 1000 });
   await new Promise((r) => setTimeout(r, 20));
   const ring = (kernel.state.get("flightRing") as string[]) ?? [];
   assert.ok(
     ring.some((line) => line.includes('"kind":"confirm"') && line.includes('"rewrittenFrom":"click"')),
     "Flight recorder tap captured checkout click -> confirm transmutation asynchronously"
   );
+
+  // 4. Slash commands (`/pins` & `/guide on` — Full-Duplex counterpart to `pi` `plan-mode`)
+  const pinsOut = await kernel.executeCommand("/pins");
+  assert.match(pinsOut.output ?? "", /Studio Display/);
+
+  kernel.ingestPercept({
+    kind: "frame",
+    frameSeq: 2,
+    captureTs: 1200,
+    tabGeneration: 1,
+    width: 1280,
+    height: 800,
+    jpegBase64: "BBB=",
+    url: "https://news.example.com/feed",
+    title: "News Feed",
+  });
+  const guideOn = await kernel.executeCommand("/guide on");
+  assert.match(guideOn.output ?? "", /Guide Mode ON/);
+  const guidedClick = kernel.feedTokens("click 500,320\n", { groundingCaptureTs: 1200 });
+  const circleUpd = guidedClick.updates.find((u) => u.op === "ready");
+  assert.equal(circleUpd?.command?.kind, "circle", "Guide Mode transmuted autonomous click -> visual circle highlight");
+  assert.deepEqual(pubsubEvents, ["pin:Studio Display", "guide:true"]);
 });
 
 

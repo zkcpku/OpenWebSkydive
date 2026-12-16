@@ -166,6 +166,15 @@ export class SkydiveGatewaySession {
     return this.kernel.diagnostics();
   }
 
+  async executeCommand(rawInput: string) {
+    const prevMutations = this.kernel.vfs.mutationCount;
+    const res = await this.kernel.executeCommand(rawInput);
+    if (this.kernel.vfs.mutationCount !== prevMutations) {
+      this.broadcastVfsSnapshot();
+    }
+    return res;
+  }
+
   private send(event: GatewayToClientEvent): void {
     if (this.ws.readyState === this.ws.OPEN) {
       this.ws.send(JSON.stringify(event));

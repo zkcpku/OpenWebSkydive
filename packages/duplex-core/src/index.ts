@@ -102,9 +102,34 @@ export interface CoreTapMap<TPercept, TAction, TPreview = unknown> {
 
 export type CoreTapChannel = keyof CoreTapMap<any, any, any>;
 
+export interface DuplexEventBus {
+  /** Subscribe to an inter-extension event (`pi.events.on` counterpart). Returns an unsubscribe function. */
+  on<TPayload = unknown>(event: string, handler: (payload: TPayload) => void): () => void;
+  /** Emit an inter-extension event synchronously (`pi.events.emit` counterpart). */
+  emit<TPayload = unknown>(event: string, payload?: TPayload): void;
+}
+
+export interface DuplexCommandSpec<TContext> {
+  description?: string;
+  handler: (args: string, ctx: TContext) => string | void | Promise<string | void>;
+}
+
+export interface DuplexCommandInfo {
+  name: string;
+  description?: string;
+  extension: string;
+}
+
+export interface DuplexCommandResult {
+  handled: boolean;
+  name: string;
+  output?: string;
+}
+
 export interface CoreBusContext<TPercept, TAction, TPreview = unknown> {
   readonly epoch: number;
   readonly state: Map<string, unknown>;
+  readonly events: DuplexEventBus;
   preempt: (reason: string) => CorePreemptEvent<TAction, TPreview>;
   injectPercept: (percept: TPercept, opts?: { allowAcrossEpochs?: boolean }) => {
     accepted: boolean;
@@ -121,6 +146,8 @@ export interface CoreEffectContext<TPercept, TAction, TPreview = unknown>
 
 export interface CoreExtensionAPI<TPercept, TAction, TPreview = unknown> {
   name: (extensionName: string) => void;
+  /** Reload-safe inter-extension pub/sub bus (`pi.events` counterpart). */
+  readonly events: DuplexEventBus;
   onPercept: (
     filter: (
       percept: TPercept,
@@ -142,6 +169,11 @@ export interface CoreExtensionAPI<TPercept, TAction, TPreview = unknown> {
   ) => void;
   registerVerb: <TParams = Record<string, unknown>>(
     spec: CoreVerbSpec<TAction, TPercept, TPreview, TParams>
+  ) => void;
+  /** Register an interactive `/command` (`pi.registerCommand` counterpart, cleared/rebound cleanly on `/reload`). */
+  registerCommand: (
+    name: string,
+    spec: DuplexCommandSpec<CoreBusContext<TPercept, TAction, TPreview>>
   ) => void;
   onPrompt: (
     mutator: (prompt: string, ctx: CoreBusContext<TPercept, TAction, TPreview>) => string
@@ -453,6 +485,7 @@ export interface DuplexKernelEngineOptions {
 export interface DuplexKernelStats {
   epoch: number;
   extensions: string[];
+  commands: string[];
   valveCalls: number;
   meanValveUs: number;
   maxValveUs: number;
@@ -481,7 +514,10 @@ export class DuplexKernelEngine<
 > {
   private currentEpoch = 1;
   readonly state = new Map<string, unknown>();
+  readonly events: DuplexEventBus;
 
+  private readonly eventMap = new Map<string, Set<(payload: any) => void>>();
+  private extensionEventCleanups: Array<() => void> = [];
   private extensionNames: string[] = [];
   private filters: Array<{
     ext: string;
@@ -496,6 +532,10 @@ export class DuplexKernelEngine<
     channel: string;
     fn: (payload: any, ctx: TContext) => void | Promise<void>;
   }> = [];
+  private commands = new Map<
+    string,
+    { ext: string; description?: string; handler: (args: string, ctx: TContext) => string | void | Promise<string | void> }
+  >();
   private promptMutators: Array<{
     ext: string;
     fn: (prompt: string, ctx: TContext) => string;
@@ -513,6 +553,26 @@ export class DuplexKernelEngine<
 
   constructor(opts: DuplexKernelEngineOptions = {}) {
     this.opts = opts;
+    this.events = {
+      on: (event, handler) => {
+        let set = this.eventMap.get(event);
+        if (!set) {
+          set = new Set();
+          this.eventMap.set(event, set);
+        }
+        set.add(handler);
+        return () => {
+          set?.delete(handler);
+        };
+      },
+      emit: (event, payload) => {
+        const set = this.eventMap.get(event);
+        if (!set) return;
+        for (const fn of [...set]) {
+          fn(payload);
+        }
+      },
+    };
   }
 
   get epoch(): number {
@@ -529,24 +589,46 @@ export class DuplexKernelEngine<
     fallbackName: string | undefined,
     mountFn: (reg: {
       setName: (name: string) => void;
+      events: DuplexEventBus;
       addFilter: (fn: (percept: TPercept, ctx: TContext) => TPercept | null | undefined) => void;
       addValve: (fn: (impulse: TImpulse, ctx: TContext) => CoreValveDecision<TCommand>) => void;
       addTap: <K extends keyof TTapMap & string>(
         channel: K,
         fn: (payload: TTapMap[K], ctx: TContext) => void | Promise<void>
       ) => void;
+      addCommand: (name: string, spec: DuplexCommandSpec<TContext>) => void;
       addPromptMutator: (fn: (prompt: string, ctx: TContext) => string) => void;
       addPreemptListener: (fn: (evt: TPreempt, ctx: TContext) => void) => void;
     }) => void
   ): string {
     let extName = fallbackName || `ext_${this.extensionNames.length + 1}`;
+    const scopedEvents: DuplexEventBus = {
+      on: (event, handler) => {
+        const off = this.events.on(event, handler);
+        this.extensionEventCleanups.push(off);
+        return off;
+      },
+      emit: (event, payload) => this.events.emit(event, payload),
+    };
     mountFn({
       setName: (n) => {
         if (n.trim()) extName = n.trim();
       },
+      events: scopedEvents,
       addFilter: (fn) => this.filters.push({ ext: extName, fn }),
       addValve: (fn) => this.valves.push({ ext: extName, fn }),
       addTap: (channel, fn) => this.taps.push({ ext: extName, channel, fn }),
+      addCommand: (name, spec) => {
+        const clean = name.trim().replace(/^\/+/, "").toLowerCase();
+        if (!clean || /\s/.test(clean)) {
+          throw new Error(`Invalid Duplex command "${name}": command name must be a single token.`);
+        }
+        this.commands.set(clean, {
+          ext: extName,
+          description: spec.description,
+          handler: spec.handler,
+        });
+      },
       addPromptMutator: (fn) => this.promptMutators.push({ ext: extName, fn }),
       addPreemptListener: (fn) => this.preemptListeners.push({ ext: extName, fn }),
     });
@@ -555,12 +637,39 @@ export class DuplexKernelEngine<
   }
 
   clearExtensions(): void {
+    for (const off of this.extensionEventCleanups) off();
+    this.extensionEventCleanups = [];
     this.extensionNames = [];
     this.filters = [];
     this.valves = [];
     this.taps = [];
+    this.commands.clear();
     this.promptMutators = [];
     this.preemptListeners = [];
+  }
+
+  getCommands(): DuplexCommandInfo[] {
+    return Array.from(this.commands.entries()).map(([name, entry]) => ({
+      name,
+      description: entry.description,
+      extension: entry.ext,
+    }));
+  }
+
+  async executeCommand(rawInput: string, ctx: TContext): Promise<DuplexCommandResult> {
+    const trimmed = rawInput.trim().replace(/^\/+/, "");
+    if (!trimmed) return { handled: false, name: "" };
+    const spaceIdx = trimmed.search(/\s/);
+    const name = (spaceIdx === -1 ? trimmed : trimmed.slice(0, spaceIdx)).toLowerCase();
+    const args = spaceIdx === -1 ? "" : trimmed.slice(spaceIdx + 1).trim();
+    const entry = this.commands.get(name);
+    if (!entry) return { handled: false, name };
+    const out = await entry.handler(args, ctx);
+    return {
+      handled: true,
+      name,
+      output: typeof out === "string" ? out : undefined,
+    };
   }
 
   runFilters(
@@ -652,6 +761,7 @@ export class DuplexKernelEngine<
     return {
       epoch: this.currentEpoch,
       extensions: [...this.extensionNames],
+      commands: [...this.commands.keys()],
       valveCalls: this.valveCalls,
       meanValveUs:
         this.valveCalls > 0 ? Number((this.totalValveUs / this.valveCalls).toFixed(2)) : 0,
@@ -690,6 +800,7 @@ export class DuplexBus<TPercept, TAction, TPreview = unknown> {
     CoreBusContext<TPercept, TAction, TPreview>
   >;
   readonly state: Map<string, unknown>;
+  readonly events: DuplexEventBus;
   readonly parser: PrefixVerbStreamParser<TAction, TPreview>;
   private readonly opts: DuplexBusOptions<TPercept, TAction, TPreview>;
   private verbSpecs = new Map<string, CoreVerbSpec<TAction, TPercept, TPreview, any>>();
@@ -700,6 +811,7 @@ export class DuplexBus<TPercept, TAction, TPreview = unknown> {
       onTapError: (ch, err, ext) => opts.onTapError?.(ch as CoreTapChannel, err, ext),
     });
     this.state = this.kernel.state;
+    this.events = this.kernel.events;
     this.parser = new PrefixVerbStreamParser<TAction, TPreview>(opts.idPrefix ?? "act");
     if (opts.extensions) {
       for (const ext of opts.extensions) this.use(ext);
@@ -714,6 +826,7 @@ export class DuplexBus<TPercept, TAction, TPreview = unknown> {
     this.kernel.mountExtension(fallbackName || ext.name, (reg) => {
       ext({
         name: reg.setName,
+        events: reg.events,
         onPercept: reg.addFilter,
         onImpulse: reg.addValve,
         tap: reg.addTap,
@@ -721,11 +834,20 @@ export class DuplexBus<TPercept, TAction, TPreview = unknown> {
           this.verbSpecs.set(spec.verb.trim().toLowerCase(), spec);
           this.parser.registerVerb(spec);
         },
+        registerCommand: reg.addCommand,
         onPrompt: reg.addPromptMutator,
         onPreempt: reg.addPreemptListener,
       });
     });
     return this;
+  }
+
+  getCommands(): DuplexCommandInfo[] {
+    return this.kernel.getCommands();
+  }
+
+  executeCommand(rawInput: string): Promise<DuplexCommandResult> {
+    return this.kernel.executeCommand(rawInput, this.createContext(this.kernel.epoch));
   }
 
   reloadExtensions(extensions: CoreExtension<TPercept, TAction, TPreview>[]): this {
@@ -740,6 +862,7 @@ export class DuplexBus<TPercept, TAction, TPreview = unknown> {
     return {
       epoch: boundEpoch,
       state: this.state,
+      events: this.events,
       preempt: (reason) => this.preempt(reason),
       injectPercept: (percept, opts) => {
         if (!opts?.allowAcrossEpochs && boundEpoch !== this.kernel.epoch) {
