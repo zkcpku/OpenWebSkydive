@@ -171,8 +171,28 @@ async function startMlxOmniServer(port) {
     }
   );
 
+  const killChild = () => {
+    if (proc.exitCode === null && !proc.killed) {
+      try {
+        proc.kill("SIGTERM");
+      } catch {}
+    }
+  };
+  process.once("exit", killChild);
+  process.once("SIGINT", () => {
+    killChild();
+    process.exit(130);
+  });
+  process.once("SIGTERM", () => {
+    killChild();
+    process.exit(143);
+  });
+
   await new Promise((resolve, reject) => {
-    const timer = setTimeout(() => reject(new Error("Timed out starting MLX Omni server")), 90_000);
+    const timer = setTimeout(() => {
+      killChild();
+      reject(new Error("Timed out starting MLX Omni server"));
+    }, 90_000);
     const onData = (chunk) => {
       const txt = chunk.toString();
       process.stdout.write(txt);
