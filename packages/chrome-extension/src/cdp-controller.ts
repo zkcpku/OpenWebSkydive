@@ -435,9 +435,9 @@ export class CdpTabController {
     maxHeight: number;
     quality: number;
   } {
-    const boundW = this.visionScale === "turbo" ? 960 : 1280;
-    const boundH = this.visionScale === "turbo" ? 680 : 900;
-    const quality = this.visionScale === "turbo" ? 62 : 68;
+    const boundW = this.visionScale === "turbo" ? 1280 : 1600;
+    const boundH = this.visionScale === "turbo" ? 860 : 1080;
+    const quality = this.visionScale === "turbo" ? 80 : 88;
     const targetScale = Math.min(1, boundW / Math.max(1, cssW), boundH / Math.max(1, cssH));
     return {
       targetScale,

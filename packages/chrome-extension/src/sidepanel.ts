@@ -359,7 +359,7 @@ function applyQuickPreset(presetId: string): void {
       endpointInput.value = "ws://127.0.0.1:8099/v1/realtime?duplex=1";
       modelInput.value = "mlx-community/Qwen3-VL-4B-Instruct-4bit";
       coordSelect.value = "norm1000";
-      visionScaleSelect.value = "turbo";
+      visionScaleSelect.value = "hd";
       if (speechStrategySelect) speechStrategySelect.value = "co-speech";
       zeroThinkChk.checked = true;
       break;
@@ -584,6 +584,9 @@ async function loadSettings(): Promise<void> {
         /qwen3-vl|qwen2\.5-vl|qwen3\.5|qwen.*omni|minicpm|gemini/i.test(modelInput.value))
     ) {
       coordSelect.value = "norm1000";
+      if (endpointInput.value.includes(":8099") && /qwen3-vl/i.test(modelInput.value)) {
+        visionScaleSelect.value = "hd";
+      }
       saveSettings();
     }
   }

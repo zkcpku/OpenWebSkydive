@@ -334,6 +334,7 @@ export class BrowserOmniRuntime {
       };
 
       ws.onmessage = (ev) => {
+        this.lastUnconsumedAudioSince = 0;
         let msg: any;
         try {
           msg = JSON.parse(String(ev.data));
@@ -512,6 +513,7 @@ export class BrowserOmniRuntime {
       };
 
       ws.onmessage = (ev) => {
+        this.lastUnconsumedAudioSince = 0;
         let msg: any;
         try {
           msg = JSON.parse(String(ev.data));
@@ -736,17 +738,22 @@ export class BrowserOmniRuntime {
       this.timing.onUserSubmit(this.turnStartWallMs);
     }
 
-    // 30s unconsumed microphone audio watchdog
+    // 30s unconsumed speech watchdog (only tracks active speech unacknowledged by backend; resets on silence or any backend event)
     const nowWall = Date.now();
-    if (this.lastUnconsumedAudioSince === 0) {
-      this.lastUnconsumedAudioSince = nowWall;
-    } else if (nowWall - this.lastUnconsumedAudioSince > 30_000) {
-      this.lastUnconsumedAudioSince = nowWall;
-      this.onEvent({
-        type: "error",
-        code: "audio_watchdog_timeout",
-        message: "TC has not consumed 30 seconds of microphone audio. Clear buffer or reconnect.",
-      });
+    if (rms >= 0.024) {
+      if (this.lastUnconsumedAudioSince === 0) {
+        this.lastUnconsumedAudioSince = nowWall;
+      } else if (nowWall - this.lastUnconsumedAudioSince > 45_000) {
+        this.lastUnconsumedAudioSince = nowWall;
+        this.onEvent({
+          type: "error",
+          code: "audio_watchdog_timeout",
+          message: "Backend has not acknowledged active speech for 45s. Check connection or reconnect.",
+        });
+      }
+    } else if (this.lastUnconsumedAudioSince > 0 && nowWall - this.lastUnconsumedAudioSince < 4000) {
+      // Short silence after brief noise without speech turn: disarm watchdog
+      this.lastUnconsumedAudioSince = 0;
     }
 
     if (this.opts.mode === "direct-vllm-omni") {
