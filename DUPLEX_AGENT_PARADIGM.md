@@ -68,20 +68,22 @@ JSON Tool Call 将模型视为“发 RPC 请求的客户端”，而全双工 Ag
 | **`bus.onPercept(filter)`** | 传入流 $S_{\text{in}}(t)$ | 同步 `< 1 ms`；返回 `null` 即刻丢弃 | **传入滤镜**：密码库/无痕页屏蔽（`vaultShield`）、FNV-1a 静态帧去重（`frameDedupe`）、同音词纠偏、「不对/停一下」`0 ms` 反射式打断（`bargeInReflex`） |
 | **`bus.onImpulse(valve)`** | 传出流 $S_{\text{out}}(t)$ | **严格同步 `< 0.1 ms`**（运行时检测到返回 `Promise` 直接抛 `TypeError`） | **传出阀门**：安全拦截（`block`）或**动作嬗变（`rewrite`）**——例如结账页不挂起流等待确认，而是把瞬时 `click 820,740` 实时改写为时间态指令 `confirm 4000 820,740` |
 | **`bus.tap(channel, fn)`** | 旁路隔离通道 | `queueMicrotask` 异步调度 + `try/catch` 异常隔离 | **旁路探针**：订阅 `percept` / `impulse` / `preempt` / `verb_result`；即使日志落盘慢 100ms 或远端上报抛错，对主干流的延迟影响严格为 **`0 ms`** |
-| **`bus.registerVerb(spec)`** | 双向感觉—运动环 | 同步解析 `< 0.05 ms` + 纪元围栏保护的双向 `execute` | **单行双向新动词**（对标 `pi.registerTool`）：用 1 行语法（约 8 Token）同时注册增量解析器、`preview` 预飞坐标、系统提示词与 EBNF 语法；执行器既可通过 `ctx.emitDsl(...)` 向传出流 $S_{\text{out}}(t)$ 派生复合视觉/运动指令（依然经由 `onImpulse` 安全阀门审查），也可将结果作为 `feedback` 事件流回 $S_{\text{in}}(t)$ |
-| **`bus.registerCommand(name, spec)`** | 交互控制面 | 按需触发（零推理轮次开销） | **扩展斜杠命令**（对标 `pi.registerCommand`）：在 Chrome 侧边栏输入框或网关 `/api/commands` 直接执行 `/pins`、`/guide on` 等指令，随 `/reload` 自动重绑 |
+| **`bus.registerVerb(spec)`** | 双向感觉—运动环 | 同步解析 `< 0.05 ms` + 纪元围栏保护的双向 `execute` | **单行双向新动词与内置动词覆写**（对标 `pi.registerTool`）：支持 `aliases` 单字符谐波别名（如 `pin` / `p`）与内置动词覆写优先级，用 1 行语法（约 8 Token）同时注册增量解析器、`preview` 预飞坐标、系统提示词与 EBNF 语法；执行器既可通过 `ctx.emitDsl(...)` 向传出流 $S_{\text{out}}(t)$ 派生复合视觉/运动指令（依然经由 `onImpulse` 安全阀门审查），也可将结果作为 `feedback` 事件流回 $S_{\text{in}}(t)$ |
+| **`bus.registerCommand(name, spec)`** | 交互控制面 | 按需触发（零推理轮次开销） | **扩展斜杠命令**（对标 `pi.registerCommand`）：在 Chrome 侧边栏输入框、Bridge SDK、MCP 或网关 `/api/commands` 直接执行 `/pins`、`/guide on` 等指令，随 `/reload` 自动重绑 |
+| **`ctx.setActiveVerbs(verbs)`** | Logit 空间 + 传出流 | $O(1)$ 动态剪枝 EBNF `line ::=` + 流式门控 | **双层词表收敛**（对标 `pi.setActiveTools`）：在解码端实时剪枝受限解码 EBNF Logit 掩码并同步推送上游 `session.update`，在运动端 $O(1)$ 拦截非活动动词 |
 | **`bus.events` (`DuplexEventBus`)** | 扩展间通信总线 | 同步内存发布订阅（`/reload` 自动退订防泄漏） | **跨插件解耦总线**（对标 `pi.events`）：如 `pin` 动词发出 `pin:added`，飞行记录仪或提示插件零耦合订阅 |
 
 其中最具哲学意味的演进体现在两个经典 `pi` 插件的全双工重写上：
 1. **`permission-gate.ts` + `timed-confirm.ts` $\to$ 动作嬗变（Action Transmutation）**：在半双工里，“向人类确认”是暂停控制流（`await ctx.ui.confirm()`）；而在全双工里时间永不停止，“确认”被表达为**具有时间宽度的运动指令**（`confirm 4000 X,Y : 原因`）——模型继续倾听，画面渲染 4 秒倒计时环，用户若说“算了”则由传入流反射弧 `0 ms` 取消，不说话则到期自然落盘。
-2. **`plan-mode`（`pi.setActiveTools(["read", "grep"])`）$\to$ 共览领航模式（[`guide-mode-extension.mjs`](../examples/extensions/guide-mode-extension.mjs)）**：在半双工里切换只读规划模式需要在回合边界重配工具集；而在全双工里输入 `/guide on` 后，`onImpulse` 阀门在 `< 0.05 ms` 内将模型发出的所有物理 `click X,Y` **实时嬗变**为非侵入式的视觉光圈 `circle X,Y,26 #f59e0b`，在不中断语音对话的前提下变为“只指路、不代点”的副驾领航员。
+2. **`plan-mode`（`pi.setActiveTools(["read", "grep"])`）$\to$ 双层共览领航模式（[`guide-mode-extension.mjs`](../examples/extensions/guide-mode-extension.mjs)）**：在半双工里切换只读规划模式只能在回合边界重配工具集；而在全双工里同时提供两道控制层——`/guide on` 通过 `onImpulse` 阀门在 `< 0.05 ms` 内将自主 `click X,Y` **实时嬗变**为视觉光圈 `circle X,Y,26 #f59e0b`，而 `/guide strict` 则调用 `ctx.setActiveVerbs(...)` 直接在解码端剪枝 EBNF Logit 掩码，从源头令破坏性动词概率归零。
 
-### 4. 用单调因果纪元取代回合号：`Turn ID` $\to$ `Monotonic Causal Epoch`
+### 4. 用双维单调围栏取代回合号：`Turn ID` $\to$ `Causal Epoch + Mount Generation`
 
-半双工以 `turn_id` 划分历史；全双工没有离散回合，但必须解决“动作所依据的那一帧画面是否已经过期”的因果一致性问题。
+半双工以 `turn_id` 划分历史；全双工没有离散回合，但必须同时解决“画面因果过期”与“扩展热重载残余回调”两类一致性问题：
 
-`DuplexAgent` 维护单调递增的因果纪元 `epoch` 与视觉帧围栏 `DisplayFrameFence`：
+`DuplexAgent` 维护双维单调围栏——**因果纪元 `epoch`** 与 **挂载代数 `generation`**（对标 `pi` `ExtensionRunner.invalidate()`）：
 - 每当用户插话否定（`"不对，先停一下"`）、物理晃动鼠标产生冲突 `NACK`、页面发生跨站跳转或安全阀门触发拦截时，`agent.preempt()` 在 `0 ms` 内原子递增 `epoch++` 并推进 `retiredFrameTs`。
+- 每当执行 `/reload` 热重载插件时，内核保留会话 `epoch` 不断流，同时原子递增 `generation++`；被卸载旧插件任何尚未完成的异步 `execute()`、`injectPercept()` 或 `emitDsl()` 都会因 `boundGeneration !== agent.generation` 被自动静默围栏，同时 `onPercept` / `onPrompt` / `events` 异常均经由内核故障隔离计数（`extensionErrors`），绝不冲垮实时音视频流。
 - 任何携带旧纪元 `sourceEpoch < agent.epoch` 的在途残余 Token，或是在打断前启动、打断后才 `resolve` 的慢速异步扩展回调（如 `slowprobe`），都会被 `execCtx.isStale()` 自动围栏丢弃，绝不污染当前会话状态。
 
 ---

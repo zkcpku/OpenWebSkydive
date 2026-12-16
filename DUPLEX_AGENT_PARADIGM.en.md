@@ -60,17 +60,18 @@ Pausing $S_{\text{out}}(t)$ behind an async hook stalls downstream tokens, TTS a
 | **`bus.onPercept(filter)`** | $S_{\text{in}}(t)$ | Sync `< 1 ms`; `return null` drops/short-circuits | **Spinal Afferent Filter / Reflex**: vault shielding, FNV-1a static frame dedupe, ASR homophone repair, `0 ms` local voice reflexes |
 | **`bus.onImpulse(valve)`** | $S_{\text{out}}(t)$ | **Strictly Sync `< 0.1 ms`** (returning a `Promise` throws `TypeError`) | **Efferent Safety Valve**: `block` or **Action Transmutation (`rewrite`)** |
 | **`bus.tap(channel, fn)`** | Side-channel | `queueMicrotask` + `try/catch` + `.catch()` isolated | **Zero-Backpressure Tap**: JSONL flight recorders, metrics, tracing (`0 ms` impact even on slow I/O or exceptions) |
-| **`bus.registerVerb(spec)`** | Bidirectional | Sync parse `< 0.05 ms` + epoch-fenced async `execute` | **1-Line Sensory-Motor Verb** (`pi.registerTool` counterpart): composes parser, `preview`, prompt, and EBNF; emits composite `ctx.emitDsl(...)` onto $S_{\text{out}}(t)$ and `feedback` onto $S_{\text{in}}(t)$ |
-| **`bus.registerCommand(name, spec)`** | Control Plane | Zero LLM round-trip | **Interactive Slash Command** (`pi.registerCommand` counterpart): `/pins`, `/guide on` in Chrome SidePanel or Gateway `/api/commands` |
+| **`bus.registerVerb(spec)`** | Bidirectional | Sync parse `< 0.05 ms` + epoch-fenced async `execute` | **1-Line Sensory-Motor Verb & Built-in Override** (`pi.registerTool` counterpart): supports 1-token harmonic `aliases` (`pin` / `p`) and built-in verb override precedence; composes parser, `preview`, prompt, and EBNF; emits composite `ctx.emitDsl(...)` onto $S_{\text{out}}(t)$ and `feedback` onto $S_{\text{in}}(t)$ |
+| **`bus.registerCommand(name, spec)`** | Control Plane | Zero LLM round-trip | **Interactive Slash Command** (`pi.registerCommand` counterpart): `/pins`, `/guide on` across Chrome SidePanel, Bridge SDK, MCP, and Gateway `/api/commands` |
+| **`ctx.setActiveVerbs(verbs)`** | Logit + Stream | $O(1)$ live EBNF `line ::=` pruning + stream gate | **Two-Stage Vocabulary Control** (`pi.setActiveTools` counterpart): prunes constrained-decoding EBNF logit masks (pushing live `session.update`) and gates inactive verbs in $O(1)$ |
 | **`bus.events` (`DuplexEventBus`)** | Inter-Extension | Sync pub/sub (auto-unsubscribed on `/reload`) | **Decoupled Extension Bus** (`pi.events` counterpart): e.g. `pin:added`, `guide:toggled` |
 
-Two classic `pi` extensions illustrate **Action Transmutation (`rewrite`)** in continuous time:
+Two classic `pi` extensions illustrate continuous-time control in Full-Duplex:
 1. **`permission-gate.ts` + `timed-confirm.ts` $\to$ Temporal Confirmation (`confirm 4000 X,Y`)**: Instead of halting the stream with `await ctx.ui.confirm()`, a checkout valve rewrites an instantaneous `click 820,675` into a temporal `confirm 4000 820,675 : Order Checkout` countdown ring in `< 0.05 ms`. The model keeps listening; saying *"wait, cancel"* aborts it via the afferent reflex in `0 ms`.
-2. **`plan-mode` (`pi.setActiveTools`) $\to$ Co-Pilot Guide Mode ([`guide-mode-extension.mjs`](../examples/extensions/guide-mode-extension.mjs))**: Typing `/guide on` toggles `< 0.05 ms` transmutation of every autonomous `click X,Y` into a `circle X,Y,26 #f59e0b` visual highlight — turning the agent into a live "point-don't-click" co-pilot mid-conversation without restarting the session.
+2. **`plan-mode` (`pi.setActiveTools`) $\to$ Two-Stage Co-Pilot Guide Mode ([`guide-mode-extension.mjs`](../examples/extensions/guide-mode-extension.mjs))**: `/guide on` transmutes autonomous `click X,Y` into `circle X,Y,26 #f59e0b` highlights in `< 0.05 ms` on $S_{\text{out}}(t)$, while `/guide strict` calls `ctx.setActiveVerbs(...)` to prune mutating verbs directly out of the live EBNF logit mask.
 
-### Law 4: Monotonic Causal Epochs Replace Discrete Turn IDs (`turn_id` $\to$ `epoch++`)
+### Law 4: Dual Monotonic Fencing Replaces Discrete Turn IDs (`turn_id` $\to$ `epoch++` & `generation++`)
 
-Every voice barge-in (`"不对，停一下"`), physical mouse `NACK`, or cross-origin navigation calls `preempt()`, atomically advancing `epoch++` and `DisplayFrameFence`. Any in-flight tokens from `sourceEpoch < epoch`, slow async `execute()` completions, or concurrent `ctx.emitDsl()` macros from a retired epoch are discarded in $O(1)$.
+Every voice barge-in (`"不对，停一下"`), physical mouse `NACK`, or cross-origin navigation calls `preempt()`, atomically advancing `epoch++` and `DisplayFrameFence`. Meanwhile, hot-reloading extensions (`/reload`) preserves `epoch` without dropping the live session while advancing `generation++` (`pi` `ExtensionRunner.invalidate` counterpart), fencing any pending async `execute()`, `injectPercept()`, or `emitDsl()` from unloaded extensions and isolating synchronous hook exceptions (`extensionErrors`) so user extensions can never crash the real-time media stream.
 
 ---
 
