@@ -547,5 +547,42 @@ test("Bidirectional Sensory-Motor Verb (`ctx.emitDsl`): emits valve-checked visu
     1,
     "Epoch-fenced ctx.emitDsl emitted zero stale overlays after barge-in preemption"
   );
+
+  // Torture check: 1-character-at-a-time `<think>...</think>` + mid-line `t price < ` concurrent with `vpin` `ctx.emitDsl`
+  const readyCommands: string[] = [];
+  const collectReady = (updates: Array<{ op: string; command?: { kind: string; text?: string } }>) => {
+    for (const u of updates) {
+      if (u.op === "ready" && u.command) {
+        readyCommands.push(
+          u.command.kind === "text" ? `text:${u.command.text}` : u.command.kind
+        );
+      }
+    }
+  };
+  const tortureAgent = new DuplexAgent({
+    coordSpace: "pixel",
+    viewportWidth: 1280,
+    viewportHeight: 800,
+    extensions: [guardianValveExtension({ preemptOnBlock: false }), visualPinExt],
+    onMotorUpdates: (updates) => collectReady(updates as any),
+  });
+  tortureAgent.ingestPercept({
+    kind: "frame",
+    frameSeq: 1,
+    captureTs: 2000,
+    tabGeneration: 1,
+    width: 1280,
+    height: 800,
+    jpegBase64: "BBB=",
+  });
+  for (const ch of "<think>hidden_plan</think>vpin 120,160 : AirPods\nt price < ") {
+    collectReady(tortureAgent.feedTokens(ch, { groundingCaptureTs: 2000 }).updates as any);
+  }
+  await new Promise((r) => setTimeout(r, 20));
+  for (const ch of "$200\n") {
+    collectReady(tortureAgent.feedTokens(ch, { groundingCaptureTs: 2000 }).updates as any);
+  }
+  assert.deepEqual(readyCommands, ["custom", "circle", "label", "text:price < $200"]);
 });
+
 

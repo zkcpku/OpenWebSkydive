@@ -209,3 +209,68 @@ test("Domain 2 (Voice Coding Agent) & O(1) Throughput: streaming deltas, Promise
   const linesPerSec = (iters / ms) * 1000;
   assert.ok(linesPerSec > 500_000, `Expected >500k lines/s, got ${Math.round(linesPerSec)}`);
 });
+
+test("Domain 3 (Stream Concurrency Torture): 1-byte chunk <think> splits & concurrent mid-line ctx.emitDsl()", async () => {
+  type Action =
+    | { kind: "type"; text: string }
+    | { kind: "macro"; name: string }
+    | { kind: "overlay"; label: string };
+
+  const readyActions: Action[] = [];
+  const ext = defineCoreExtension<unknown, Action>((bus) => {
+    bus.name("concurrency:torture");
+    bus.registerVerb({
+      verb: "type",
+      aliases: ["t"],
+      syntax: "t <text>",
+      streamingDelta: true,
+      parse: (rawArgs) => (rawArgs ? { action: { kind: "type", text: rawArgs } } : null),
+    });
+    bus.registerVerb({
+      verb: "overlay",
+      syntax: "overlay <label>",
+      parse: (rawArgs) => (rawArgs ? { action: { kind: "overlay", label: rawArgs } } : null),
+    });
+    bus.registerVerb<{ name: string }>({
+      verb: "macro",
+      syntax: "macro <name>",
+      parse: (rawArgs) =>
+        rawArgs ? { action: { kind: "macro", name: rawArgs }, params: { name: rawArgs } } : null,
+      async execute(params, ctx) {
+        await new Promise((r) => setTimeout(r, 15));
+        // Fires WHILE `this.parser` on main stream is mid-line ("t hello < ")!
+        ctx.emitDsl(`overlay badge:${params.name}`);
+      },
+    });
+  });
+
+  const bus = new DuplexBus<unknown, Action>({
+    extensions: [ext],
+    onActionUpdates: (updates) => {
+      for (const u of updates) {
+        if (u.op === "ready" && u.action) readyActions.push(u.action);
+      }
+    },
+  });
+
+  // 1. Stream "<think>secret</think>macro pin\nt hello < " 1 character at a time!
+  const prefix = "<think>secret_reasoning</think>macro pin\nt a < ";
+  for (const ch of prefix) {
+    bus.feed(ch);
+  }
+
+  // 2. Wait for `macro pin`'s async `ctx.emitDsl("overlay badge:pin")` to fire mid-line
+  await new Promise((r) => setTimeout(r, 30));
+
+  // 3. Finish the in-flight `t` line 1 character at a time ("b\n")
+  for (const ch of "b\n") {
+    bus.feed(ch);
+  }
+
+  assert.deepEqual(readyActions, [
+    { kind: "macro", name: "pin" },
+    { kind: "overlay", label: "badge:pin" },
+    { kind: "type", text: "a < b" },
+  ]);
+});
+

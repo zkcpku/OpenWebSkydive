@@ -188,13 +188,27 @@ function splitVerbHead(trimmed: string): { verbLower: string; rawArgs: string } 
   return { verbLower, rawArgs: trimmed.slice(j) };
 }
 
+/** O(1) max-6-char tail check for partial `<think>` prefix across chunk boundaries (zero allocation when no `<` in tail). */
+function trailingThinkPrefixLen(str: string, tag: string): number {
+  const maxCheck = Math.min(str.length, tag.length - 1);
+  for (let len = maxCheck; len >= 1; len--) {
+    if (str.charCodeAt(str.length - len) === 60 && tag.startsWith(str.slice(str.length - len))) {
+      return len;
+    }
+  }
+  return 0;
+}
+
 /**
  * Domain-agnostic `O(1)` verb-indexed incremental DSL stream parser.
- * Strips `<think>...</think>` blocks on the fly and emits `begin` / `delta` / `ready` / `cancelled`.
+ * Strips `<think>...</think>` blocks on the fly (even split byte-by-byte across chunks)
+ * and emits `begin` / `delta` / `ready` / `cancelled`.
  */
 export class PrefixVerbStreamParser<TAction, TPreview = unknown> {
   private readonly verbs = new Map<string, CoreVerbSpec<TAction, any, TPreview, any>>();
   private lineBuf = "";
+  private openTagHoldBuf = "";
+  private thinkBuf = "";
   private activeId: string | null = null;
   private emittedDeltaLen = 0;
   private insideThink = false;
@@ -203,6 +217,15 @@ export class PrefixVerbStreamParser<TAction, TPreview = unknown> {
 
   constructor(idPrefix = "act") {
     this.idPrefix = idPrefix;
+  }
+
+  /** Creates an isolated stream parser sharing the registered verb lookup table (for concurrent `emitDsl`). */
+  fork(idPrefix: string): PrefixVerbStreamParser<TAction, TPreview> {
+    const child = new PrefixVerbStreamParser<TAction, TPreview>(idPrefix);
+    for (const [k, v] of this.verbs.entries()) {
+      child.verbs.set(k, v);
+    }
+    return child;
   }
 
   registerVerb(spec: CoreVerbSpec<TAction, any, TPreview, any>): void {
@@ -252,13 +275,20 @@ export class PrefixVerbStreamParser<TAction, TPreview = unknown> {
     }> = [];
     if (!chunk) return out;
 
-    let rem = chunk;
+    let rem = this.openTagHoldBuf ? this.openTagHoldBuf + chunk : chunk;
+    this.openTagHoldBuf = "";
     while (rem.length > 0) {
       if (this.insideThink) {
-        const closeIdx = rem.indexOf("</think>");
-        if (closeIdx === -1) return out;
+        const combined = this.thinkBuf ? this.thinkBuf + rem : rem;
+        const closeIdx = combined.indexOf("</think>");
+        if (closeIdx === -1) {
+          const holdLen = trailingThinkPrefixLen(combined, "</think>");
+          this.thinkBuf = holdLen > 0 ? combined.slice(combined.length - holdLen) : "";
+          return out;
+        }
+        this.thinkBuf = "";
         this.insideThink = false;
-        rem = rem.slice(closeIdx + 8);
+        rem = combined.slice(closeIdx + 8);
         continue;
       }
       const openIdx = rem.indexOf("<think>");
@@ -267,8 +297,15 @@ export class PrefixVerbStreamParser<TAction, TPreview = unknown> {
           out.push(...this.consumeClean(rem.slice(0, openIdx), epoch));
         }
         this.insideThink = true;
+        this.thinkBuf = "";
         rem = rem.slice(openIdx + 7);
         continue;
+      }
+      const holdLen = trailingThinkPrefixLen(rem, "<think>");
+      if (holdLen > 0) {
+        this.openTagHoldBuf = rem.slice(rem.length - holdLen);
+        rem = rem.slice(0, rem.length - holdLen);
+        if (!rem) break;
       }
       out.push(...this.consumeClean(rem, epoch));
       rem = "";
@@ -293,7 +330,9 @@ export class PrefixVerbStreamParser<TAction, TPreview = unknown> {
     for (let i = 0; i < text.length; i++) {
       const ch = text[i];
       if (ch === "\n") {
-        const raw = this.lineBuf.replace(/\r$/, "");
+        const pre = this.trySpeculative(epoch);
+        if (pre) out.push(...pre);
+        const raw = this.lineBuf.endsWith("\r") ? this.lineBuf.slice(0, -1) : this.lineBuf;
         const trimmed = raw.trim();
         const id = this.activeId ?? `${this.idPrefix}_${++this.seq}`;
         const parsed = trimmed ? this.parseLine(raw) : null;
@@ -333,6 +372,9 @@ export class PrefixVerbStreamParser<TAction, TPreview = unknown> {
       }
 
       this.lineBuf += ch;
+    }
+
+    if (this.lineBuf.length > 0) {
       const specUpdates = this.trySpeculative(epoch);
       if (specUpdates) out.push(...specUpdates);
     }
@@ -374,7 +416,13 @@ export class PrefixVerbStreamParser<TAction, TPreview = unknown> {
   }
 
   flush(epoch: number) {
-    return this.lineBuf.trim() ? this.feed("\n", epoch) : [];
+    if (this.openTagHoldBuf) {
+      this.lineBuf += this.openTagHoldBuf;
+      this.openTagHoldBuf = "";
+    }
+    this.thinkBuf = "";
+    this.insideThink = false;
+    return this.lineBuf.trim() ? this.consumeClean("\n", epoch) : [];
   }
 
   cancelInFlight(reason: string, epoch: number): StreamActionUpdate<TAction, TPreview>[] {
@@ -389,6 +437,8 @@ export class PrefixVerbStreamParser<TAction, TPreview = unknown> {
       });
     }
     this.lineBuf = "";
+    this.openTagHoldBuf = "";
+    this.thinkBuf = "";
     this.activeId = null;
     this.emittedDeltaLen = 0;
     this.insideThink = false;
@@ -422,6 +472,7 @@ export interface DuplexBusDiagnostics {
 export class DuplexBus<TPercept, TAction, TPreview = unknown> {
   private currentEpoch = 1;
   private impulseSeq = 0;
+  private macroSeq = 0;
   readonly state = new Map<string, unknown>();
   readonly parser: PrefixVerbStreamParser<TAction, TPreview>;
   private readonly opts: DuplexBusOptions<TPercept, TAction, TPreview>;
@@ -519,10 +570,28 @@ export class DuplexBus<TPercept, TAction, TPreview = unknown> {
       },
       emitDsl: (dslScript) => {
         if (boundEpoch !== this.currentEpoch) return [];
-        const normalized = dslScript.endsWith("\n") ? dslScript : `${dslScript}\n`;
-        return this.feed(normalized, { sourceEpoch: boundEpoch });
+        return this.emitDsl(dslScript, { sourceEpoch: boundEpoch });
       },
     };
+  }
+
+  /**
+   * Parses and dispatches a DSL script onto `S_out(t)` using an isolated macro parser
+   * so concurrent async `ctx.emitDsl()` calls never collide with an in-flight partial
+   * line on `this.parser`, while still passing every action through `onImpulse` valves.
+   */
+  emitDsl(
+    dslScript: string,
+    opts?: { sourceEpoch?: number }
+  ): StreamActionUpdate<TAction, TPreview>[] {
+    if (opts?.sourceEpoch !== undefined && opts.sourceEpoch < this.currentEpoch) {
+      return [];
+    }
+    const epoch = this.currentEpoch;
+    const macroParser = this.parser.fork(`${this.opts.idPrefix ?? "act"}_ext_${++this.macroSeq}`);
+    const normalized = dslScript.endsWith("\n") ? dslScript : `${dslScript}\n`;
+    const parsedItems = [...macroParser.feed(normalized, epoch), ...macroParser.flush(epoch)];
+    return this.routeParsed(parsedItems, epoch);
   }
 
   private emitTap<K extends CoreTapChannel>(

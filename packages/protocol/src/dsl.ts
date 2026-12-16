@@ -945,8 +945,20 @@ export interface StreamingDslParserOptions extends DslParseContext {
  * pre-newline speculative pointer flight, LiveTyping & Ink deltas, multi-line
  * VFS patch blocks, and custom extension verb `preview()` / `parse()` hooks.
  */
+/** O(1) max-6-char tail check for partial `<think>` prefix across chunk boundaries (zero allocation when no `<` in tail). */
+function trailingThinkTagPrefixLen(str: string, tag: string): number {
+  const maxCheck = Math.min(str.length, tag.length - 1);
+  for (let len = maxCheck; len >= 1; len--) {
+    if (str.charCodeAt(str.length - len) === 60 && tag.startsWith(str.slice(str.length - len))) {
+      return len;
+    }
+  }
+  return 0;
+}
+
 export class StreamingDslParser {
   private lineBuffer = "";
+  private openTagHoldBuf = "";
   private thinkLineBuf = "";
   private insideThinkTag = false;
   private patchLines: string[] | null = null;
@@ -1000,13 +1012,18 @@ export class StreamingDslParser {
     let remaining = tokenDelta.includes("<|")
       ? tokenDelta.replace(/<\|[^|>]+\|>/g, "")
       : tokenDelta;
+    if (this.openTagHoldBuf) {
+      remaining = this.openTagHoldBuf + remaining;
+      this.openTagHoldBuf = "";
+    }
     if (!remaining) return updates;
 
     while (remaining.length > 0) {
       if (this.insideThinkTag) {
-        const closeIdx = remaining.indexOf("</think>");
+        const combined = this.thinkLineBuf ? this.thinkLineBuf + remaining : remaining;
+        const closeIdx = combined.indexOf("</think>");
         if (closeIdx === -1) {
-          this.thinkLineBuf += remaining;
+          this.thinkLineBuf = combined;
           const nlIdx = this.thinkLineBuf.indexOf("\n");
           if (nlIdx !== -1) {
             const lines = this.thinkLineBuf.split("\n");
@@ -1030,13 +1047,13 @@ export class StreamingDslParser {
           }
           return updates;
         }
-        const beforeClose = this.thinkLineBuf + remaining.slice(0, closeIdx);
+        const beforeClose = combined.slice(0, closeIdx);
         this.thinkLineBuf = "";
         if (beforeClose) {
           this.opts.onThinkingDelta?.(beforeClose);
         }
         this.insideThinkTag = false;
-        remaining = remaining.slice(closeIdx + "</think>".length);
+        remaining = combined.slice(closeIdx + "</think>".length);
         continue;
       }
 
@@ -1050,6 +1067,12 @@ export class StreamingDslParser {
           this.insideThinkTag = true;
           remaining = remaining.slice(openIdx + "<think>".length);
           continue;
+        }
+        const holdLen = trailingThinkTagPrefixLen(remaining, "<think>");
+        if (holdLen > 0) {
+          this.openTagHoldBuf = remaining.slice(remaining.length - holdLen);
+          remaining = remaining.slice(0, remaining.length - holdLen);
+          if (!remaining) break;
         }
       }
 
@@ -1328,6 +1351,10 @@ export class StreamingDslParser {
   }
 
   flush(inputFrameCaptureTs: number, tabGeneration: number): CommandStreamUpdate[] {
+    if (this.openTagHoldBuf) {
+      this.lineBuffer += this.openTagHoldBuf;
+      this.openTagHoldBuf = "";
+    }
     if (this.insideThinkTag) {
       const candidate = this.thinkLineBuf.trim();
       this.thinkLineBuf = "";
@@ -1351,6 +1378,7 @@ export class StreamingDslParser {
     tabGeneration: number
   ): CommandStreamUpdate[] {
     this.lineBuffer = "";
+    this.openTagHoldBuf = "";
     this.thinkLineBuf = "";
     this.insideThinkTag = false;
     this.patchLines = null;
