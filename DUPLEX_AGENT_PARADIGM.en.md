@@ -1,0 +1,85 @@
+# From Half-Duplex ReAct Loops to a Full-Duplex Cybernetic Bus: A `pi`-Inspired First-Principles Agent Paradigm
+
+> **Language**: [简体中文](./DUPLEX_AGENT_PARADIGM.md) | **English**
+>
+> Mirroring [`pi-mono`](https://github.com/badlogic/pi-mono)'s clean separation between `@mariozechner/pi-agent-core` and `@mariozechner/pi-coding-agent`, OpenWebSkydive layers its browser runtime [`DuplexAgent`](../packages/protocol/src/duplex-agent.ts) directly onto a zero-dependency, domain-agnostic microkernel: [`@openskydive/duplex-core`](../packages/duplex-core/src/index.ts) (`DuplexKernelEngine`, `DuplexBus<TPercept, TAction>`, `PrefixVerbStreamParser`, `defineCoreExtension`).
+
+<div align="center">
+  <img src="./assets/duplex-paradigm-en.svg" width="100%" alt="Half-Duplex ReAct Loop vs. Full-Duplex Sensory-Motor Bus" />
+</div>
+
+---
+
+## 1. Homage to `pi`: First-Principles Minimalism in Half-Duplex Time
+
+Mario Zechner's [`pi` (`badlogic/pi-mono`)](https://github.com/badlogic/pi-mono) demonstrated what happens when you strip away agent framework bloat and return to the physical reality of a **half-duplex LLM**:
+
+1. **Minimal Orthogonal Primitives**: Just four tools (`read`, `write`, `edit`, `bash`) and a terse system prompt instead of sprawling orchestration layers.
+2. **Explicit State Ownership**: Transparent context management without opaque background memory rewriters.
+3. **Single-File Self-Extension (`ExtensionAPI`)**: Any plugin is a plain `export default function (pi: ExtensionAPI) { ... }` file supporting auto-discovery and live `/reload`.
+
+Yet `pi` — and every classic ReAct harness — rests on a **Discrete Turn Ontology (Half-Duplex Assumption)**:
+- Because a half-duplex model cannot listen or see while generating tokens, the outer harness **must** own `Input ⇄ Output` switching via `while (hasToolCalls)`.
+- Because time stops between turns, emitting a 30-token JSON `Tool Call` (waiting for the closing `}`) and suspending execution inside `await on("tool_call")` (e.g. `await ctx.ui.confirm()`) is completely sound.
+
+---
+
+## 2. When the Model Becomes Full-Duplex: Four Inverted Engineering Laws
+
+Native full-duplex Omni models (`MiniCPM-o 4.5`, `Qwen3-Omni`, or edge `Qwen3-VL-4B` driven by co-speech KV pre-warming) inhabit **Continuous Stream Time**. Wrapping a full-duplex model inside a turn-taking `while` loop degrades it back into a walkie-talkie. Returning to first principles yields four architectural inversions:
+
+### Law 1: No Outer Turn Switcher (`Turn Loop` $\to$ `Sensory-Motor Bus`)
+
+Turn-taking, barge-in awareness, and **Learned Silence** (`idle` / `.`) already live inside the model's streaming weights. `DuplexBus` eliminates the outer `Input ⇄ Output` state machine in favor of two concurrent unidirectional channels ($S_{\text{in}}(t) \parallel S_{\text{out}}(t)$):
+- **Afferent Stream $S_{\text{in}}(t)$ (`ingest`)**: Screen frames, audio chunks, live prosodic speech clauses, physical pointer `NACK`s, and async verb `feedback` flow continuously into the model.
+- **Efferent Stream $S_{\text{out}}(t)$ (`feed`)**: Every decoded character flows immediately through an $O(1)$ stream parser and synchronous safety valves to drive cursor trajectories, DOM typing, or robotic actuators.
+
+### Law 2: Output Must Never Delay the Model (`JSON RPC` $\to$ `Harmonic Prefix-Verb DSL + O(1) Parser`)
+
+A `Tool Call` treats the model like an RPC client serializing JSON packets; a full-duplex agent treats output as a **motor-nerve spike train**. Measured on the real `Qwen3-VL-4B` BPE tokenizer across 5 core actions (`click`, `move`, `type`, `scroll`, `idle`):
+
+| Representation | Total BPE Tokens (5 actions) | `idle` / Silence Cost | Tokens Before 1st Typed Char (TTFMA) | Parser Framing |
+| :--- | ---: | ---: | ---: | :--- |
+| **OpenAI JSON `tool_call`** | `113 tok` (`1.0x`) | `15 tok` | `22 tok` (waits for `"}}`) | Waits for closing `}` |
+| **Minimal JSON (`{"tool":...}`)** | `61 tok` (`1.9x`) | `5 tok` | `11 tok` (waits for `"}`) | Waits for closing `}` |
+| **Skydive Prefix Verb DSL** | **`31 tok` (`3.6x`)** | **`1 tok`** (`idle`) | **`4 tok`** (`text 算` $\to$ `delta`) | Pre-newline `begin` / `delta` |
+| **Harmonic Short-Verbs (`c`/`m`/`t`/`s`/`.`)** | **`28 tok` (`4.0x`, `-75.2%`)** | **`1 tok`** (`.`) | **`4 tok`** (`t 算` $\to$ `delta`, `5.5x` earlier) | **`0.65 µs/line` (`1.53M lines/s`)** |
+
+- **Pre-Newline Pipeline Overlapping**: When the model emits `c 420,310 ` or `pin 320,480 :`, `PrefixVerbStreamParser` / `StreamingDslParser` dispatches `op: "begin", previewTarget: {x, y}` *before* `\n` is even decoded; `t <text>` streams character-by-character `op: "delta"` chunks (`4 tok` vs `22 tok` — `5.5x` earlier first-character DOM actuation than JSON).
+- **Chunk-Boundary Invariance**: Zero-allocation `<think>...</think>` prefix lookahead strips reasoning traces cleanly even when split 1 byte per WebSocket frame.
+
+### Law 3: Rethinking Hooks & Plugins (`await Hook` $\to$ `Filter / Valve / Tap` Time Tiers)
+
+> **First Law of Full-Duplex Extensions: Never `await` on the efferent stream $S_{\text{out}}(t)$.**
+
+Pausing $S_{\text{out}}(t)$ behind an async hook stalls downstream tokens, TTS audio, and pointer interpolation while the world moves on. `DuplexKernelEngine` splits extensions by strict latency budget:
+
+| Extension Primitive | Stream | Latency Contract | Cybernetic Role |
+| :--- | :--- | :--- | :--- |
+| **`bus.onPercept(filter)`** | $S_{\text{in}}(t)$ | Sync `< 1 ms`; `return null` drops/short-circuits | **Spinal Afferent Filter / Reflex**: vault shielding, FNV-1a static frame dedupe, ASR homophone repair, `0 ms` local voice reflexes |
+| **`bus.onImpulse(valve)`** | $S_{\text{out}}(t)$ | **Strictly Sync `< 0.1 ms`** (returning a `Promise` throws `TypeError`) | **Efferent Safety Valve**: `block` or **Action Transmutation (`rewrite`)** |
+| **`bus.tap(channel, fn)`** | Side-channel | `queueMicrotask` + `try/catch` + `.catch()` isolated | **Zero-Backpressure Tap**: JSONL flight recorders, metrics, tracing (`0 ms` impact even on slow I/O or exceptions) |
+| **`bus.registerVerb(spec)`** | Bidirectional | Sync parse `< 0.05 ms` + epoch-fenced async `execute` | **1-Line Sensory-Motor Verb**: composes parser, `preview`, prompt, and EBNF; emits composite `ctx.emitDsl(...)` onto $S_{\text{out}}(t)$ and `feedback` onto $S_{\text{in}}(t)$ |
+
+**Action Transmutation (`rewrite`)** replaces stop-the-world confirmation dialogs: instead of halting the stream with `await confirm()`, a checkout valve rewrites an instantaneous `click 820,675` into a temporal `confirm 4000 820,675 : Order Checkout` visual countdown ring in `< 0.05 ms`. The model keeps listening; if the user says *"wait, cancel"*, the afferent reflex aborts it in `0 ms`.
+
+### Law 4: Monotonic Causal Epochs Replace Discrete Turn IDs (`turn_id` $\to$ `epoch++`)
+
+Every voice barge-in (`"不对，停一下"`), physical mouse `NACK`, or cross-origin navigation calls `preempt()`, atomically advancing `epoch++` and `DisplayFrameFence`. Any in-flight tokens from `sourceEpoch < epoch`, slow async `execute()` completions, or concurrent `ctx.emitDsl()` macros from a retired epoch are discarded in $O(1)$.
+
+---
+
+## 3. Single-File Extensions & Live `/reload` (Across CLI, Gateway, MCP & Chrome MV3)
+
+See [`examples/extensions/`](../examples/extensions/) (`pin-compare-extension.mjs`, `domain-reflex-extension.mjs`, `flight-recorder-extension.mjs`):
+
+```bash
+pnpm demo:duplex       # BPE token-tax, 1.5M lines/s parser, valve transmutation & tap fault isolation
+pnpm test              # @openskydive/duplex-core (robotics/coding/torture) + protocol + gateway + MV3 E2E
+pnpm eval:duplex-live  # Live local Qwen3-VL-4B zero-shot custom `pin` verb + checkout transmutation
+
+# Mount via CLI or auto-discover `.openskydive/extensions/*.mjs`, and hot-reload via HTTP, MCP, or SidePanel `/reload`:
+npx openskydive-gateway --port 8787 -e ./examples/extensions/pin-compare-extension.mjs
+```
+
+Inside the Chrome MV3 SidePanel steering bar, type `/extensions` to inspect live `DuplexKernelEngine` diagnostics or `/reload` to hot-swap extensions while preserving `VirtualFileSystem` memory and `epoch`.
