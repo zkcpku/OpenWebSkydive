@@ -34,6 +34,8 @@
     "dev:mlx-omni": ".venv-mlx/bin/python scripts/mlx-omni-realtime-server.py",
     "demo:bridge": "pnpm build && node examples/bridge-quickstart.mjs",
     "demo:yaml": "pnpm build && node packages/omni-gateway/dist/src/cli.js run examples/expense-workflow.yaml",
+    "eval": "pnpm build && node benchmarks/run-eval.mjs --strict",
+    "eval:fast": "node benchmarks/run-eval.mjs --strict",
     "bench:co-speech": "node scripts/benchmark-act-while-speaking.mjs",
     "typecheck": "pnpm --filter @openskydive/protocol build && pnpm -r typecheck",
     "test": "pnpm -r test"

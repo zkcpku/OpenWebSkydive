@@ -54,7 +54,7 @@
 
 ## 快速上手
 
-### 1. 安装、构建与测试
+### 1. 安装、构建、测试与性能评测（Evaluation Bench）
 
 ```bash
 git clone https://github.com/zkcpku/OpenWebSkydive.git
@@ -62,7 +62,10 @@ cd OpenWebSkydive
 pnpm install
 pnpm build
 pnpm test
+pnpm eval          # 一键运行协议微基准 + 6 项真实 Chromium MV3 WebBench 任务（约 5 秒，无需 GPU）
 ```
+
+如需接入真实本地或远端多模态模型运行端到端视觉评测（`--duplex-ws` 或 `--openai-endpoint`），请参阅 [benchmarks/README.md](./benchmarks/README.md)。
 
 ### 2. 加载 Chrome 插件
 

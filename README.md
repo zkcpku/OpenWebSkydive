@@ -28,7 +28,11 @@ OpenWebSkydive/
 │                          # Standalone Direct Omni Mode + Gateway Bridge + Replay Trace Export
 ├── scripts/
 │   ├── mlx-omni-realtime-server.py     # Local Apple Silicon Metal GPU Duplex Omni Server
-│   └── benchmark-act-while-speaking.mjs # Reproducible Real-Audio + Real-Chromium E2E Benchmark
+│   └── benchmark-act-while-speaking.mjs # Reproducible Real-Audio + Real-Chromium Co-Speech Benchmark
+├── benchmarks/
+│   ├── run-eval.mjs                    # Unified Evaluation Bench (`pnpm eval`: Micro + 6-Task WebBench + Live VLM)
+│   ├── testbed.html                    # Offline Multi-Scenario SPA Testbed (Form, ARIA Combobox, Shadow/Iframe, Fitts Grid, Safety)
+│   └── README.md                       # Benchmark documentation & CLI flags
 └── examples/
     ├── playground.html                 # Interactive reimbursement, combobox & safety testbench
     ├── bridge-quickstart.mjs           # Node/TypeScript AgentOverChromeBridge demo
@@ -76,7 +80,7 @@ Measured on Apple Silicon Metal GPU with **real 1.0× wall-clock spoken 16 kHz a
 
 ## Quickstart
 
-### 1. Install, Build & Test
+### 1. Install, Build, Test & Run Evaluation Bench
 
 ```bash
 git clone https://github.com/zkcpku/OpenWebSkydive.git
@@ -84,7 +88,10 @@ cd OpenWebSkydive
 pnpm install
 pnpm build
 pnpm test
+pnpm eval          # Runs Protocol Microbenchmarks + 6-Task Real-Chromium MV3 WebBench (~5s, zero GPU needed)
 ```
+
+See [benchmarks/README.md](./benchmarks/README.md) for evaluating live VLM/Omni endpoints (`pnpm eval -- --duplex-ws ...` or `--openai-endpoint ...`).
 
 ### 2. Load the Chrome Extension
 

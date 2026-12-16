@@ -168,11 +168,12 @@ export class AgentOverChromeBridge {
       if (line.toLowerCase().includes(needle)) {
         const coordMatch = line.match(/@\((-?\d+),(-?\d+)\)/);
         if (coordMatch) {
-          const roleMatch = line.match(/-\s*\[([^\]]+)\]\s*(?:"([^"]*)")?/);
+          const roleMatch = line.trim().match(/^-\s*\[([^\]]+)\]\s*(?:"([^"]*)"|(.+?))(?=\s+val=|\s+@\(|\s+\[|$)/);
+          const parsedName = (roleMatch?.[2] ?? roleMatch?.[3] ?? "").trim();
           candidates.push({
             found: true,
             role: roleMatch?.[1] ?? "generic",
-            name: roleMatch?.[2] || targetText,
+            name: parsedName || targetText,
             point: { x: Number(coordMatch[1]), y: Number(coordMatch[2]) },
           });
         }
@@ -207,14 +208,18 @@ export class AgentOverChromeBridge {
     const vpW = cur?.viewport?.width ?? 1280;
     const vpH = cur?.viewport?.height ?? 800;
 
-    if (located.point.y < 16 || located.point.y > vpH - 16) {
-      const dy = Math.round(located.point.y - vpH / 2);
+    for (let step = 0; step < 3; step++) {
+      if (!located.found || !located.point) break;
+      if (located.point.y >= 24 && located.point.y <= vpH - 24) break;
+      const dy = Math.round((located.point.y - vpH / 2) * 1.15);
       await this.execDsl(
         `move ${Math.round(vpW / 2)},${Math.round(vpH / 2)}\nscroll ${dy}\nsleep 45\n`
       );
       const afterScroll = await this.aiLocate(targetText, preferredRoles);
       if (afterScroll.found && afterScroll.point) {
         located = afterScroll;
+      } else {
+        break;
       }
     }
     return located;
@@ -421,13 +426,13 @@ export class AgentOverChromeBridge {
       if (!trimmed.startsWith("- [")) continue;
       if (needle && !trimmed.toLowerCase().includes(needle)) continue;
 
-      const roleMatch = trimmed.match(/^-\s*\[([^\]]+)\]\s*(?:"([^"]*)")?/);
+      const roleMatch = trimmed.match(/^-\s*\[([^\]]+)\]\s*(?:"([^"]*)"|(.+?))?(?=\s+val=|\s+@\(|\s+\[|$)/);
       if (!roleMatch) continue;
-      const coordMatch = trimmed.match(/@\((\d+),(\d+)\)/);
+      const coordMatch = trimmed.match(/@\((-?\d+),(-?\d+)\)/);
       const valMatch = trimmed.match(/\bval(?:ue)?="([^"]*)"/);
       out.push({
         role: roleMatch[1],
-        name: roleMatch[2] ?? "",
+        name: (roleMatch[2] ?? roleMatch[3] ?? "").trim(),
         value: valMatch?.[1],
         point: coordMatch ? { x: Number(coordMatch[1]), y: Number(coordMatch[2]) } : undefined,
         raw: trimmed,

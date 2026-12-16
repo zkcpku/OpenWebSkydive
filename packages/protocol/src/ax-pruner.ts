@@ -1,6 +1,5 @@
 /**
- * 9-step Accessibility Tree structural pruner + depth-first incremental diff,
- * faithfully ported from Skydive's `ComputerUseCore.UIElementTreeTransformation`:
+ * 9-step Accessibility Tree structural pruner + depth-first incremental diff:
  *  1. associateTitleUIElements
  *  2. flattenIntoSelectableAncestor
  *  3. pruneNonDescriptiveSubtrees
@@ -268,8 +267,7 @@ function flattenSignatures(
 }
 
 /**
- * Computes a compact depth-first incremental diff between two pruned AX snapshots,
- * mirroring `ComputerUseCore.UIElementRenderDifference`.
+ * Computes a compact depth-first incremental diff between two pruned AX snapshots.
  */
 export function diffPrunedAXTree(
   previous: PrunedAXNode | null,

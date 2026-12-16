@@ -624,9 +624,19 @@ export class CdpTabController {
             const nx = Math.round(((r.left + r.width / 2) / vw) * 1000);
             const ny = Math.round(((r.top + r.height / 2) / vh) * 1000);
             const lbl = el.id ? document.querySelector('label[for="' + CSS.escape(el.id) + '"]') : null;
+            const labelledByText = (el.getAttribute("aria-labelledby") || "")
+              .split(/\\s+/)
+              .filter(Boolean)
+              .map((id) => {
+                const ref = document.getElementById(id);
+                return ref ? (ref.textContent || "").trim() : "";
+              })
+              .filter(Boolean)
+              .join(" ");
             const rawPlaceholder = (el.getAttribute("placeholder") || "").replace(/\\s+/g, " ").trim().slice(0, 36);
             const name = (
               el.getAttribute("aria-label") ||
+              labelledByText ||
               (lbl ? lbl.textContent : "") ||
               rawPlaceholder ||
               el.textContent ||
@@ -1672,6 +1682,15 @@ export class CdpTabController {
           const placeholder = el.getAttribute("placeholder") || "";
           const rootNode = el.getRootNode && el.getRootNode();
           const queryScope = rootNode && rootNode.querySelector ? rootNode : el.ownerDocument;
+          const ariaLabelledBy = (el.getAttribute("aria-labelledby") || "")
+            .split(/\\s+/)
+            .filter(Boolean)
+            .map((id) => {
+              const ref = queryScope.getElementById ? queryScope.getElementById(id) : el.ownerDocument.getElementById(id);
+              return ref ? (ref.textContent || "").trim() : "";
+            })
+            .filter(Boolean)
+            .join(" ");
           const labelEl = el.id ? queryScope.querySelector('label[for="' + CSS.escape(el.id) + '"]') : null;
           if (
             tag === "label" &&
@@ -1701,7 +1720,7 @@ export class CdpTabController {
             !directText && isLeafControl
               ? (el.innerText || el.textContent || "").replace(/\\s+/g, " ").trim().slice(0, 80)
               : "";
-          const name = (ariaLabel || (labelEl ? labelEl.textContent : "") || placeholder || directText || nestedText || "").trim();
+          const name = (ariaLabel || ariaLabelledBy || (labelEl ? labelEl.textContent : "") || placeholder || directText || nestedText || "").trim();
           const children = [];
           if (el.shadowRoot) {
             for (const sch of el.shadowRoot.children) {
