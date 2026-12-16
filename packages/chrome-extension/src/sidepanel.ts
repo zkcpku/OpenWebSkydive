@@ -575,6 +575,17 @@ async function loadSettings(): Promise<void> {
     if (o.collapseSleep !== undefined) collapseSleepChk.checked = o.collapseSleep;
     if (o.followActiveTab !== undefined && followTabChk) followTabChk.checked = o.followActiveTab;
     if (o.strictGrammar !== undefined) strictGrammarChk.checked = o.strictGrammar;
+
+    // Auto-heal stale `pixel` coordSpace from older profiles when using 0..1000 native models (:8099 MLX / Qwen3-VL / Gemini)
+    if (
+      !programmaticOverride &&
+      (endpointInput.value.includes(":8099") ||
+        modeSelect.value === "direct-gemini-live" ||
+        /qwen3-vl|qwen2\.5-vl|qwen3\.5|qwen.*omni|minicpm|gemini/i.test(modelInput.value))
+    ) {
+      coordSelect.value = "norm1000";
+      saveSettings();
+    }
   }
   syncModeDefaults();
   syncPresetBadgeFromMode();

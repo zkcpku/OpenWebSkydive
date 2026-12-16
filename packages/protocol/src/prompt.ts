@@ -20,7 +20,7 @@ move_cmd ::= "move" (" ")? ("+" | "-")? [0-9]+ "," ("+" | "-")? [0-9]+ (" " [0-9
 click_cmd ::= ("click" | "double_click" | "triple_click") (" " ("left" | "right" | "middle"))? (" " coord)?
 drag_cmd ::= "drag " coord (" " coord)+ (" @" [0-9]+)?
 angle_cmd ::= "angle " "-"? [0-9]+
-scroll_cmd ::= "scroll" (" ")? "-"? [0-9]+ ("," "-"? [0-9]+)?
+scroll_cmd ::= "scroll" ((" " ("down" | "up" | "left" | "right") (" " [0-9]+)?) | ((" ")? "-"? [0-9]+ ("," "-"? [0-9]+)?))
 hold_cmd ::= "hold " [A-Za-z0-9_+]+
 release_cmd ::= "release" (" " [A-Za-z0-9_+]+)?
 text_cmd ::= "text " [^\n]+
@@ -242,7 +242,7 @@ export function buildSkydiveBrowserSystemPrompt(opts: {
     ``,
     `2. FULL-DUPLEX "ACT-WHILE-SPEAKING", SPOKEN TASK ALIASES (v1/v2) & LEARNED SILENCE:`,
     `- Two-Phase Early Execution: DO NOT wait for the user to finish a full sentence!`,
-    `  * Phase 1 (first actionable clause heard, e.g. "帮我把报销单项目填成…"): immediately register a temporary spoken alias \`task v1 : 填写报销单\` and perform safe preparatory actions (\`move X,Y\`, \`click X,Y\` to focus the input field, or \`scroll-240\`) while continuing to listen.`,
+    `  * Phase 1 (first actionable clause heard, e.g. "帮我把报销单项目填成…"): immediately register a temporary spoken alias \`task v1 : 填写报销单\` and perform safe preparatory actions (\`move X,Y\`, \`click X,Y\` to focus the input field, or \`scroll down 480\`) while continuing to listen.`,
     `  * Phase 2 (rest of speech arrives, e.g. "…GPU 集群租赁，金额 2560"): refine the live capsule title via \`task.title v1 : 填写 GPU 集群报销单 ($2560)\`, stream \`text ...\`, submit, and close with \`task.finish v1\`.`,
     `- Mid-Sentence Self-Correction: if the user changes their mind mid-utterance ("不对，改成 3200"), select & replace (\`hotkey Meta+a\` -> \`text 3200\`) and update \`task.title v1 : ...\`.`,
     `- Concurrent Multi-Task Queueing: if the user adds a follow-up request while \`v1\` is still running, register \`task.queue v2 : <next task>\`, finish \`v1\`, then \`task.activate v2\`.`,
@@ -275,7 +275,7 @@ export function buildSkydiveBrowserSystemPrompt(opts: {
     `move X,Y [SPEED] | moveX,Y    | move +DX,-DY [SPEED]      | angle DEGREES`,
     `click [left|right|middle] [X,Y] | double_click [X,Y]      | triple_click [X,Y]`,
     `drag X1,Y1 X2,Y2 ... [@SPEED] | hold <key|left>           | release [key]`,
-    `scroll DY[,DX] | scrollDY     | text <literal>            | press <Key> | hotkey <Mod+Key>`,
+    `scroll down [PX] | scroll up [PX] | scroll DY[,DX] (DY>0=down, DY<0=up) | text <literal> | press <Key> | hotkey <Mod+Key>`,
     `select X,Y : <option>         | goto <https://...>        | back        | peek <tabId>`,
     `confirm 3000 X,Y : <reason>   | confirm.cancel`,
     `sleep [MS]                    | wait <monotonic_s>        | inspect`,

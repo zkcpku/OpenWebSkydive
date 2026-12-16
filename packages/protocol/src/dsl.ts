@@ -208,7 +208,38 @@ export function parseDslLine(rawLine: string, ctx: DslParseContext = {}): DslCom
     }
   }
 
-  // scrollDY | scroll DY[,DX]
+  // scroll down|up|left|right [PX] | scroll X,Y down|up [PX] | scroll X,Y DY | scrollDY | scroll DY[,DX]
+  const scrollDirMatch = trimmed.match(
+    /^scroll(?:\s+([+-]?\d+(?:\.\d+)?\s*,\s*[+-]?\d+(?:\.\d+)?))?\s+(down|up|left|right)(?:\s+(\d+))?$/i
+  );
+  if (scrollDirMatch) {
+    const pt = scrollDirMatch[1] ? parsePair(scrollDirMatch[1], ctx) : null;
+    const dir = scrollDirMatch[2].toLowerCase();
+    const mag = scrollDirMatch[3] ? Math.max(40, Number(scrollDirMatch[3])) : dir === "left" || dir === "right" ? 360 : 520;
+    return {
+      kind: "scroll",
+      dy: dir === "down" ? mag : dir === "up" ? -mag : 0,
+      dx: dir === "right" ? mag : dir === "left" ? -mag : 0,
+      ...(pt ? { x: pt.x, y: pt.y } : {}),
+      scope: "pointer",
+    };
+  }
+  const scrollTargetNumMatch = trimmed.match(
+    /^scroll\s+([+-]?\d+(?:\.\d+)?\s*,\s*[+-]?\d+(?:\.\d+)?)\s+(-?\d+)(?:\s*,\s*(-?\d+))?$/i
+  );
+  if (scrollTargetNumMatch) {
+    const pt = parsePair(scrollTargetNumMatch[1], ctx);
+    if (pt) {
+      return {
+        kind: "scroll",
+        x: pt.x,
+        y: pt.y,
+        dy: Number(scrollTargetNumMatch[2]),
+        dx: scrollTargetNumMatch[3] !== undefined ? Number(scrollTargetNumMatch[3]) : 0,
+        scope: "pointer",
+      };
+    }
+  }
   const scrollMatch = trimmed.match(/^scroll\s*(-?\d+)(?:\s*,\s*(-?\d+))?$/i);
   if (scrollMatch) {
     return {

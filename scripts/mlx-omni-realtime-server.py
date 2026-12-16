@@ -70,7 +70,8 @@ text <literal text to type>
 select X,Y : <option label or value>
 press <Enter|Tab|Escape|Backspace>
 hotkey <Meta+a|Meta+c|Meta+v>
-scroll DY
+scroll down 520
+scroll up 520
 confirm 5000 X,Y : <high-risk consequence>
 idle
 
@@ -82,7 +83,8 @@ click X,Y
 text <value>
 3. Execute ONLY the current spoken clause. NEVER repeat actions already listed in `Prior executed commands`.
 4. Match domain terms to exact vocabulary shown in `Visible UI Elements` (e.g. "算力", "步行街", "电竞").
-5. `Visible UI Elements` numbers main-feed posts/articles in reading order (`[link #1]`, `[link #2]`, ...). When asked to open the 1st/2nd post or a topic, click its exact `@(X,Y)`. NEVER guess `500,500`! On greetings, mic checks ("喂喂"), or filler, output `idle`."""
+5. `Visible UI Elements` numbers main-feed posts/articles in reading order (`[link #1]`, `[link #2]`, ...). When asked to open the 1st/2nd post or a topic, click its exact `@(X,Y)`. NEVER guess `500,500`! On greetings, mic checks ("喂喂"), or filler, output `idle`.
+6. SCROLL DIRECTION: To scroll down to lower content (往下滑/往下滚/向下翻/看下面), ALWAYS output `scroll down 520` (NEVER negative `scroll -200`!). To scroll back up toward top (往上滑/往上滚/回到顶部), output `scroll up 520`."""
 
 
 NOISE_TRANSCRIPTS = {
@@ -884,13 +886,52 @@ async def run_clause_worker(sess: DuplexClientSession) -> None:
 
                 threading.Thread(target=gpu_stream_worker, daemon=True).start()
 
+                wants_down = bool(re.search(r"(往下|向下|下翻|下滑|下滚|看下面|再下|scroll\s*down|page\s*down)", transcript_text, re.I))
+                wants_up = bool(re.search(r"(往上|向上|上翻|上滑|上滚|回到顶|scroll\s*up|page\s*up)", transcript_text, re.I))
+
+                def fix_scroll_sign(line: str) -> str:
+                    m = re.match(r"^(\s*scroll)\s*(-?\d+)\s*$", line, re.I)
+                    if not m:
+                        return line
+                    dy = int(m.group(2))
+                    mag = max(420, min(900, abs(dy) * 100 if 0 < abs(dy) <= 15 else abs(dy)))
+                    if wants_down and not wants_up and dy < 0:
+                        return f"scroll down {mag}"
+                    if wants_up and not wants_down and dy > 0:
+                        return f"scroll up {mag}"
+                    return line
+
                 collected_turn = ""
+                pending_line = ""
+                buffering_scroll = False
                 while True:
                     tok = await token_queue.get()
                     if tok is None:
+                        if pending_line:
+                            fixed = fix_scroll_sign(pending_line)
+                            collected_turn += fixed
+                            await sess.send_json({"type": "response.output_text.delta", "delta": fixed})
+                            pending_line = ""
                         break
-                    collected_turn += tok
-                    await sess.send_json({"type": "response.output_text.delta", "delta": tok})
+                    pending_line += tok
+                    probe = pending_line.lstrip().lower()
+                    if not buffering_scroll and len(probe) < 6 and "scroll".startswith(probe):
+                        continue
+                    if probe.startswith("scroll"):
+                        buffering_scroll = True
+                        if "\n" in pending_line:
+                            first, rest = pending_line.split("\n", 1)
+                            fixed = fix_scroll_sign(first) + "\n"
+                            collected_turn += fixed
+                            await sess.send_json({"type": "response.output_text.delta", "delta": fixed})
+                            pending_line = rest
+                            buffering_scroll = rest.lstrip().lower().startswith("scroll")
+                        continue
+                    # Non-scroll command: stream immediately with 0ms buffering!
+                    collected_turn += pending_line
+                    await sess.send_json({"type": "response.output_text.delta", "delta": pending_line})
+                    pending_line = ""
+                    buffering_scroll = False
 
                 if not collected_turn.endswith("\n"):
                     await sess.send_json({"type": "response.output_text.delta", "delta": "\n"})

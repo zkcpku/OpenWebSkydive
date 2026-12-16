@@ -148,7 +148,11 @@ export class BrowserOmniRuntime {
   private currentTurnText = "";
 
   constructor(opts: ExtensionSessionOptions, onEvent: (evt: GatewayToClientEvent) => void) {
-    this.opts = opts;
+    const forceNorm1000 =
+      opts.omniEndpoint?.includes(":8099") ||
+      opts.mode === "direct-gemini-live" ||
+      /qwen3-vl|qwen2\.5-vl|qwen3\.5|qwen.*omni|minicpm|gemini/i.test(opts.model ?? "");
+    this.opts = forceNorm1000 ? { ...opts, coordSpace: "norm1000" } : opts;
     this.onEvent = onEvent;
   }
 

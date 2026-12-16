@@ -1373,19 +1373,98 @@ export class CdpTabController {
       }
 
       case "scroll": {
+        const vw = Math.max(1, this.latestCssViewport.width);
+        const vh = Math.max(1, this.latestCssViewport.height);
+        let target: Point2D;
+        if (cmd.x !== undefined && cmd.y !== undefined) {
+          target = this.imageToCssPoint(cmd.x, cmd.y);
+          this.cursorCss = target;
+        } else if (
+          this.cursorCss.y < 120 ||
+          this.cursorCss.y > vh - 60 ||
+          this.cursorCss.x < 80 ||
+          this.cursorCss.x > vw * 0.7
+        ) {
+          // Avoid firing wheel events onto fixed top navbars or sticky right sidebars
+          target = { x: Math.round(vw * 0.42), y: Math.round(vh * 0.52) };
+        } else {
+          target = this.cursorCss;
+        }
+
+        const effDy = cmd.dy !== 0 && Math.abs(cmd.dy) <= 15 ? cmd.dy * 100 : cmd.dy;
+        const effDx = cmd.dx !== 0 && Math.abs(cmd.dx) <= 15 ? cmd.dx * 100 : cmd.dx;
+
         this.sendOverlay({
           type: "overlay.aiLease",
           scope: "pointer",
-          target: this.cursorCss,
-          durationMs: 220,
+          target,
+          durationMs: 260,
         });
+
+        const beforeRes = await this.sendCdp<{ result?: { value?: number } }>("Runtime.evaluate", {
+          returnByValue: true,
+          expression: `(() => {
+            const se = document.scrollingElement || document.documentElement;
+            let sum = (se ? se.scrollTop + se.scrollLeft : 0) + window.scrollY + window.scrollX;
+            let el = document.elementFromPoint(${target.x}, ${target.y});
+            while (el && el !== document.body && el !== document.documentElement) {
+              sum += el.scrollTop + el.scrollLeft;
+              el = el.parentElement;
+            }
+            return sum;
+          })()`,
+        }).catch(() => null);
+        const beforeSum = beforeRes?.result?.value ?? 0;
+
         await this.sendCdp("Input.dispatchMouseEvent", {
           type: "mouseWheel",
-          x: this.cursorCss.x,
-          y: this.cursorCss.y,
-          deltaX: cmd.dx,
-          deltaY: cmd.dy,
+          x: target.x,
+          y: target.y,
+          deltaX: effDx,
+          deltaY: effDy,
         });
+
+        // Verify wheel took effect; if swallowed by a sticky overlay or inner SPA scroll container, scroll DOM directly
+        await this.sendCdp("Runtime.evaluate", {
+          returnByValue: true,
+          expression: `(() => {
+            const se = document.scrollingElement || document.documentElement;
+            let afterSum = (se ? se.scrollTop + se.scrollLeft : 0) + window.scrollY + window.scrollX;
+            let hit = document.elementFromPoint(${target.x}, ${target.y});
+            let cur = hit;
+            let innerScrollable = null;
+            while (cur && cur !== document.body && cur !== document.documentElement) {
+              afterSum += cur.scrollTop + cur.scrollLeft;
+              if (!innerScrollable) {
+                const st = window.getComputedStyle(cur);
+                const canY = /(auto|scroll|overlay)/.test(st.overflowY) && cur.scrollHeight > cur.clientHeight + 8;
+                const canX = /(auto|scroll|overlay)/.test(st.overflowX) && cur.scrollWidth > cur.clientWidth + 8;
+                if (
+                  (canY && ((${effDy} > 0 && cur.scrollTop + cur.clientHeight < cur.scrollHeight - 2) || (${effDy} < 0 && cur.scrollTop > 2))) ||
+                  (canX && ((${effDx} > 0 && cur.scrollLeft + cur.clientWidth < cur.scrollWidth - 2) || (${effDx} < 0 && cur.scrollLeft > 2)))
+                ) {
+                  innerScrollable = cur;
+                }
+              }
+              cur = cur.parentElement;
+            }
+            if (Math.abs(afterSum - (${beforeSum})) >= 2) return true;
+            if (innerScrollable) {
+              innerScrollable.scrollBy({ left: ${effDx}, top: ${effDy}, behavior: "instant" });
+              return true;
+            }
+            if (se) {
+              se.scrollBy({ left: ${effDx}, top: ${effDy}, behavior: "instant" });
+            } else {
+              window.scrollBy(${effDx}, ${effDy});
+            }
+            return true;
+          })()`,
+        }).catch(() => {});
+
+        setTimeout(() => {
+          void this.refreshUiGrounding();
+        }, 90);
         return 0;
       }
 

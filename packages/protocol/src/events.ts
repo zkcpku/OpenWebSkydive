@@ -52,7 +52,7 @@ export type DslCommand =
     }
   | { kind: "drag"; waypoints: Point2D[]; speed?: number; scope: "mouseButton" }
   | { kind: "angle"; degrees: number; scope: "pointer" }
-  | { kind: "scroll"; dy: number; dx: number; scope: "pointer" }
+  | { kind: "scroll"; dy: number; dx: number; x?: number; y?: number; scope: "pointer" }
   | { kind: "hold"; target: string; scope: "keyboard" | "mouseButton" }
   | { kind: "release"; target?: string; scope: "passive" }
   | {
