@@ -1,0 +1,77 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1080 330" width="1080" height="330" role="img" aria-label="OpenWebSkydive 边说话边执行时序对比图">
+  <defs>
+    <linearGradient id="bgT" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#090d16" />
+      <stop offset="100%" stop-color="#0f172a" />
+    </linearGradient>
+    <linearGradient id="fastBar" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#0284c7" />
+      <stop offset="100%" stop-color="#10b981" />
+    </linearGradient>
+    <style>
+      .f { font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif; }
+      .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace; }
+    </style>
+  </defs>
+
+  <rect x="0" y="0" width="1080" height="330" rx="18" fill="url(#bgT)" stroke="#1e293b" stroke-width="1.5" />
+
+  <text x="32" y="40" class="f" font-size="20" font-weight="700" fill="#f8fafc">为什么本地 Qwen 4B 能做到「话音刚落 0.57 秒即执行完毕」？（真实 1.0× 语音实测）</text>
+  <text x="32" y="64" class="f" font-size="12.5" fill="#94a3b8">实测脚本：pnpm bench:co-speech · Apple Silicon Metal GPU · 全长 8.45s 三子句口语指令流</text>
+
+  <!-- Timeline Axis: x = 220 (0.0s) -> x = 1020 (12.0s) => 66.67 px/s -->
+  <g stroke="#1e293b" stroke-width="1" stroke-dasharray="3,3">
+    <line x1="220" y1="88" x2="220" y2="284" />
+    <line x1="420" y1="88" x2="420" y2="284" />
+    <line x1="620" y1="88" x2="620" y2="284" />
+    <line x1="783" y1="88" x2="783" y2="284" stroke="#38bdf8" stroke-opacity="0.55" />
+    <line x1="820" y1="88" x2="820" y2="284" />
+    <line x1="1020" y1="88" x2="1020" y2="284" />
+  </g>
+  <g class="mono" font-size="11" fill="#64748b" text-anchor="middle">
+    <text x="220" y="304">0.0s</text>
+    <text x="420" y="304">3.0s</text>
+    <text x="620" y="304">6.0s</text>
+    <text x="783" y="320" fill="#38bdf8" font-weight="700">8.45s (说话结束)</text>
+    <text x="820" y="304">9.0s</text>
+    <text x="1020" y="304">12.0s</text>
+  </g>
+
+  <!-- Track 1: User Speech (0..8.45s) -->
+  <text x="32" y="120" class="f" font-size="13.5" font-weight="700" fill="#e2e8f0">① 用户连续说话</text>
+  <text x="32" y="138" class="f" font-size="11.5" fill="#64748b">3 个自然呼吸子句</text>
+  <!-- Clause 1: 0..2.80s -> 220..407 -->
+  <rect x="220" y="104" width="187" height="32" rx="7" fill="#1e293b" stroke="#475569" />
+  <text x="313" y="125" class="f" font-size="12" fill="#f1f5f9" text-anchor="middle">“报销项填算力租赁”</text>
+  <!-- Clause 2: 3.10..6.19s -> 427..633 -->
+  <rect x="427" y="104" width="206" height="32" rx="7" fill="#1e293b" stroke="#475569" />
+  <text x="530" y="125" class="f" font-size="12" fill="#f1f5f9" text-anchor="middle">“金额填 2560”</text>
+  <!-- Clause 3: 6.45..8.45s -> 650..783 -->
+  <rect x="650" y="104" width="133" height="32" rx="7" fill="#1e293b" stroke="#475569" />
+  <text x="716" y="125" class="f" font-size="12" fill="#f1f5f9" text-anchor="middle">“选云计算并提交”</text>
+
+  <!-- Track 2: Turn-EOS Baseline -->
+  <text x="32" y="186" class="f" font-size="13.5" font-weight="600" fill="#94a3b8">② 传统回合制 Agent</text>
+  <text x="32" y="204" class="f" font-size="11.5" fill="#64748b">等整句说完才开始推理</text>
+  <rect x="220" y="170" width="611" height="32" rx="7" fill="#1e293b" fill-opacity="0.45" stroke="#334155" stroke-dasharray="4,3" />
+  <text x="525" y="191" class="f" font-size="12" fill="#64748b" text-anchor="middle">全程空等用户把话说完 + 720ms 静音判定…</text>
+  <!-- Executes 9.17s..11.47s -> 831..985 -->
+  <rect x="831" y="170" width="154" height="32" rx="7" fill="#9f1239" stroke="#f43f5e" />
+  <text x="908" y="191" class="f" font-size="11.5" font-weight="600" fill="#fecdd3" text-anchor="middle">推理+填表 (+3.02s)</text>
+
+  <!-- Track 3: OpenWebSkydive Co-Speech Local 4B -->
+  <text x="32" y="252" class="f" font-size="13.5" font-weight="700" fill="#34d399">③ OpenWebSkydive</text>
+  <text x="32" y="270" class="f" font-size="11.5" fill="#6ee7b7">本地 Qwen 4B 边说边动</text>
+  <!-- Prewarm: 0.4s..2.2s -> 247..367 -->
+  <rect x="247" y="236" width="120" height="32" rx="7" fill="#0c4a6e" stroke="#38bdf8" />
+  <text x="307" y="257" class="f" font-size="11.5" fill="#bae6fd" text-anchor="middle">⚡ 预热视觉 KV</text>
+  <!-- Act 1: 3.0s..3.83s -> 420..476 -->
+  <rect x="420" y="236" width="112" height="32" rx="7" fill="url(#fastBar)" />
+  <text x="476" y="257" class="f" font-size="11.5" font-weight="700" fill="#022c22" text-anchor="middle">已填完「算力租赁」</text>
+  <!-- Act 2: 6.39s..7.12s -> 646..695 -->
+  <rect x="646" y="236" width="96" height="32" rx="7" fill="url(#fastBar)" />
+  <text x="694" y="257" class="f" font-size="11.5" font-weight="700" fill="#022c22" text-anchor="middle">已填「2560」</text>
+  <!-- Act 3: 8.61s..9.02s -> 794..821 -->
+  <rect x="783" y="236" width="44" height="32" rx="7" fill="#10b981" stroke="#a7f3d0" stroke-width="1.5" />
+  <text x="836" y="257" class="f" font-size="12.5" font-weight="700" fill="#34d399">✓ 9.02s 全部提交完毕（仅等 0.57s！）</text>
+</svg>
