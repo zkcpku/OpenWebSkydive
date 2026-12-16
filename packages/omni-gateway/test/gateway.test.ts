@@ -4,10 +4,11 @@ import { spawn } from "node:child_process";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import WebSocket, { WebSocketServer } from "ws";
-import type { GatewayToClientEvent } from "@openskydive/protocol";
+import { DuplexAgent, type GatewayToClientEvent } from "@openskydive/protocol";
 import {
   AgentOverChromeBridge,
   handleMcpJsonRpcRequest,
+  loadDuplexExtensions,
   parseMidsceneWorkflowYaml,
   startOmniGatewayServer,
 } from "../src/index.js";
@@ -637,6 +638,73 @@ test("OmniGateway E2E: loads ESM DuplexExtension (-e), injects custom DSL verb +
     }
     await new Promise<void>((resolve) => fakeVllmServer.close(() => resolve()));
   }
+});
+
+test("Examples gallery: composes pin-compare, domain-reflex, and flight-recorder ESM extensions cleanly", async () => {
+  const __dirname = path.dirname(fileURLToPath(import.meta.url));
+  const extDir = path.resolve(__dirname, "../../../../examples/extensions");
+  const loaded = await loadDuplexExtensions(
+    [
+      path.join(extDir, "pin-compare-extension.mjs"),
+      path.join(extDir, "domain-reflex-extension.mjs"),
+      path.join(extDir, "flight-recorder-extension.mjs"),
+    ],
+    { autoDiscover: false }
+  );
+  assert.equal(loaded.extensions.length, 3);
+
+  const emittedKinds: string[] = [];
+  const kernel = new DuplexAgent({
+    coordSpace: "pixel",
+    viewportWidth: 1280,
+    viewportHeight: 800,
+    extensions: loaded.extensions,
+    onMotorUpdates: (updates) => {
+      for (const u of updates) {
+        if (u.op === "ready" && u.command) emittedKinds.push(u.command.kind);
+      }
+    },
+  });
+
+  kernel.ingestPercept({
+    kind: "frame",
+    frameSeq: 1,
+    captureTs: 1000,
+    tabGeneration: 1,
+    width: 1280,
+    height: 800,
+    jpegBase64: "AAA=",
+    url: "https://shop.example.com/checkout",
+    title: "Checkout",
+  });
+
+  // 1. Domain homophone repair on S_in(t)
+  const repaired = kernel.ingestPercept({
+    kind: "speech_transcript",
+    text: "帮我填成算利租赁",
+  });
+  assert.equal(
+    repaired.percept?.kind === "speech_transcript" ? repaired.percept.text : "",
+    "帮我填成算力租赁"
+  );
+
+  // 2. 0ms local voice bookmark reflex (`return null` drops redundant VLM turn while emitting toast + VFS)
+  const reflexRes = kernel.ingestPercept({
+    kind: "speech_transcript",
+    text: "书签记一下",
+  });
+  assert.equal(reflexRes.accepted, false);
+  assert.match(kernel.vfs.readRaw("bookmarks.md") ?? "", /Checkout/);
+  assert.ok(emittedKinds.includes("label"));
+
+  // 3. Checkout transmutation + Flight Recorder Tap side-channel
+  kernel.feedTokens("click 640,480\n", { groundingCaptureTs: 1000 });
+  await new Promise((r) => setTimeout(r, 20));
+  const ring = (kernel.state.get("flightRing") as string[]) ?? [];
+  assert.ok(
+    ring.some((line) => line.includes('"kind":"confirm"') && line.includes('"rewrittenFrom":"click"')),
+    "Flight recorder tap captured checkout click -> confirm transmutation asynchronously"
+  );
 });
 
 
