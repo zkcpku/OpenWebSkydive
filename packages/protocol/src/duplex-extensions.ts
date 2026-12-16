@@ -237,9 +237,20 @@ export function workspaceStateExtension(cb: WorkspaceStateCallbacks = {}): Duple
         const snap = ctx.ledger.resetWindow(cmd.summary || "Context compacted");
         cb.onContextCompacted?.(snap.newWindowId, ctx.ledger.usedPercent, ctx.ledger.tokenPosition);
       }
+
+      if (ctx.vfs.mutationCount !== lastSyncedMutations) {
+        lastSyncedMutations = ctx.vfs.mutationCount;
+        cb.onVfsUpdated?.(summarizeVfs(ctx.vfs));
+      }
     });
 
-    // Sync VFS UI/Gateway state automatically whenever a custom extension verb mutates `ctx.vfs`
+    // Sync VFS UI/Gateway state automatically whenever an extension hook or custom verb mutates `ctx.vfs`
+    bus.tap("percept", (_p, ctx) => {
+      if (ctx.vfs.mutationCount !== lastSyncedMutations) {
+        lastSyncedMutations = ctx.vfs.mutationCount;
+        cb.onVfsUpdated?.(summarizeVfs(ctx.vfs));
+      }
+    });
     bus.tap("verb_result", (res, ctx) => {
       if (!res.fenced && ctx.vfs.mutationCount !== lastSyncedMutations) {
         lastSyncedMutations = ctx.vfs.mutationCount;

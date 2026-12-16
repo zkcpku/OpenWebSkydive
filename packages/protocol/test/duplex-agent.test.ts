@@ -690,5 +690,57 @@ test("Custom Verb 1-token Harmonic Aliases, Built-in Override Precedence, Reload
   assert.deepEqual(passedKinds, ["move", "idle"]);
 });
 
+test("Self-preempting `onPercept` reflex updates `ctx.epoch` for immediate `ctx.emitDsl` while fencing unloaded generations", () => {
+  const motorHistory: string[] = [];
+  const leaked: { preempt?: (reason: string) => void } = {};
+
+  const emergencyReflexExt = defineDuplexExtension((bus) => {
+    bus.name("test:emergency-reflex");
+    bus.onPercept((p, ctx) => {
+      leaked.preempt = (r) => ctx.preempt(r, "system", 0);
+      if (p.kind === "speech_transcript" && p.text === "紧急避险") {
+        // Cancel any in-flight partial command (`epoch: 1 -> 2`), then immediately emit toast in epoch 2!
+        ctx.preempt("emergency_voice_reflex", "system", 0);
+        ctx.emitDsl("label 40,40 #ef4444 : Shielded", {
+          coordSpace: "pixel",
+          groundingCaptureTs: 2000,
+        });
+        return null;
+      }
+      return p;
+    });
+  });
+
+  const agent = new DuplexAgent({
+    coordSpace: "pixel",
+    viewportWidth: 1280,
+    viewportHeight: 800,
+    extensions: [emergencyReflexExt],
+    onMotorUpdates: (updates) => {
+      for (const u of updates) {
+        motorHistory.push(`${u.op}:${u.command?.kind ?? u.rawLine}`);
+      }
+    },
+  });
+
+  // Start an in-flight speculative line in epoch 1
+  agent.feedTokens("click 600,400 ", { groundingCaptureTs: 1500 });
+  assert.equal(agent.epoch, 1);
+
+  // Trigger emergency voice reflex -> preempts partial click (`cancelled`) AND emits `label` (`ready`) in epoch 2!
+  const res = agent.ingestPercept({ kind: "speech_transcript", text: "紧急避险" });
+  assert.equal(res.accepted, false);
+  assert.equal(agent.epoch, 2);
+  assert.ok(motorHistory.some((h) => h.startsWith("cancelled:")), "In-flight partial click cancelled");
+  assert.ok(motorHistory.includes("ready:label"), "Replacement DSL emitted cleanly in new epoch");
+
+  // Unload extension via `/reload` -> leaked `ctx.preempt` from generation 1 is fenced!
+  agent.reloadExtensions([]);
+  assert.equal(agent.generation, 2);
+  leaked.preempt?.("stale_preempt_from_gen_1");
+  assert.equal(agent.epoch, 2, "Unloaded extension generation cannot preempt active session");
+});
+
+
 
 

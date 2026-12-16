@@ -953,23 +953,38 @@ export class DuplexBus<TPercept, TAction, TPreview = unknown> {
     boundEpoch: number,
     boundGeneration = this.kernel.generation
   ): CoreBusContext<TPercept, TAction, TPreview> {
+    let activeEpoch = boundEpoch;
     const isGenerationStale = () => boundGeneration !== this.kernel.generation;
     return {
-      epoch: boundEpoch,
+      get epoch() {
+        return activeEpoch;
+      },
       generation: boundGeneration,
       state: this.state,
       events: this.events,
-      preempt: (reason) => this.preempt(reason),
+      preempt: (reason) => {
+        if (isGenerationStale()) {
+          return {
+            epoch: this.kernel.epoch,
+            previousEpoch: this.kernel.epoch,
+            reason,
+            cancelledUpdates: [],
+          };
+        }
+        const evt = this.preempt(reason);
+        activeEpoch = this.kernel.epoch;
+        return evt;
+      },
       injectPercept: (percept, opts) => {
-        if (isGenerationStale() || (!opts?.allowAcrossEpochs && boundEpoch !== this.kernel.epoch)) {
+        if (isGenerationStale() || (!opts?.allowAcrossEpochs && activeEpoch !== this.kernel.epoch)) {
           return { accepted: false, fenced: true };
         }
         const res = this.ingest(percept);
         return { accepted: res.accepted, fenced: false };
       },
       emitDsl: (dslScript) => {
-        if (isGenerationStale() || boundEpoch !== this.kernel.epoch) return [];
-        return this.emitDsl(dslScript, { sourceEpoch: boundEpoch });
+        if (isGenerationStale() || activeEpoch !== this.kernel.epoch) return [];
+        return this.emitDsl(dslScript, { sourceEpoch: activeEpoch });
       },
       setActiveVerbs: (verbs) => {
         if (!isGenerationStale()) this.kernel.setActiveVerbs(verbs);

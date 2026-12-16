@@ -20,7 +20,9 @@ export default defineDuplexExtension((bus) => {
   bus.name("user:domain-homophone-reflex");
 
   bus.onPercept((percept, ctx) => {
-    if (percept.kind !== "speech_transcript") return percept;
+    if (percept.kind !== "speech_transcript" && percept.kind !== "steering_text") {
+      return percept;
+    }
 
     let repaired = percept.text;
     for (const [pattern, replacement] of DOMAIN_HOMOPHONES) {

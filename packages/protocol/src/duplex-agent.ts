@@ -519,9 +519,12 @@ export class DuplexAgent {
     boundEpoch = this.kernel.epoch,
     boundGeneration = this.kernel.generation
   ): DuplexHookContext {
+    let activeEpoch = boundEpoch;
     const isGenStale = () => boundGeneration !== this.kernel.generation;
     return {
-      epoch: boundEpoch,
+      get epoch() {
+        return activeEpoch;
+      },
       generation: boundGeneration,
       fence: this.fence,
       vfs: this.vfs,
@@ -533,19 +536,34 @@ export class DuplexAgent {
       latestFrame: this.currentFrame,
       lastUserIntentText: this.recentUserIntentText,
       isHighRiskIntent: () => DEFAULT_HIGH_RISK_REGEX.test(this.recentUserIntentText),
-      preempt: (reason, scope = "system", retiredFrameTs) =>
-        this.preempt(reason, { scope, retiredFrameTs }),
+      preempt: (reason, scope = "system", retiredFrameTs) => {
+        if (isGenStale()) {
+          return {
+            epoch: this.kernel.epoch,
+            previousEpoch: this.kernel.epoch,
+            reason,
+            scope,
+            retiredFrameTs: retiredFrameTs ?? 0,
+            tabGeneration: this.fence.tabGeneration,
+            cancelledUpdates: [],
+            recoveryPrompt: "",
+          };
+        }
+        const evt = this.preempt(reason, { scope, retiredFrameTs });
+        activeEpoch = this.kernel.epoch;
+        return evt;
+      },
       injectPercept: (percept, opts) => {
-        if (isGenStale() || (!opts?.allowAcrossEpochs && boundEpoch !== this.kernel.epoch)) {
+        if (isGenStale() || (!opts?.allowAcrossEpochs && activeEpoch !== this.kernel.epoch)) {
           return { accepted: false, fenced: true };
         }
         const stamped =
-          percept.kind === "feedback" ? { ...percept, epoch: boundEpoch } : percept;
+          percept.kind === "feedback" ? { ...percept, epoch: activeEpoch } : percept;
         const res = this.ingestPercept(stamped);
         return { accepted: res.accepted, fenced: false };
       },
       emitDsl: (dslScript, emitOpts) => {
-        if (isGenStale() || boundEpoch !== this.kernel.epoch) {
+        if (isGenStale() || activeEpoch !== this.kernel.epoch) {
           return [];
         }
         return this.emitDsl(dslScript, emitOpts);
@@ -954,6 +972,7 @@ export class DuplexAgent {
       retiredFrameTs?: number;
       tabGeneration?: number;
       confirmedCommandLines?: string[];
+      invokeOnMotorUpdates?: boolean;
     }
   ): PreemptEvent {
     const { previousEpoch, epoch } = this.kernel.advanceEpoch();
@@ -996,6 +1015,9 @@ export class DuplexAgent {
     const ctx = this.createHookContext(epoch);
     this.kernel.notifyPreempt(evt, ctx);
     this.kernel.emitTap("preempt", evt, ctx);
+    if (opts?.invokeOnMotorUpdates !== false && cancelledUpdates.length > 0) {
+      this.opts.onMotorUpdates?.(cancelledUpdates, epoch);
+    }
     return evt;
   }
 

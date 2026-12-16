@@ -264,8 +264,13 @@ export class SkydiveGatewaySession {
                 this.send({ type: "audio.output.delta", pcm16Base64, sampleRate }),
               onAudioOutputClear: () => this.send({ type: "audio.output.clear" }),
               onUserTranscriptDelta: (delta) => {
-                this.kernel.ingestPercept({ kind: "speech_transcript", text: delta });
-                this.send({ type: "transcript.delta", role: "user", delta });
+                const prevMut = this.kernel.vfs.mutationCount;
+                const trRes = this.kernel.ingestPercept({ kind: "speech_transcript", text: delta });
+                if (this.kernel.vfs.mutationCount !== prevMut) this.broadcastVfsSnapshot();
+                if (!trRes.accepted || !trRes.percept || trRes.percept.kind !== "speech_transcript") {
+                  return;
+                }
+                this.send({ type: "transcript.delta", role: "user", delta: trRes.percept.text });
               },
               onTurnCompleted: () => this.onModelTurnCompleted(),
               onServerInterjection: (reason) => this.preemptInFlight(reason),
@@ -317,9 +322,18 @@ export class SkydiveGatewaySession {
         }
 
         const framePercept = res.percept as DuplexFramePercept;
-        this.latestFrame = evt;
+        const effectiveFrame = {
+          ...evt,
+          jpegBase64: framePercept.jpegBase64,
+          url: framePercept.url,
+          title: framePercept.title,
+          incognito: framePercept.incognito,
+          openTabs: framePercept.openTabs,
+          uiGrounding: framePercept.uiGrounding,
+        };
+        this.latestFrame = effectiveFrame;
         if (!framePercept.deduped) {
-          this.adapter?.pushVideoFrame(evt);
+          this.adapter?.pushVideoFrame(effectiveFrame);
         }
         break;
       }
@@ -330,7 +344,7 @@ export class SkydiveGatewaySession {
           this.reportedTurnTtft = false;
           this.kernel.timing.onUserSubmit(this.turnStartWallMs);
         }
-        this.kernel.ingestPercept({
+        const audioRes = this.kernel.ingestPercept({
           kind: "audio",
           seq: evt.seq,
           sampleRate: evt.sampleRate,
@@ -338,8 +352,15 @@ export class SkydiveGatewaySession {
           durationMs: evt.durationMs,
           rms: evt.rms,
         });
+        if (!audioRes.accepted || !audioRes.percept || audioRes.percept.kind !== "audio") {
+          break;
+        }
         this.kernel.ledger.appendMediaSpan(undefined, 1);
-        this.adapter?.pushAudioChunk(evt);
+        this.adapter?.pushAudioChunk({
+          ...evt,
+          pcm16Base64: audioRes.percept.pcm16Base64,
+          rms: audioRes.percept.rms,
+        });
         break;
       }
 
@@ -364,16 +385,23 @@ export class SkydiveGatewaySession {
         this.reportedTurnTtft = false;
         this.kernel.timing.onUserSubmit(this.turnStartWallMs);
         this.kernel.timing.onInputAccepted();
-        this.kernel.ingestPercept({
+        const prevMut = this.kernel.vfs.mutationCount;
+        const steerRes = this.kernel.ingestPercept({
           kind: "steering_text",
           submissionId: evt.submissionId,
           text: evt.text,
         });
-        this.send({ type: "transcript.delta", role: "user", delta: evt.text });
-        this.kernel.ledger.appendText("user_text", evt.text);
+        if (this.kernel.vfs.mutationCount !== prevMut) this.broadcastVfsSnapshot();
+        if (!steerRes.accepted || !steerRes.percept || steerRes.percept.kind !== "steering_text") {
+          this.send({ type: "transcript.delta", role: "user", delta: evt.text });
+          break;
+        }
+        const steerText = steerRes.percept.text;
+        this.send({ type: "transcript.delta", role: "user", delta: steerText });
+        this.kernel.ledger.appendText("user_text", steerText);
         this.checkAutoWindowCompaction();
 
-        const enriched = `${this.buildDynamicMetadataHeader()}\n\nUser request:\n${evt.text}`;
+        const enriched = `${this.buildDynamicMetadataHeader()}\n\nUser request:\n${steerText}`;
         this.adapter?.pushTextTurn(enriched, "user");
         break;
       }
@@ -504,6 +532,7 @@ export class SkydiveGatewaySession {
       retiredFrameTs: frameTs,
       tabGeneration: tabGen,
       confirmedCommandLines: opts?.confirmedCommandLines,
+      invokeOnMotorUpdates: false,
     });
     const cancelled = [...preemptEvt.cancelledUpdates];
     cancelled.push({

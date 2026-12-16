@@ -283,7 +283,7 @@ export class BrowserOmniRuntime {
   }
 
   private createDirectKernel(vpW: number, vpH: number): DuplexAgent {
-    return new DuplexAgent({
+    const kernel = new DuplexAgent({
       idPrefix: "act",
       coordSpace: this.opts.coordSpace,
       viewportWidth: vpW,
@@ -296,6 +296,10 @@ export class BrowserOmniRuntime {
       onThinkingDelta: (delta) => this.onEvent({ type: "transcript.delta", role: "thinking", delta }),
       onMotorUpdates: (updates) => this.dispatchDirectUpdates(updates),
     });
+    kernel.events.on("verbs:active_changed", () => {
+      this.syncDirectUpstreamPrompt();
+    });
+    return kernel;
   }
 
   async start(viewportWidth = 1280, viewportHeight = 800): Promise<void> {
@@ -453,6 +457,7 @@ export class BrowserOmniRuntime {
             session: {
               model,
               instructions: systemPrompt,
+              ...(this.opts.strictGrammar ? { guided_grammar: this.kernel.buildEbnfGrammar() } : {}),
               modalities,
               output_modalities: modalities,
               input_audio_format: "pcm16",
@@ -508,7 +513,7 @@ export class BrowserOmniRuntime {
                 nativeFullDuplex: Boolean(caps),
                 liveTyping: this.opts.instantTyping,
                 videoInterleaved: true,
-                guidedGrammar: false,
+                guidedGrammar: Boolean(this.opts.strictGrammar),
               },
             });
             this.emitVfsUpdate();
@@ -539,8 +544,19 @@ export class BrowserOmniRuntime {
         ) {
           const tr = msg.transcript ?? msg.delta ?? msg.text;
           if (tr) {
-            this.onEvent({ type: "transcript.delta", role: "user", delta: tr });
-            if (isSemanticAbortUtterance(String(tr))) {
+            const prevMut = this.vfs.mutationCount;
+            const trRes = this.kernel.ingestPercept({
+              kind: "speech_transcript",
+              text: String(tr),
+              final: t.endsWith("completed"),
+            });
+            if (this.vfs.mutationCount !== prevMut) this.emitVfsUpdate();
+            if (!trRes.accepted || !trRes.percept || trRes.percept.kind !== "speech_transcript") {
+              return;
+            }
+            const cleanTr = trRes.percept.text;
+            this.onEvent({ type: "transcript.delta", role: "user", delta: cleanTr });
+            if (isSemanticAbortUtterance(cleanTr)) {
               this.preemptDirect("semantic_abort_barge_in");
             }
           }
@@ -708,10 +724,18 @@ export class BrowserOmniRuntime {
             }
           }
           if (sc.inputTranscription?.text) {
-            const tr = String(sc.inputTranscription.text);
-            this.onEvent({ type: "transcript.delta", role: "user", delta: tr });
-            if (isSemanticAbortUtterance(tr)) {
-              this.preemptDirect("semantic_abort_barge_in");
+            const prevMut = this.vfs.mutationCount;
+            const trRes = this.kernel.ingestPercept({
+              kind: "speech_transcript",
+              text: String(sc.inputTranscription.text),
+            });
+            if (this.vfs.mutationCount !== prevMut) this.emitVfsUpdate();
+            if (trRes.accepted && trRes.percept?.kind === "speech_transcript") {
+              const tr = trRes.percept.text;
+              this.onEvent({ type: "transcript.delta", role: "user", delta: tr });
+              if (isSemanticAbortUtterance(tr)) {
+                this.preemptDirect("semantic_abort_barge_in");
+              }
             }
           }
           if (sc.outputTranscription?.text) {
@@ -812,22 +836,32 @@ export class BrowserOmniRuntime {
       uiGrounding: frame.uiGrounding,
       deduped,
     });
-    if (!res.accepted) {
+    if (!res.accepted || !res.percept || res.percept.kind !== "frame") {
       return;
     }
+
+    const effectiveFrame = {
+      ...frame,
+      jpegBase64: res.percept.jpegBase64,
+      url: res.percept.url ?? frame.url,
+      title: res.percept.title ?? frame.title,
+      incognito: res.percept.incognito ?? frame.incognito,
+      openTabs: res.percept.openTabs ?? frame.openTabs,
+      uiGrounding: res.percept.uiGrounding ?? frame.uiGrounding,
+    };
 
     if (
-      deduped &&
+      res.percept.deduped &&
       this.latestFrame &&
-      this.latestFrame.width === frame.width &&
-      this.latestFrame.height === frame.height
+      this.latestFrame.width === effectiveFrame.width &&
+      this.latestFrame.height === effectiveFrame.height
     ) {
       // Refresh causal capture timestamp while keeping frameSeq stable so vllm-omni skips duplicate ViT prefill!
-      this.latestFrame = { ...this.latestFrame, captureTs: frame.captureTs };
+      this.latestFrame = { ...this.latestFrame, captureTs: effectiveFrame.captureTs };
       return;
     }
 
-    this.latestFrame = frame;
+    this.latestFrame = effectiveFrame;
 
     // Skydive `LauncherVideo` / `warmupPicture` idle prewarm: stream changed frames while silent
     // so local MLX-Omni pre-warms ViT + System-Prompt KV BEFORE the user speaks a single word!
@@ -838,21 +872,21 @@ export class BrowserOmniRuntime {
       this.turnStartWallMs === 0 &&
       Date.now() - this.lastVideoInjectWallMs >= 200
     ) {
-      this.lastInjectedFrameSeq = frame.frameSeq;
+      this.lastInjectedFrameSeq = effectiveFrame.frameSeq;
       this.lastVideoInjectWallMs = Date.now();
       this.directVllmWs.send(
         JSON.stringify({
           type: "input_audio_buffer.append",
           audio: "",
-          video_frames: [frame.jpegBase64],
-          ui_grounding: frame.uiGrounding,
+          video_frames: [effectiveFrame.jpegBase64],
+          ui_grounding: effectiveFrame.uiGrounding,
         })
       );
     }
   }
 
   onMicAudioPacket(pcm16Buffer: ArrayBuffer, sampleRate: number, durationMs: number, rms: number, seq: number): void {
-    const b64 = arrayBufferToBase64(pcm16Buffer);
+    let b64 = arrayBufferToBase64(pcm16Buffer);
     if (this.opts.mode === "gateway-bridge") {
       this.sendGateway({
         type: "media.audio.append",
@@ -864,6 +898,20 @@ export class BrowserOmniRuntime {
       });
       return;
     }
+
+    const audioRes = this.kernel.ingestPercept({
+      kind: "audio",
+      seq,
+      sampleRate,
+      pcm16Base64: b64,
+      durationMs,
+      rms,
+    });
+    if (!audioRes.accepted || !audioRes.percept || audioRes.percept.kind !== "audio") {
+      return;
+    }
+    b64 = audioRes.percept.pcm16Base64;
+    rms = audioRes.percept.rms;
 
     if (this.turnStartWallMs === 0 && rms > 0.02) {
       this.turnStartWallMs = Date.now();
@@ -1075,11 +1123,23 @@ export class BrowserOmniRuntime {
     this.reportedTurnTtft = false;
     this.timing.onUserSubmit(this.turnStartWallMs);
     this.timing.onInputAccepted();
-    this.onEvent({ type: "transcript.delta", role: "user", delta: text });
-    this.ledger.appendText("user_text", text);
+    const prevMut = this.vfs.mutationCount;
+    const steerRes = this.kernel.ingestPercept({
+      kind: "steering_text",
+      submissionId: `sub_${Date.now()}`,
+      text,
+    });
+    if (this.vfs.mutationCount !== prevMut) this.emitVfsUpdate();
+    if (!steerRes.accepted || !steerRes.percept || steerRes.percept.kind !== "steering_text") {
+      this.onEvent({ type: "transcript.delta", role: "user", delta: text });
+      return;
+    }
+    const steerText = steerRes.percept.text;
+    this.onEvent({ type: "transcript.delta", role: "user", delta: steerText });
+    this.ledger.appendText("user_text", steerText);
 
-    const enriched = `${this.buildMetadataHeader()}\n\nUser request:\n${text}`;
-    this.dispatchTextToDirectBackend(enriched, text);
+    const enriched = `${this.buildMetadataHeader()}\n\nUser request:\n${steerText}`;
+    this.dispatchTextToDirectBackend(enriched, steerText);
   }
 
   onCommandResults(res: Extract<BgToPanelEvent, { type: "panel.commandResults" }>): void {
@@ -1134,7 +1194,11 @@ export class BrowserOmniRuntime {
       return;
     }
 
-    this.preemptDirect(`nack_${nack.scope}`);
+    this.preemptDirect(`nack_${nack.scope}`, {
+      scope: nack.scope,
+      retiredFrameTs: nack.retiredFrameTs,
+      tabGeneration: nack.tabGeneration,
+    });
     this.heldModifiers = [];
     this.ledger.truncateLatestAssistantTail(this.recentConfirmedLines.slice(-4).join("\n"));
     const recovery = buildNackRecoveryPrompt(nack.scope, nack.retiredFrameTs, nack.reason);
@@ -1635,7 +1699,14 @@ export class BrowserOmniRuntime {
     }
   }
 
-  private preemptDirect(reason: string): void {
+  private preemptDirect(
+    reason: string,
+    opts?: {
+      scope?: "pointer" | "mouseButton" | "keyboard" | "navigation" | "drawing" | "passive" | "escape" | "system";
+      retiredFrameTs?: number;
+      tabGeneration?: number;
+    }
+  ): void {
     this.preemptSeq += 1;
     this.pendingAudioClauses = [];
     this.clauseDetector.reset();
@@ -1650,13 +1721,14 @@ export class BrowserOmniRuntime {
       this.directVllmWs.send(JSON.stringify({ type: "response.cancel" }));
       this.directVllmWs.send(JSON.stringify({ type: "input_audio_buffer.clear" }));
     }
-    const frameTs = this.latestFrame?.captureTs ?? Date.now();
-    const tabGen = this.latestFrame?.tabGeneration ?? 1;
+    const frameTs = opts?.retiredFrameTs ?? this.latestFrame?.captureTs ?? Date.now();
+    const tabGen = opts?.tabGeneration ?? this.latestFrame?.tabGeneration ?? 1;
     const preemptEvt = this.kernel.preempt(reason, {
-      scope: "system",
+      scope: opts?.scope ?? "system",
       retiredFrameTs: frameTs,
       tabGeneration: tabGen,
       confirmedCommandLines: this.recentConfirmedLines.slice(-4),
+      invokeOnMotorUpdates: false,
     });
     const cancelled = [...preemptEvt.cancelledUpdates];
     // Immediately dismiss any active ClickPausePill `confirm` countdown ring on the webpage!

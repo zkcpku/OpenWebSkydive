@@ -1015,8 +1015,9 @@ async function handleSlashCommand(cmdLine: string): Promise<boolean> {
     const cmdList = localDiag?.commands?.length
       ? localDiag.commands.map((c) => `/${c}`).join(", ")
       : "—";
+    const activeVerbsDesc = localDiag?.activeVerbs ? localDiag.activeVerbs.join(",") : "all";
     let msg = localDiag
-      ? `[DuplexBus epoch=#${localDiag.epoch}] extensions=[${localDiag.extensions.join(", ")}] verbs=[${localDiag.customVerbs.join(", ") || "core-33"}] commands=[${cmdList}] valves=${localDiag.valveCalls} (mean=${localDiag.meanValveUs}µs, max=${localDiag.maxValveUs}µs) tapErrors=${localDiag.tapErrors}`
+      ? `[DuplexBus epoch=#${localDiag.epoch} gen=#${localDiag.generation}] extensions=[${localDiag.extensions.join(", ")}] verbs=[${localDiag.customVerbs.join(", ") || "core-33"}] activeVerbs=[${activeVerbsDesc}] commands=[${cmdList}] valves=${localDiag.valveCalls} (mean=${localDiag.meanValveUs}µs, max=${localDiag.maxValveUs}µs) tapErrors=${localDiag.tapErrors} extErrors=${localDiag.extensionErrors}`
       : "[DuplexBus] Session not connected yet.";
     if (modeSelect.value === "gateway-bridge") {
       const httpBase = deriveGatewayHttpBase(gatewayInput.value);
@@ -1056,7 +1057,7 @@ async function handleSlashCommand(cmdLine: string): Promise<boolean> {
       }
     }
     const summary = localDiag
-      ? `[DuplexBus /reload] Hot-reloaded [${localDiag.extensions.join(", ")}] (epoch=#${localDiag.epoch} & VFS preserved)${gwNote}`
+      ? `[DuplexBus /reload] Hot-reloaded [${localDiag.extensions.join(", ")}] (epoch=#${localDiag.epoch} preserved, gen=#${localDiag.generation} fenced & VFS preserved)${gwNote}`
       : `[DuplexBus /reload] Queued ${mountedUserExtensions.length} extension(s) for next session${gwNote}`;
     appendChatLog("system", summary);
     appendDslLog(summary, "ready");

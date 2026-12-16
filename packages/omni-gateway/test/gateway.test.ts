@@ -4,7 +4,11 @@ import { spawn } from "node:child_process";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import WebSocket, { WebSocketServer } from "ws";
-import { DuplexAgent, type GatewayToClientEvent } from "@openskydive/protocol";
+import {
+  DuplexAgent,
+  defineDuplexExtension,
+  type GatewayToClientEvent,
+} from "@openskydive/protocol";
 import {
   AgentOverChromeBridge,
   handleMcpJsonRpcRequest,
@@ -761,6 +765,133 @@ test("Examples gallery: composes pin-compare, domain-reflex, flight-recorder, an
   assert.equal(shortPin.updates.find((u) => u.op === "ready")?.command?.kind, "custom");
 
   assert.deepEqual(pubsubEvents, ["pin:Studio Display", "guide:true", "guide:true"]);
+});
+
+test("OmniSession transport-boundary `onPercept` fidelity: frame redaction, steering homophone rewrite, and 0ms local reflex skip LLM round-trip", async () => {
+  const vllmMessages: any[] = [];
+  const fakeVllm = new WebSocketServer({ port: 0 });
+  const vllmAddr = fakeVllm.address();
+  const vllmPort = typeof vllmAddr === "object" && vllmAddr ? vllmAddr.port : 0;
+
+  fakeVllm.on("connection", (ws) => {
+    ws.send(
+      JSON.stringify({
+        type: "session.created",
+        session: {
+          id: "sess_percept",
+          model: "Qwen3-VL-4B",
+          capabilities: { implementation_level: "model_native_duplex" },
+        },
+      })
+    );
+    ws.on("message", (raw) => {
+      vllmMessages.push(JSON.parse(String(raw)));
+    });
+  });
+
+  const __dirname = path.dirname(fileURLToPath(import.meta.url));
+  const reflexPath = path.resolve(__dirname, "../../../../examples/extensions/domain-reflex-extension.mjs");
+  const redactorExt = defineDuplexExtension((bus) => {
+    bus.name("test:grounding-redactor");
+    bus.onPercept((p) => {
+      if (p.kind === "frame" && p.uiGrounding) {
+        return { ...p, uiGrounding: p.uiGrounding.replace(/SECRET-\d+/g, "[REDACTED]") };
+      }
+      return p;
+    });
+  });
+
+  const gateway = await startOmniGatewayServer(0, "127.0.0.1", {
+    extensions: [redactorExt],
+    extensionPaths: [reflexPath],
+    autoDiscoverExtensions: false,
+  });
+  const client = new WebSocket(gateway.url);
+  const clientEvents: GatewayToClientEvent[] = [];
+  client.on("message", (d) => clientEvents.push(JSON.parse(String(d))));
+  await new Promise<void>((r) => client.once("open", () => r()));
+
+  try {
+    client.send(
+      JSON.stringify({
+        type: "session.bootstrap",
+        config: {
+          provider: "vllm-omni-duplex",
+          endpoint: `ws://127.0.0.1:${vllmPort}/v1/realtime?duplex=1`,
+          model: "Qwen3-VL-4B",
+          viewportWidth: 1280,
+          viewportHeight: 800,
+          coordSpace: "pixel",
+        },
+      })
+    );
+    await new Promise((r) => setTimeout(r, 60));
+
+    // 1. Send frame with sensitive UI grounding + steering text with homophone ("算利租赁")
+    client.send(
+      JSON.stringify({
+        type: "media.video.frame",
+        frameSeq: 1,
+        captureTs: 5000,
+        tabGeneration: 1,
+        width: 1280,
+        height: 800,
+        jpegBase64: "AAA=",
+        url: "https://erp.example.com/form",
+        title: "ERP Form",
+        uiGrounding: '- [textbox] "Token SECRET-9876" @(300,200)',
+      })
+    );
+    client.send(
+      JSON.stringify({
+        type: "input.text.steering",
+        submissionId: "sub_1",
+        text: "帮我填算利租赁",
+      })
+    );
+    await new Promise((r) => setTimeout(r, 60));
+
+    const createTurns = vllmMessages.filter((m) => m.type === "conversation.item.create");
+    assert.ok(createTurns.length >= 1, "Normalized steering text dispatched to upstream LLM");
+    const serializedUpstream = JSON.stringify(createTurns);
+    assert.doesNotMatch(serializedUpstream, /SECRET-9876/, "onPercept frame redactor stripped secret before upstream");
+    assert.match(serializedUpstream, /\[REDACTED\]/, "Redacted UI grounding reached upstream");
+    assert.match(serializedUpstream, /算力租赁/, "onPercept repaired steering_text homophone before upstream");
+    assert.doesNotMatch(serializedUpstream, /算利租赁/);
+
+    // 2. Send 0ms local reflex steering ("bookmark this page") -> emits label + VFS update & ZERO new LLM turns!
+    const turnsBeforeReflex = vllmMessages.filter((m) => m.type === "conversation.item.create").length;
+    client.send(
+      JSON.stringify({
+        type: "input.text.steering",
+        submissionId: "sub_2",
+        text: "bookmark this page",
+      })
+    );
+    await new Promise((r) => setTimeout(r, 60));
+
+    const turnsAfterReflex = vllmMessages.filter((m) => m.type === "conversation.item.create").length;
+    assert.equal(turnsAfterReflex, turnsBeforeReflex, "0ms local reflex skipped redundant LLM round-trip");
+    assert.ok(
+      clientEvents.some(
+        (e) =>
+          e.type === "computer.commands" &&
+          e.updates.some((u) => u.op === "ready" && u.command?.kind === "label")
+      ),
+      "0ms local reflex emitted visual bookmark toast label onto DOM immediately"
+    );
+    assert.ok(
+      clientEvents.some(
+        (e) => e.type === "vfs.updated" && e.files.some((f) => f.path === "bookmarks.md" && f.preview.includes("ERP Form"))
+      ),
+      "0ms local reflex persisted bookmark into VFS and broadcast vfs.updated"
+    );
+  } finally {
+    client.close();
+    await gateway.close();
+    for (const c of fakeVllm.clients) c.terminate();
+    await new Promise<void>((r) => fakeVllm.close(() => r()));
+  }
 });
 
 
