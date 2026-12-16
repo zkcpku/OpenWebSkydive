@@ -43,6 +43,7 @@ export interface OmniRealtimeAdapter {
     callbacks: AdapterCallbacks,
     ebnfGrammar?: string
   ): Promise<AdapterConnectResult>;
+  updateSessionInstructions?(systemPrompt: string, ebnfGrammar?: string): void;
   pushVideoFrame(frame: VideoFramePacket): void;
   pushAudioChunk(audio: AudioChunkPacket): void;
   commitAudio(): void;

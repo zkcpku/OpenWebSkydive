@@ -179,6 +179,7 @@ export class BrowserOmniRuntime {
   useExtension(ext: DuplexExtension): DuplexDiagnostics {
     this.opts.extensions = [...(this.opts.extensions ?? []), ext];
     this.kernel.use(ext);
+    this.syncDirectUpstreamPrompt();
     return this.kernel.diagnostics();
   }
 
@@ -189,7 +190,24 @@ export class BrowserOmniRuntime {
   reloadExtensions(userExtensions: DuplexExtension[]): DuplexDiagnostics {
     this.opts.extensions = [...userExtensions];
     this.kernel.reloadExtensions(this.buildDirectExtensions());
+    this.syncDirectUpstreamPrompt();
     return this.kernel.diagnostics();
+  }
+
+  private syncDirectUpstreamPrompt(): void {
+    if (this.directVllmWs && this.directVllmWs.readyState === WebSocket.OPEN) {
+      const updatedPrompt = this.kernel.buildSystemPrompt();
+      const updatedEbnf = this.kernel.buildEbnfGrammar();
+      this.directVllmWs.send(
+        JSON.stringify({
+          type: "session.update",
+          session: {
+            instructions: updatedPrompt,
+            ...(this.opts.strictGrammar ? { guided_grammar: updatedEbnf } : {}),
+          },
+        })
+      );
+    }
   }
 
   private buildDirectExtensions(): DuplexExtension[] {

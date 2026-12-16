@@ -79,6 +79,11 @@ export class OpenAICompatSseAdapter implements OmniRealtimeAdapter {
     };
   }
 
+  updateSessionInstructions(systemPrompt: string, ebnfGrammar?: string): void {
+    this.systemPrompt = systemPrompt;
+    if (ebnfGrammar) this.ebnfGrammar = ebnfGrammar;
+  }
+
   pushVideoFrame(frame: VideoFramePacket): void {
     this.latestFrame = frame;
   }

@@ -155,6 +155,10 @@ export class SkydiveGatewaySession {
   reloadExtensions(userExtensions: DuplexExtension[]): DuplexDiagnostics {
     this.userExtensions = [...userExtensions];
     this.kernel.reloadExtensions(this.buildCoreExtensions());
+    this.adapter?.updateSessionInstructions?.(
+      this.kernel.buildSystemPrompt(),
+      this.kernel.buildEbnfGrammar()
+    );
     return this.kernel.diagnostics();
   }
 

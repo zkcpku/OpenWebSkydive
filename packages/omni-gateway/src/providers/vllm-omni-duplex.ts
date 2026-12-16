@@ -29,6 +29,21 @@ export class VllmOmniDuplexAdapter implements OmniRealtimeAdapter {
   private supportsAppendVideoFrames = true;
   private supportsBargeIn = true;
   private activeGroundingTs = 0;
+  private strictGrammar = false;
+
+  updateSessionInstructions(systemPrompt: string, ebnfGrammar?: string): void {
+    if (this.ws && this.ws.readyState === WebSocket.OPEN) {
+      this.ws.send(
+        JSON.stringify({
+          type: "session.update",
+          session: {
+            instructions: systemPrompt,
+            ...(this.strictGrammar && ebnfGrammar ? { guided_grammar: ebnfGrammar } : {}),
+          },
+        })
+      );
+    }
+  }
 
   async connect(
     config: OmniSessionConfig,
@@ -37,6 +52,7 @@ export class VllmOmniDuplexAdapter implements OmniRealtimeAdapter {
     ebnfGrammar?: string
   ): Promise<AdapterConnectResult> {
     this.callbacks = callbacks;
+    this.strictGrammar = Boolean(config.strictGrammar);
     const rawEndpoint =
       config.endpoint?.trim() || "ws://127.0.0.1:8099/v1/realtime?duplex=1";
     const model = config.model?.trim() || "openbmb/MiniCPM-o-4_5";
@@ -315,14 +331,22 @@ export class VllmOmniDuplexAdapter implements OmniRealtimeAdapter {
             sample_rate_hz: 16000,
             format: "pcm16",
             video_frames: [this.latestFrame.jpegBase64],
+            ui_grounding: this.latestFrame.uiGrounding,
           })
         );
         this.lastInjectedFrameSeq = this.latestFrame.frameSeq;
       }
+      const userReqMarker = "\nUser request:\n";
+      const reqIdx = text.indexOf(userReqMarker);
+      const conciseText =
+        this.supportsIdleImagePrewarm && reqIdx !== -1
+          ? text.slice(reqIdx + userReqMarker.length).trim()
+          : `${text}${frameContext}`;
       this.ws.send(
         JSON.stringify({
           type: "input.text.append",
-          text: `${text}${frameContext}`,
+          text: conciseText,
+          ui_grounding: this.latestFrame?.uiGrounding,
         })
       );
       return;

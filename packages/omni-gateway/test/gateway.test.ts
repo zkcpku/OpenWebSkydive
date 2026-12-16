@@ -603,7 +603,8 @@ test("OmniGateway E2E: loads ESM DuplexExtension (-e), injects custom DSL verb +
       "Async custom verb feedback re-entered S_in(t) without blocking S_out(t)"
     );
 
-    // 4. Live hot-reload via POST /api/extensions/reload preserves session VFS & causal epoch
+    // 4. Live hot-reload via POST /api/extensions/reload preserves session VFS & causal epoch AND syncs upstream model prompt
+    const updatesBeforeReload = vllmReceived.filter((m) => m.type === "session.update").length;
     const reloadRes = await fetch(`http://127.0.0.1:${gateway.port}/api/extensions/reload`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -612,6 +613,13 @@ test("OmniGateway E2E: loads ESM DuplexExtension (-e), injects custom DSL verb +
     assert.equal(reloadRes.ok, true);
     assert.equal(reloadRes.updatedSessions, 1);
     assert.equal(reloadRes.loadedPaths.length, 1);
+    await new Promise((r) => setTimeout(r, 30));
+    const updatesAfterReload = vllmReceived.filter((m) => m.type === "session.update");
+    assert.equal(
+      updatesAfterReload.length,
+      updatesBeforeReload + 1,
+      "Live hot-reload pushed updated instructions & EBNF grammar to upstream full-duplex model"
+    );
 
     const sessionsAfterReload = await fetch(`http://127.0.0.1:${gateway.port}/api/sessions`).then(
       (r) => r.json() as Promise<any>

@@ -299,6 +299,20 @@ def format_prior_actions_block(prior_actions: List[str]) -> str:
     return "Prior executed commands (DO NOT repeat):\n" + "\n".join(f"  {line}" for line in prior_actions[-8:])
 
 
+def extract_extension_verbs_block(instructions: str) -> str:
+    """
+    Extracts any custom `DuplexExtension` verb specifications (`EXTENSION DSL VERBS ...`)
+    or custom user instructions from `session.update.instructions` so the compact local
+    4B/8B prompt dynamically learns custom verbs (`pin X,Y : <note>`, etc.) with ~15 tokens!
+    """
+    if not instructions:
+        return ""
+    idx = instructions.find("EXTENSION DSL VERBS")
+    if idx == -1:
+        return ""
+    return "\n\n" + instructions[idx:].strip()
+
+
 def format_turn_prompt(
     processor: Any,
     model_config: Any,
@@ -308,6 +322,7 @@ def format_turn_prompt(
     ui_grounding: str = "",
     has_image: bool = True,
     native_audio_stage: Optional[str] = None,
+    extra_system_block: str = "",
 ) -> str:
     """
     Formats prompt so `speculative_prefill_prefix` and `run_clause_worker` share a 100%
@@ -316,6 +331,11 @@ def format_turn_prompt(
       - `native_audio_stage="hit"`: appends `(<audio>./</audio>)` at the exact end of the user turn
         so 100% of System + ViT Image + UI + Prior Actions hits `PromptCacheState` in ~330ms!
     """
+    sys_prompt = (
+        f"{COMPACT_NORM1000_DUPLEX_SYSTEM_PROMPT}{extra_system_block}"
+        if extra_system_block
+        else COMPACT_NORM1000_DUPLEX_SYSTEM_PROMPT
+    )
     ui_block = (
         f"Visible UI Elements (0..1000 norm coords):\n{ui_grounding}\n\n"
         if ui_grounding
@@ -337,7 +357,7 @@ def format_turn_prompt(
                 processor,
                 model_config,
                 [
-                    {"role": "system", "content": COMPACT_NORM1000_DUPLEX_SYSTEM_PROMPT},
+                    {"role": "system", "content": sys_prompt},
                     {"role": "user", "content": user_content},
                 ],
                 num_images=1 if has_image else 0,
@@ -355,7 +375,7 @@ def format_turn_prompt(
             processor,
             model_config,
             [
-                {"role": "system", "content": COMPACT_NORM1000_DUPLEX_SYSTEM_PROMPT},
+                {"role": "system", "content": sys_prompt},
                 {"role": "user", "content": f"{ui_block}{prior_block}\n{instruction}"},
             ],
             num_images=1 if has_image else 0,
@@ -368,7 +388,7 @@ def format_turn_prompt(
         processor,
         model_config,
         [
-            {"role": "system", "content": COMPACT_NORM1000_DUPLEX_SYSTEM_PROMPT},
+            {"role": "system", "content": sys_prompt},
             {"role": "user", "content": f"{ui_block}{prior_block}\n{instruction}"},
         ],
         num_images=1 if has_image else 0,
@@ -637,6 +657,7 @@ class LocalMlxOmniEngine:
         prior_actions: List[str],
         ui_grounding: str,
         prompt_cache_state: PromptCacheState,
+        extra_system_block: str = "",
     ) -> float:
         """
         Pre-computes ViT image features + `[System + Image + UI Map + Prior Actions]` KV cache
@@ -654,6 +675,7 @@ class LocalMlxOmniEngine:
                 ui_grounding=ui_grounding,
                 has_image=True,
                 native_audio_stage="prefix" if use_native else None,
+                extra_system_block=extra_system_block,
             )
             for _ in stream_generate(
                 self.model,
@@ -771,6 +793,7 @@ def schedule_speculative_prewarm(sess: DuplexClientSession, on_speech_onset: boo
                 prior_snapshot,
                 target_ui,
                 sess.prompt_cache_state,
+                extract_extension_verbs_block(sess.instructions),
             )
             if sess.completed_turn_seq == target_turn_seq:
                 sess.warmed_img_path = target_img
@@ -895,6 +918,7 @@ async def run_clause_worker(sess: DuplexClientSession) -> None:
                                 ui_grounding=active_ui,
                                 has_image=bool(img_path),
                                 native_audio_stage="hit" if use_native_audio else None,
+                                extra_system_block=extract_extension_verbs_block(sess.instructions),
                             )
                             for res in stream_generate(
                                 sess.engine.model,
@@ -1074,7 +1098,10 @@ async def handle_ws_client(ws: Any, engine: LocalMlxOmniEngine) -> None:
             if etype == "session.update":
                 s_cfg = evt.get("session") or {}
                 if s_cfg.get("instructions"):
-                    sess.instructions = str(s_cfg["instructions"])
+                    next_inst = str(s_cfg["instructions"])
+                    if next_inst != sess.instructions:
+                        sess.instructions = next_inst
+                        sess.warmed_turn_seq = -1
                 mods = s_cfg.get("output_modalities") or s_cfg.get("modalities") or []
                 sess.audio_output = "audio" in mods
                 strategy = s_cfg.get("speech_strategy", "co-speech")
