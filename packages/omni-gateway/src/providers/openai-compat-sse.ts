@@ -51,6 +51,7 @@ interface HistoryTurn {
 export class OpenAICompatSseAdapter implements OmniRealtimeAdapter {
   private config!: OmniSessionConfig;
   private systemPrompt = "";
+  private ebnfGrammar = SKYDIVE_DSL_EBNF_GRAMMAR;
   private callbacks: AdapterCallbacks | null = null;
   private latestFrame: VideoFramePacket | null = null;
   private clauseDetector = new CoSpeechClauseDetector({ strategy: "co-speech" });
@@ -63,10 +64,12 @@ export class OpenAICompatSseAdapter implements OmniRealtimeAdapter {
   async connect(
     config: OmniSessionConfig,
     systemPrompt: string,
-    callbacks: AdapterCallbacks
+    callbacks: AdapterCallbacks,
+    ebnfGrammar?: string
   ): Promise<AdapterConnectResult> {
     this.config = config;
     this.systemPrompt = systemPrompt;
+    if (ebnfGrammar) this.ebnfGrammar = ebnfGrammar;
     this.callbacks = callbacks;
     this.clauseDetector.setStrategy(config.speechStrategy ?? "co-speech");
     return {
@@ -199,7 +202,7 @@ export class OpenAICompatSseAdapter implements OmniRealtimeAdapter {
             ? { chat_template_kwargs: { enable_thinking: false } }
             : {}),
           ...(this.config.strictGrammar && !isStrictCloudOpenAi
-            ? { guided_grammar: SKYDIVE_DSL_EBNF_GRAMMAR }
+            ? { guided_grammar: this.ebnfGrammar }
             : {}),
         }),
         signal: ac.signal,

@@ -174,7 +174,15 @@ export type DslCommand =
   | { kind: "history"; op: "windows" | "items"; windowId?: number; scope: "passive" }
   | { kind: "say"; text: string; scope: "passive" }
   | { kind: "idle"; scope: "passive" }
-  | { kind: "stop"; hangup?: boolean; summary?: string; scope: "passive" };
+  | { kind: "stop"; hangup?: boolean; summary?: string; scope: "passive" }
+  | {
+      kind: "custom";
+      verb: string;
+      rawArgs: string;
+      params: Record<string, unknown>;
+      previewTarget?: Point2D;
+      scope: InputScope;
+    };
 
 export type UpdateOperation = "begin" | "delta" | "ready" | "cancelled";
 

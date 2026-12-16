@@ -435,8 +435,8 @@ export class CdpTabController {
     maxHeight: number;
     quality: number;
   } {
-    const boundW = this.visionScale === "turbo" ? 1280 : 1600;
-    const boundH = this.visionScale === "turbo" ? 860 : 1080;
+    const boundW = this.visionScale === "turbo" ? 960 : 1600;
+    const boundH = this.visionScale === "turbo" ? 680 : 1080;
     const quality = this.visionScale === "turbo" ? 80 : 88;
     const targetScale = Math.min(1, boundW / Math.max(1, cssW), boundH / Math.max(1, cssH));
     return {
@@ -1835,6 +1835,20 @@ export class CdpTabController {
 
       case "clear": {
         this.sendOverlay({ type: "overlay.clearAll" });
+        return 0;
+      }
+
+      case "custom": {
+        if (cmd.previewTarget) {
+          const dest = this.imageToCssPoint(cmd.previewTarget.x, cmd.previewTarget.y);
+          this.cursorCss = dest;
+          this.sendOverlay({
+            type: "overlay.cursorMove",
+            x: dest.x,
+            y: dest.y,
+            durationMs: 120,
+          });
+        }
         return 0;
       }
 

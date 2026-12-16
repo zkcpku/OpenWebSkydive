@@ -4,6 +4,7 @@ dist/
 .DS_Store
 *.log
 .venv-mlx/
+.chrome-user-data/
 bench-artifacts/
 __pycache__/
 *.py[cod]

@@ -1,22 +1,22 @@
 import { randomUUID } from "node:crypto";
 import type WebSocket from "ws";
 import {
-  AVASTimingProfiler,
-  ContextWindowLedger,
+  DuplexAgent,
   StreamingDslParser,
-  VirtualFileSystem,
-  auditCommandForGuardian,
-  buildNackRecoveryPrompt,
-  buildSkydiveBrowserSystemPrompt,
-  checkForbiddenTarget,
-  computeFastFrameFingerprint,
+  defineDuplexExtension,
   formatPromptMetadata,
+  frameDedupeExtension,
+  guardianValveExtension,
   scaleUiGroundingCoords,
+  vaultShieldExtension,
+  workspaceStateExtension,
   type ClientToGatewayEvent,
   type CommandStreamUpdate,
+  type DuplexDiagnostics,
+  type DuplexExtension,
+  type DuplexFramePercept,
   type GatewayToClientEvent,
   type OmniSessionConfig,
-  type SpokenTaskState,
 } from "@openskydive/protocol";
 import type { OmniRealtimeAdapter, VideoFramePacket } from "./providers/types.js";
 import { VllmOmniDuplexAdapter } from "./providers/vllm-omni-duplex.js";
@@ -28,22 +28,15 @@ import { MockOmniAdapter } from "./providers/mock-omni.js";
 const HIGH_RISK_KEYWORDS = /(delete|remove|pay|transfer|purchase|checkout|wipe|转账|支付|删除|注销)/i;
 
 /**
- * Stateful `Open-IAPI` Session Coordinator (`SkydiveGatewaySession`):
- * - Enforces Skydive System Prompt, per-frame `PromptMetadata`, & forbidden target shield
- * - Runs 4-stage `StreamingDslParser` (`begin -> delta -> ready -> cancelled`)
- * - Maintains `VirtualFileSystem` (`memory.md`, `v1/notes.md`, `*** Begin Patch`)
- * - Maintains `ContextWindowLedger` (1D `tokenPosition`, `NACK` tail truncation, `contextResetPercent` compaction)
- * - Coordinates `SpokenTaskAlias` (`v1`, `v2`) & dual-stage safety guardrail
+ * Stateful `Open-IAPI` Session Coordinator (`SkydiveGatewaySession`)
+ * powered by the first-principles Full-Duplex `DuplexAgent` sensory-motor bus.
  */
 export class SkydiveGatewaySession {
   readonly id = `sd_${randomUUID().slice(0, 12)}`;
   private ws: WebSocket;
   private adapter: OmniRealtimeAdapter | null = null;
-  private parser: StreamingDslParser | null = null;
-  private vfs = new VirtualFileSystem();
-  private ledger = new ContextWindowLedger({ maxWindowTokens: 16_384, contextResetPercent: 0.8 });
-  private timing = new AVASTimingProfiler();
-  private lastFrameFingerprint = 0;
+  private kernel: DuplexAgent;
+  private userExtensions: DuplexExtension[];
   private config: OmniSessionConfig | null = null;
   private latestFrame: (VideoFramePacket & { incognito?: boolean; openTabs?: any[] }) | null = null;
   private sessionStartWallMs = Date.now();
@@ -52,8 +45,6 @@ export class SkydiveGatewaySession {
   private tokenOffset = 0;
   private recentConfirmedLines: string[] = [];
   private heldModifiers: string[] = [];
-  private activeTasks = new Map<string, SpokenTaskState>();
-  private currentTurnAssistantText = "";
   private turnStartWallMs = 0;
   private reportedTurnTtft = false;
   private pendingBatchWaiters = new Map<
@@ -62,8 +53,111 @@ export class SkydiveGatewaySession {
   >();
   private pendingInspectWaiters: Array<(res: { diffMarkdown: string; nodeCount: number }) => void> = [];
 
-  constructor(ws: WebSocket) {
+  constructor(ws: WebSocket, userExtensions: DuplexExtension[] = []) {
     this.ws = ws;
+    this.userExtensions = [...userExtensions];
+    this.kernel = this.createKernel("pixel", 1280, 800, true);
+  }
+
+  private buildCoreExtensions(): DuplexExtension[] {
+    const feedbackRelay = defineDuplexExtension((bus) => {
+      bus.name("gateway:feedback-relay");
+      bus.onPercept((percept) => {
+        if (percept.kind === "feedback") {
+          this.adapter?.pushTextTurn(`[${percept.source}]:\n${percept.text}`, "feedback");
+        }
+        return percept;
+      });
+    });
+
+    return [
+      vaultShieldExtension({
+        onShielded: (reason) => {
+          this.preemptInFlight("forbidden_target_shield");
+          this.send({
+            type: "error",
+            code: "forbidden_target_shielded",
+            message: reason,
+          });
+        },
+      }),
+      frameDedupeExtension(),
+      guardianValveExtension({
+        enforceHighRiskConfirm: false,
+        preemptOnBlock: false,
+        onSafetyBlocked: (commandId, reason) => {
+          const checkId = `chk_${commandId}`;
+          this.send({
+            type: "computer.safety.started",
+            checkId,
+            commandId,
+            reason,
+          });
+          this.send({
+            type: "computer.safety.finished",
+            checkId,
+            commandId,
+            outcome: "blocked",
+            explanation: reason,
+          });
+        },
+      }),
+      workspaceStateExtension({
+        onTaskUpdated: (task) => {
+          this.send({ type: "computer.label.updated", task });
+        },
+        onVfsUpdated: () => {
+          this.broadcastVfsSnapshot();
+        },
+        onContextCompacted: (windowId, usedPercent, tokenPosition) => {
+          this.send({
+            type: "context.window.updated",
+            windowId,
+            usedPercent,
+            tokenPosition,
+            resetTriggered: true,
+          });
+        },
+      }),
+      feedbackRelay,
+      ...this.userExtensions,
+    ];
+  }
+
+  private createKernel(
+    coordSpace: "pixel" | "norm1000",
+    viewportWidth: number,
+    viewportHeight: number,
+    instantTyping: boolean
+  ): DuplexAgent {
+    return new DuplexAgent({
+      idPrefix: "act",
+      coordSpace,
+      viewportWidth,
+      viewportHeight,
+      instantTyping,
+      cursorPreset: this.config?.cursorPreset,
+      reasoningEffort: this.config?.reasoningEffort,
+      customInstructions: this.config?.customInstructions,
+      extensions: this.buildCoreExtensions(),
+      onThinkingDelta: (delta: string) => {
+        this.send({ type: "transcript.delta", role: "thinking", delta });
+      },
+    });
+  }
+
+  /**
+   * Hot-reloads user `DuplexExtension` modules onto this live session without
+   * dropping the WebSocket connection, VFS state, or causal epoch.
+   */
+  reloadExtensions(userExtensions: DuplexExtension[]): DuplexDiagnostics {
+    this.userExtensions = [...userExtensions];
+    this.kernel.reloadExtensions(this.buildCoreExtensions());
+    return this.kernel.diagnostics();
+  }
+
+  getDiagnostics(): DuplexDiagnostics {
+    return this.kernel.diagnostics();
   }
 
   private send(event: GatewayToClientEvent): void {
@@ -95,10 +189,10 @@ export class SkydiveGatewaySession {
       tabGeneration: this.latestFrame?.tabGeneration ?? 1,
       heldModifiers: this.heldModifiers,
       recentConfirmedCommands: this.recentConfirmedLines,
-      activeTasks: Array.from(this.activeTasks.values()),
+      activeTasks: Array.from(this.kernel.activeTasks.values()),
       openTabs: this.latestFrame?.openTabs,
-      windowId: this.ledger.windowId,
-      windowUsedPercent: this.ledger.usedPercent,
+      windowId: this.kernel.ledger.windowId,
+      windowUsedPercent: this.kernel.ledger.usedPercent,
     });
     if (includeUiGrounding && this.latestFrame?.uiGrounding) {
       const scaled = scaleUiGroundingCoords(
@@ -120,40 +214,43 @@ export class SkydiveGatewaySession {
         this.sessionStartWallMs = Date.now();
         const coordSpace = evt.config.coordSpace ?? "pixel";
 
-        this.parser = new StreamingDslParser({
-          idPrefix: "act",
+        this.kernel = this.createKernel(
           coordSpace,
-          viewportWidth: evt.config.viewportWidth,
-          viewportHeight: evt.config.viewportHeight,
-          enableLiveTyping: evt.config.instantTyping !== false,
-          onThinkingDelta: (delta: string) => {
-            this.send({ type: "transcript.delta", role: "thinking", delta });
-          },
-        });
+          evt.config.viewportWidth,
+          evt.config.viewportHeight,
+          evt.config.instantTyping !== false
+        );
 
-        const systemPrompt = buildSkydiveBrowserSystemPrompt({
+        const systemPrompt = this.kernel.buildSystemPrompt({
           viewportWidth: evt.config.viewportWidth,
           viewportHeight: evt.config.viewportHeight,
           coordSpace,
           cursorPreset: evt.config.cursorPreset,
           reasoningEffort: evt.config.reasoningEffort,
-          vfsMemoryDigest: this.vfs.snapshotDigest(),
           customInstructions: evt.config.customInstructions,
         });
 
+        const ebnfGrammar = this.kernel.buildEbnfGrammar();
         this.adapter = this.createAdapter(evt.config.provider);
         try {
-          const info = await this.adapter.connect(evt.config, systemPrompt, {
-            onTokenDelta: (delta, groundingTs) => this.onModelTokenDelta(delta, groundingTs),
-            onAudioOutputDelta: (pcm16Base64, sampleRate) =>
-              this.send({ type: "audio.output.delta", pcm16Base64, sampleRate }),
-            onAudioOutputClear: () => this.send({ type: "audio.output.clear" }),
-            onUserTranscriptDelta: (delta) =>
-              this.send({ type: "transcript.delta", role: "user", delta }),
-            onTurnCompleted: () => this.onModelTurnCompleted(),
-            onServerInterjection: (reason) => this.preemptInFlight(reason),
-            onError: (code, message) => this.send({ type: "error", code, message }),
-          });
+          const info = await this.adapter.connect(
+            evt.config,
+            systemPrompt,
+            {
+              onTokenDelta: (delta, groundingTs) => this.onModelTokenDelta(delta, groundingTs),
+              onAudioOutputDelta: (pcm16Base64, sampleRate) =>
+                this.send({ type: "audio.output.delta", pcm16Base64, sampleRate }),
+              onAudioOutputClear: () => this.send({ type: "audio.output.clear" }),
+              onUserTranscriptDelta: (delta) => {
+                this.kernel.ingestPercept({ kind: "speech_transcript", text: delta });
+                this.send({ type: "transcript.delta", role: "user", delta });
+              },
+              onTurnCompleted: () => this.onModelTurnCompleted(),
+              onServerInterjection: (reason) => this.preemptInFlight(reason),
+              onError: (code, message) => this.send({ type: "error", code, message }),
+            },
+            ebnfGrammar
+          );
 
           this.send({
             type: "session.created",
@@ -179,33 +276,27 @@ export class SkydiveGatewaySession {
       }
 
       case "media.video.frame": {
-        // Forbidden password vault & private browsing shield
-        const shield = checkForbiddenTarget({
+        const res = this.kernel.ingestPercept({
+          kind: "frame",
+          frameSeq: evt.frameSeq,
+          captureTs: evt.captureTs,
+          tabGeneration: evt.tabGeneration,
+          width: evt.width,
+          height: evt.height,
+          jpegBase64: evt.jpegBase64,
           url: evt.url,
           title: evt.title,
           incognito: evt.incognito,
+          openTabs: evt.openTabs,
+          uiGrounding: evt.uiGrounding,
         });
-        if (shield.forbidden) {
-          this.preemptInFlight("forbidden_target_shield");
-          this.send({
-            type: "error",
-            code: "forbidden_target_shielded",
-            message: shield.reason ?? "Sensitive page shielded",
-          });
+        if (!res.accepted || !res.percept || res.percept.kind !== "frame") {
           return;
         }
 
-        const fp = computeFastFrameFingerprint(evt.jpegBase64);
-        const deduped = fp !== 0 && fp === this.lastFrameFingerprint;
-        this.lastFrameFingerprint = fp;
-        this.timing.onFrameCaptured(deduped, Date.now() - evt.captureTs);
-
+        const framePercept = res.percept as DuplexFramePercept;
         this.latestFrame = evt;
-        this.parser?.updateContext({
-          viewportWidth: evt.width,
-          viewportHeight: evt.height,
-        });
-        if (!deduped) {
+        if (!framePercept.deduped) {
           this.adapter?.pushVideoFrame(evt);
         }
         break;
@@ -215,9 +306,17 @@ export class SkydiveGatewaySession {
         if (this.turnStartWallMs === 0 && evt.rms > 0.02) {
           this.turnStartWallMs = Date.now();
           this.reportedTurnTtft = false;
-          this.timing.onUserSubmit(this.turnStartWallMs);
+          this.kernel.timing.onUserSubmit(this.turnStartWallMs);
         }
-        this.ledger.appendMediaSpan(undefined, 1);
+        this.kernel.ingestPercept({
+          kind: "audio",
+          seq: evt.seq,
+          sampleRate: evt.sampleRate,
+          pcm16Base64: evt.pcm16Base64,
+          durationMs: evt.durationMs,
+          rms: evt.rms,
+        });
+        this.kernel.ledger.appendMediaSpan(undefined, 1);
         this.adapter?.pushAudioChunk(evt);
         break;
       }
@@ -225,8 +324,8 @@ export class SkydiveGatewaySession {
       case "media.audio.commit": {
         this.turnStartWallMs = Date.now();
         this.reportedTurnTtft = false;
-        this.timing.onUserSubmit(this.turnStartWallMs);
-        this.ledger.appendMediaSpan(this.latestFrame?.frameSeq, 10);
+        this.kernel.timing.onUserSubmit(this.turnStartWallMs);
+        this.kernel.ledger.appendMediaSpan(this.latestFrame?.frameSeq, 10);
         this.checkAutoWindowCompaction();
         this.adapter?.commitAudio();
         break;
@@ -241,10 +340,15 @@ export class SkydiveGatewaySession {
         this.preemptInFlight("user_steering");
         this.turnStartWallMs = Date.now();
         this.reportedTurnTtft = false;
-        this.timing.onUserSubmit(this.turnStartWallMs);
-        this.timing.onInputAccepted();
+        this.kernel.timing.onUserSubmit(this.turnStartWallMs);
+        this.kernel.timing.onInputAccepted();
+        this.kernel.ingestPercept({
+          kind: "steering_text",
+          submissionId: evt.submissionId,
+          text: evt.text,
+        });
         this.send({ type: "transcript.delta", role: "user", delta: evt.text });
-        this.ledger.appendText("user_text", evt.text);
+        this.kernel.ledger.appendText("user_text", evt.text);
         this.checkAutoWindowCompaction();
 
         const enriched = `${this.buildDynamicMetadataHeader()}\n\nUser request:\n${evt.text}`;
@@ -263,7 +367,7 @@ export class SkydiveGatewaySession {
             sleepCreditSavedMs: evt.sleepCreditSavedMs,
           });
         }
-        this.timing.onBatchExecuted({
+        this.kernel.timing.onBatchExecuted({
           actionCount: evt.completedLines.length,
           readyToStartMs: 1,
           executionMs: evt.executionMs,
@@ -279,18 +383,17 @@ export class SkydiveGatewaySession {
       }
 
       case "computer.input.nack": {
-        this.preemptInFlight(`nack_${evt.scope}`);
         this.heldModifiers = [];
-        const confirmedPrefix = this.recentConfirmedLines.slice(-4).join("\n");
-        this.ledger.truncateLatestAssistantTail(confirmedPrefix);
-        const recoveryPrompt = buildNackRecoveryPrompt(
-          evt.scope,
-          evt.retiredFrameTs,
-          evt.reason
-        );
-        this.ledger.appendText("nack_receipt", recoveryPrompt);
+        const confirmed = this.recentConfirmedLines.slice(-4);
+        const preemptEvt = this.preemptInFlight(`nack_${evt.scope}`, {
+          scope: evt.scope,
+          retiredFrameTs: evt.retiredFrameTs,
+          tabGeneration: evt.tabGeneration,
+          confirmedCommandLines: confirmed,
+        });
+        this.kernel.ledger.appendText("nack_receipt", preemptEvt.recoveryPrompt);
         this.adapter?.pushTextTurn(
-          `${this.buildDynamicMetadataHeader()}\n\n${recoveryPrompt}`,
+          `${this.buildDynamicMetadataHeader()}\n\n${preemptEvt.recoveryPrompt}`,
           "feedback"
         );
         break;
@@ -312,9 +415,19 @@ export class SkydiveGatewaySession {
         }
         this.turnStartWallMs = Date.now();
         this.reportedTurnTtft = false;
-        this.ledger.appendText("ax_inspect", evt.diffMarkdown);
+        const vpW = Math.max(1, this.latestFrame?.width ?? this.config?.viewportWidth ?? 1280);
+        const vpH = Math.max(1, this.latestFrame?.height ?? this.config?.viewportHeight ?? 800);
+        const formattedDiff =
+          (this.config?.coordSpace ?? "pixel") === "norm1000"
+            ? evt.diffMarkdown.replace(/@\((\d+),(\d+)\)/g, (_m, rx, ry) => {
+                const nx = Math.max(0, Math.min(1000, Math.round((Number(rx) / vpW) * 1000)));
+                const ny = Math.max(0, Math.min(1000, Math.round((Number(ry) / vpH) * 1000)));
+                return `@(${nx},${ny})`;
+              })
+            : evt.diffMarkdown;
+        this.kernel.ledger.appendText("ax_inspect", formattedDiff);
         this.adapter?.pushTextTurn(
-          `${this.buildDynamicMetadataHeader()}\n\n[inspect AXTree (${evt.nodeCount} nodes)]:\n${evt.diffMarkdown}`,
+          `${this.buildDynamicMetadataHeader()}\n\n[inspect AXTree (${evt.nodeCount} nodes)]:\n${formattedDiff}`,
           "feedback"
         );
         break;
@@ -328,13 +441,13 @@ export class SkydiveGatewaySession {
   }
 
   private checkAutoWindowCompaction(customSummary?: string): void {
-    if (!customSummary && !this.ledger.shouldAutoReset()) return;
-    const summary = this.ledger.resetWindow(customSummary);
+    if (!customSummary && !this.kernel.ledger.shouldAutoReset()) return;
+    const summary = this.kernel.ledger.resetWindow(customSummary);
     this.send({
       type: "context.window.updated",
       windowId: summary.newWindowId,
-      usedPercent: this.ledger.usedPercent,
-      tokenPosition: this.ledger.tokenPosition,
+      usedPercent: this.kernel.ledger.usedPercent,
+      tokenPosition: this.kernel.ledger.tokenPosition,
       resetTriggered: true,
     });
   }
@@ -342,7 +455,7 @@ export class SkydiveGatewaySession {
   private broadcastVfsSnapshot(): void {
     this.send({
       type: "vfs.updated",
-      files: this.vfs.list().map((f) => ({
+      files: this.kernel.vfs.list().map((f) => ({
         path: f.path,
         revision: f.revision,
         preview: f.content.slice(0, 300),
@@ -350,14 +463,27 @@ export class SkydiveGatewaySession {
     });
   }
 
-  private preemptInFlight(reason: string): void {
+  private preemptInFlight(
+    reason: string,
+    opts?: {
+      scope?: "pointer" | "mouseButton" | "keyboard" | "navigation" | "drawing" | "passive" | "escape" | "system";
+      retiredFrameTs?: number;
+      tabGeneration?: number;
+      confirmedCommandLines?: string[];
+    }
+  ) {
     this.preemptSequence += 1;
     this.adapter?.interrupt(reason);
     this.send({ type: "audio.output.clear" });
-    const frameTs = this.latestFrame?.captureTs ?? Date.now();
-    const tabGen = this.latestFrame?.tabGeneration ?? 1;
-    const cancelled = this.parser?.cancelInFlight(reason, frameTs, tabGen) ?? [];
-    // Also cancel any active ClickPausePill `confirm` countdown ring on the client!
+    const frameTs = opts?.retiredFrameTs ?? this.latestFrame?.captureTs ?? Date.now();
+    const tabGen = opts?.tabGeneration ?? this.latestFrame?.tabGeneration ?? 1;
+    const preemptEvt = this.kernel.preempt(reason, {
+      scope: opts?.scope ?? "system",
+      retiredFrameTs: frameTs,
+      tabGeneration: tabGen,
+      confirmedCommandLines: opts?.confirmedCommandLines,
+    });
+    const cancelled = [...preemptEvt.cancelledUpdates];
     cancelled.push({
       id: `preempt_confirm_${this.preemptSequence}`,
       op: "ready",
@@ -372,21 +498,18 @@ export class SkydiveGatewaySession {
       captureTs: frameTs,
       preemptSequence: this.preemptSequence,
       tokenOffset: this.tokenOffset,
-      windowId: this.ledger.windowId,
-      windowUsedPercent: this.ledger.usedPercent,
+      windowId: this.kernel.ledger.windowId,
+      windowUsedPercent: this.kernel.ledger.usedPercent,
       providerMode: this.config?.provider ?? "mock",
-      timing: this.timing.snapshot(),
+      timing: this.kernel.timing.snapshot(),
     });
+    return preemptEvt;
   }
 
   private onModelTokenDelta(delta: string, groundingFrameTs?: number): void {
-    if (!this.parser) return;
     this.tokenOffset += Buffer.byteLength(delta, "utf8");
-    this.currentTurnAssistantText += delta;
-
     const captureTs = groundingFrameTs ?? this.latestFrame?.captureTs ?? Date.now();
     const tabGen = this.latestFrame?.tabGeneration ?? 1;
-    this.timing.onTokenDelta();
 
     if (!this.reportedTurnTtft && this.turnStartWallMs > 0) {
       this.reportedTurnTtft = true;
@@ -396,136 +519,74 @@ export class SkydiveGatewaySession {
         ttftMs: Date.now() - this.turnStartWallMs,
         preemptSequence: this.preemptSequence,
         tokenOffset: this.tokenOffset,
-        windowId: this.ledger.windowId,
-        windowUsedPercent: this.ledger.usedPercent,
+        windowId: this.kernel.ledger.windowId,
+        windowUsedPercent: this.kernel.ledger.usedPercent,
         providerMode: this.config?.provider ?? "mock",
-        timing: this.timing.snapshot(),
+        timing: this.kernel.timing.snapshot(),
       });
     }
 
-    const updates = this.parser.feed(delta, captureTs, tabGen);
-    for (const u of updates) {
-      if (u.op === "begin") this.timing.onSpeculativeBegin();
-      if (u.op === "ready") this.timing.onCommandReady(captureTs);
-    }
-    if (updates.length > 0) {
-      this.processAndDispatchUpdates(updates);
+    const res = this.kernel.feedTokens(delta, {
+      groundingCaptureTs: captureTs,
+      tabGeneration: tabGen,
+    });
+    if (res.updates.length > 0) {
+      this.routeKernelUpdatesToClient(res.updates);
     }
   }
 
   private onModelTurnCompleted(): void {
-    if (!this.parser) return;
     const captureTs = this.latestFrame?.captureTs ?? Date.now();
     const tabGen = this.latestFrame?.tabGeneration ?? 1;
-    const tail = this.parser.flush(captureTs, tabGen);
-    if (tail.length > 0) {
-      this.processAndDispatchUpdates(tail);
+    const tail = this.kernel.flushTokens({
+      groundingCaptureTs: captureTs,
+      tabGeneration: tabGen,
+    });
+    if (tail.updates.length > 0) {
+      this.routeKernelUpdatesToClient(tail.updates);
     }
-    if (this.currentTurnAssistantText.trim()) {
-      this.ledger.appendText("assistant_dsl", this.currentTurnAssistantText);
-      this.currentTurnAssistantText = "";
-      this.send({
-        type: "context.window.updated",
-        windowId: this.ledger.windowId,
-        usedPercent: this.ledger.usedPercent,
-        tokenPosition: this.ledger.tokenPosition,
-      });
-    }
+    this.send({
+      type: "context.window.updated",
+      windowId: this.kernel.ledger.windowId,
+      usedPercent: this.kernel.ledger.usedPercent,
+      tokenPosition: this.kernel.ledger.tokenPosition,
+    });
     this.turnStartWallMs = 0;
   }
 
-  private processAndDispatchUpdates(updates: CommandStreamUpdate[]): void {
+  private routeKernelUpdatesToClient(updates: CommandStreamUpdate[]): void {
     const outbound: CommandStreamUpdate[] = [];
 
     for (const upd of updates) {
+      if (upd.op === "cancelled") {
+        outbound.push(upd);
+        continue;
+      }
       if (upd.op === "ready" && upd.command) {
         const cmd = upd.command;
-        if (cmd.kind === "idle") {
-          continue;
-        }
-        if (cmd.kind === "task") {
-          const existing = this.activeTasks.get(cmd.alias);
-          const status: SpokenTaskState["status"] =
-            cmd.op === "finish"
-              ? "completed"
-              : cmd.op === "dismiss"
-              ? "cancelled"
-              : cmd.op === "queue"
-              ? "queued"
-              : cmd.op === "title"
-              ? existing?.status ?? "active"
-              : "active";
-          const task: SpokenTaskState = {
-            alias: cmd.alias,
-            summary: cmd.summary ?? existing?.summary ?? cmd.alias,
-            status,
-            createdAt: existing?.createdAt ?? Date.now(),
-          };
-          this.activeTasks.set(cmd.alias, task);
-          this.send({ type: "computer.label.updated", task });
-          continue;
-        }
-        const guardianProbe = auditCommandForGuardian(cmd);
-        if (!guardianProbe.allowed) {
-          const checkId = `chk_${upd.id}`;
-          this.send({
-            type: "computer.safety.started",
-            checkId,
-            commandId: upd.id,
-            reason: guardianProbe.reason ?? "Guardian safety check",
-          });
-          this.send({
-            type: "computer.safety.finished",
-            checkId,
-            commandId: upd.id,
-            outcome: "blocked",
-            explanation: guardianProbe.reason,
-          });
-          continue;
-        }
-        if (cmd.kind === "vfs") {
-          if (cmd.op === "write" && cmd.path && cmd.content !== undefined) {
-            this.vfs.write(cmd.path, cmd.content);
-            this.broadcastVfsSnapshot();
-          } else if (cmd.op === "append" && cmd.path && cmd.content !== undefined) {
-            this.vfs.append(cmd.path, cmd.content);
-            this.broadcastVfsSnapshot();
-          } else if (cmd.op === "read" && cmd.path) {
-            const content = this.vfs.read(cmd.path, cmd.offset, cmd.limit);
-            this.adapter?.pushTextTurn(`[vfs.read ${cmd.path}]:\n${content}`, "feedback");
-          } else if (cmd.op === "search" && cmd.content) {
-            const hits = this.vfs.search(cmd.content);
-            this.adapter?.pushTextTurn(`[vfs.search "${cmd.content}"]:\n${hits}`, "feedback");
-          } else if (cmd.op === "list") {
-            const list = this.vfs.list(cmd.path).map((f) => `${f.path} (rev ${f.revision})`).join("\n");
-            this.adapter?.pushTextTurn(`[vfs.list]:\n${list}`, "feedback");
-          }
-          continue;
-        }
-        if (cmd.kind === "vfs_patch") {
-          const patchRes = this.vfs.applyPatch(cmd.patchText);
-          this.broadcastVfsSnapshot();
-          if (patchRes.errors.length > 0) {
-            this.adapter?.pushTextTurn(`[vfs.patch errors]: ${patchRes.errors.join("; ")}`, "feedback");
-          }
+        // Passive kernel-handled commands already processed by workspaceStateExtension
+        if (
+          cmd.kind === "idle" ||
+          cmd.kind === "task" ||
+          cmd.kind === "vfs" ||
+          cmd.kind === "vfs_patch"
+        ) {
           continue;
         }
         if (cmd.kind === "context") {
           if (cmd.op === "remaining") {
             this.adapter?.pushTextTurn(
-              `[context.remaining]: window=#${this.ledger.windowId}, used=${this.ledger.usedPercent}%, remainingTokens=${this.ledger.remainingTokens}`,
+              `[context.remaining]: window=#${this.kernel.ledger.windowId}, used=${this.kernel.ledger.usedPercent}%, remainingTokens=${this.kernel.ledger.remainingTokens}`,
               "feedback"
             );
-          } else {
-            this.checkAutoWindowCompaction(cmd.summary ?? "Model-initiated context compaction");
           }
           continue;
         }
         if (cmd.kind === "history") {
           const digest =
             cmd.op === "windows"
-              ? this.ledger.formatWindowsDigest()
-              : this.ledger.formatWindowItems(cmd.windowId);
+              ? this.kernel.ledger.formatWindowsDigest()
+              : this.kernel.ledger.formatWindowItems(cmd.windowId);
           this.adapter?.pushTextTurn(`[history.${cmd.op}]:\n${digest}`, "feedback");
           continue;
         }
@@ -534,7 +595,7 @@ export class SkydiveGatewaySession {
           continue;
         }
         if (cmd.kind === "stop") {
-          for (const task of this.activeTasks.values()) {
+          for (const task of this.kernel.activeTasks.values()) {
             if (task.status === "active") {
               task.status = "completed";
               this.send({ type: "computer.label.updated", task });
@@ -579,9 +640,6 @@ export class SkydiveGatewaySession {
     });
   }
 
-  /**
-   * Summary snapshot for Midscene-style External Bridge inspection (`GET /api/sessions`).
-   */
   getSummary() {
     return {
       sessionId: this.id,
@@ -592,17 +650,19 @@ export class SkydiveGatewaySession {
         width: this.latestFrame?.width ?? this.config?.viewportWidth ?? 1280,
         height: this.latestFrame?.height ?? this.config?.viewportHeight ?? 800,
       },
-      windowId: this.ledger.windowId,
-      windowUsedPercent: this.ledger.usedPercent,
-      timing: this.timing.snapshot(),
+      windowId: this.kernel.ledger.windowId,
+      windowUsedPercent: this.kernel.ledger.usedPercent,
+      timing: this.kernel.timing.snapshot(),
+      duplexKernel: this.kernel.diagnostics(),
     };
   }
 
-  /**
-   * Programmatically stream Skydive DSL lines (with Stage-1 Guardian audit & causal frame stamp)
-   * directly onto the connected Chrome Extension tab (`AgentOverChromeBridge` equivalent).
-   */
   dispatchExternalDsl(dslScript: string): number {
+    // External Bridge SDK uses pixel coordinates directly; still runs through kernel valves & custom verbs
+    const normalized = dslScript.endsWith("\n") ? dslScript : `${dslScript}\n`;
+    const captureTs = Math.max(Date.now(), this.latestFrame?.captureTs ?? 0);
+    const tabGen = Math.max(this.kernel.fence.tabGeneration, this.latestFrame?.tabGeneration ?? 1);
+
     const externalParser = new StreamingDslParser({
       idPrefix: `bridge_${this.batchSeq + 1}`,
       coordSpace: "pixel",
@@ -610,22 +670,34 @@ export class SkydiveGatewaySession {
       viewportHeight: this.latestFrame?.height ?? 800,
       enableLiveTyping: true,
     });
-    const normalized = dslScript.endsWith("\n") ? dslScript : `${dslScript}\n`;
-    const captureTs = Math.max(Date.now(), this.latestFrame?.captureTs ?? 0);
-    const tabGen = this.latestFrame?.tabGeneration ?? 1;
-    const updates = [
-      ...externalParser.feed(normalized, captureTs, tabGen),
-      ...externalParser.flush(captureTs, tabGen),
-    ];
-    if (updates.length > 0) {
-      this.processAndDispatchUpdates(updates);
+    const prevSpace = this.config?.coordSpace;
+    if (prevSpace === "norm1000") {
+      // Parse in pixel space for AgentOverChromeBridge, then route via kernel
+      const updates = [
+        ...externalParser.feed(normalized, captureTs, tabGen),
+        ...externalParser.flush(captureTs, tabGen),
+      ];
+      if (updates.length > 0) {
+        this.routeKernelUpdatesToClient(updates);
+      }
+      return updates.filter((u) => u.op === "ready").length;
     }
-    return updates.filter((u) => u.op === "ready").length;
+
+    const fed = this.kernel.feedTokens(normalized, {
+      groundingCaptureTs: captureTs,
+      tabGeneration: tabGen,
+    });
+    const flushed = this.kernel.flushTokens({
+      groundingCaptureTs: captureTs,
+      tabGeneration: tabGen,
+    });
+    const allUpdates = [...fed.updates, ...flushed.updates];
+    if (allUpdates.length > 0) {
+      this.routeKernelUpdatesToClient(allUpdates);
+    }
+    return allUpdates.filter((u) => u.op === "ready" && u.command).length;
   }
 
-  /**
-   * Programmatically trigger a natural-language Omni turn on the connected Chrome Extension tab.
-   */
   async submitExternalPrompt(text: string): Promise<void> {
     await this.handleClientEvent({
       type: "input.text.steering",
@@ -634,16 +706,10 @@ export class SkydiveGatewaySession {
     });
   }
 
-  /**
-   * Programmatically preempt any in-flight AI actions and audio output on this session.
-   */
   preemptExternal(reason = "external_bridge_preempt"): void {
     this.preemptInFlight(reason);
   }
 
-  /**
-   * Dispatches Skydive DSL lines and awaits actual browser execution confirmation (`computer.command.results`).
-   */
   async dispatchExternalDslAndWait(
     dslScript: string,
     timeoutMs = 8000
@@ -672,9 +738,6 @@ export class SkydiveGatewaySession {
     return waitPromise;
   }
 
-  /**
-   * Requests a 9-step pruned AXTree snapshot directly from the attached Chrome tab without starting a model turn.
-   */
   async inspectExternalAXTree(
     timeoutMs = 6000
   ): Promise<{ diffMarkdown: string; nodeCount: number }> {

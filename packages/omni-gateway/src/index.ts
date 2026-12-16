@@ -1,6 +1,12 @@
 import http from "node:http";
 import { WebSocketServer } from "ws";
-import type { AVASTimingSnapshot, ClientToGatewayEvent } from "@openskydive/protocol";
+import type {
+  AVASTimingSnapshot,
+  ClientToGatewayEvent,
+  DuplexDiagnostics,
+  DuplexExtension,
+} from "@openskydive/protocol";
+import { loadDuplexExtensions } from "./extension-loader.js";
 import { SkydiveGatewaySession } from "./session.js";
 
 export interface BridgeSessionSummary {
@@ -12,29 +18,40 @@ export interface BridgeSessionSummary {
   windowId: number;
   windowUsedPercent: number;
   timing: AVASTimingSnapshot;
+  duplexKernel?: DuplexDiagnostics;
+}
+
+export interface StartOmniGatewayOptions {
+  /** In-memory `DuplexExtension` instances mounted onto every Gateway session. */
+  extensions?: DuplexExtension[];
+  /** File paths to `.mjs` / `.js` extension modules (`-e ./ext.mjs`). */
+  extensionPaths?: string[];
+  /** Auto-discover `.openskydive/extensions/*.{mjs,js}` in `cwd` (default: `true`). */
+  autoDiscoverExtensions?: boolean;
+  cwd?: string;
 }
 
 export interface GatewayServerHandle {
   port: number;
   url: string;
-  /** Lists live Chrome Extension sessions currently attached in Gateway Bridge Mode. */
+  loadedExtensionPaths: () => string[];
+  /** Hot-reloads disk & in-memory `DuplexExtension` modules across all active sessions (`pi /reload` equivalent). */
+  reloadExtensions: (extraExtensions?: DuplexExtension[]) => Promise<{
+    loadedPaths: string[];
+    updatedSessions: number;
+  }>;
   listSessions: () => BridgeSessionSummary[];
-  /** Executes compact Skydive DSL directly on a live Chrome Extension tab (`AgentOverChromeBridge` style). */
   dispatchDsl: (dslScript: string, sessionId?: string) => { sessionId: string; readyCount: number };
-  /** Executes compact Skydive DSL and awaits browser `computer.command.results` completion. */
   dispatchDslAndWait: (
     dslScript: string,
     sessionId?: string,
     timeoutMs?: number
   ) => Promise<{ completedLines: string[]; executionMs: number; sleepCreditSavedMs: number }>;
-  /** Captures and returns the 9-step pruned Blink AXTree from the attached Chrome tab. */
   inspectAXTree: (
     sessionId?: string,
     timeoutMs?: number
   ) => Promise<{ diffMarkdown: string; nodeCount: number }>;
-  /** Sends a natural-language Omni steering prompt to a live Chrome Extension tab. */
   submitPrompt: (text: string, sessionId?: string) => Promise<{ sessionId: string }>;
-  /** Immediately preempts in-flight actions and voice output on a live Chrome Extension tab. */
   preempt: (reason?: string, sessionId?: string) => boolean;
   close: () => Promise<void>;
 }
@@ -64,10 +81,42 @@ function sendJson(res: http.ServerResponse, status: number, payload: unknown): v
 
 export async function startOmniGatewayServer(
   port = 8787,
-  host = "127.0.0.1"
+  host = "127.0.0.1",
+  options: StartOmniGatewayOptions = {}
 ): Promise<GatewayServerHandle> {
   const sessions = new Map<string, SkydiveGatewaySession>();
   const requiredToken = process.env.OPENSKYDIVE_BRIDGE_TOKEN?.trim();
+
+  const initialLoaded = await loadDuplexExtensions(options.extensionPaths ?? [], {
+    cwd: options.cwd,
+    autoDiscover: options.autoDiscoverExtensions,
+    cacheBust: false,
+  });
+  let activeLoadedPaths = initialLoaded.loadedPaths;
+  let activeExtensions: DuplexExtension[] = [
+    ...initialLoaded.extensions,
+    ...(options.extensions ?? []),
+  ];
+
+  const reloadAllExtensions = async (extraExtensions?: DuplexExtension[]) => {
+    const reloaded = await loadDuplexExtensions(options.extensionPaths ?? [], {
+      cwd: options.cwd,
+      autoDiscover: options.autoDiscoverExtensions,
+      cacheBust: true,
+    });
+    activeLoadedPaths = reloaded.loadedPaths;
+    activeExtensions = [
+      ...reloaded.extensions,
+      ...(extraExtensions ?? options.extensions ?? []),
+    ];
+    for (const session of sessions.values()) {
+      session.reloadExtensions(activeExtensions);
+    }
+    return {
+      loadedPaths: activeLoadedPaths,
+      updatedSessions: sessions.size,
+    };
+  };
 
   const resolveSession = (explicitId?: string): SkydiveGatewaySession => {
     if (explicitId) {
@@ -97,7 +146,9 @@ export async function startOmniGatewayServer(
         ok: true,
         service: "openskydive-omni-gateway",
         protocol: "openskydive-v1",
+        paradigm: "full-duplex-bus",
         connectedSessions: sessions.size,
+        loadedExtensions: activeLoadedPaths,
         providers: ["vllm-omni-duplex", "dashscope-omni", "gemini-live", "openai-compat-sse", "mock"],
       });
       return;
@@ -118,6 +169,12 @@ export async function startOmniGatewayServer(
             ok: true,
             sessions: Array.from(sessions.values()).map((s) => s.getSummary()),
           });
+          return;
+        }
+
+        if (req.method === "POST" && reqUrl.pathname === "/api/extensions/reload") {
+          const out = await reloadAllExtensions();
+          sendJson(res, 200, { ok: true, ...out });
           return;
         }
 
@@ -156,7 +213,7 @@ export async function startOmniGatewayServer(
         if (req.method === "POST" && reqUrl.pathname === "/api/preempt") {
           const body = await readJsonBody(req);
           const target = resolveSession(body.sessionId);
-          target.preemptExternal(body.reason);
+          target.preemptExternal(reasonFromBody(body));
           sendJson(res, 200, { ok: true, sessionId: target.id });
           return;
         }
@@ -179,7 +236,7 @@ export async function startOmniGatewayServer(
       return;
     }
 
-    const session = new SkydiveGatewaySession(ws);
+    const session = new SkydiveGatewaySession(ws, activeExtensions);
     sessions.set(session.id, session);
 
     ws.on("message", (raw) => {
@@ -214,6 +271,8 @@ export async function startOmniGatewayServer(
   return {
     port: actualPort,
     url: `ws://${host}:${actualPort}/realtime/sd?protocol=openskydive-v1`,
+    loadedExtensionPaths: () => [...activeLoadedPaths],
+    reloadExtensions: reloadAllExtensions,
     listSessions: () => Array.from(sessions.values()).map((s) => s.getSummary()),
     dispatchDsl: (dslScript: string, sessionId?: string) => {
       const s = resolveSession(sessionId);
@@ -241,19 +300,37 @@ export async function startOmniGatewayServer(
         return false;
       }
     },
-    close: () =>
-      new Promise<void>((resolve) => {
-        sessions.clear();
-        for (const client of wss.clients) {
-          client.terminate();
-        }
+    close: async () => {
+      await Promise.allSettled(Array.from(sessions.values()).map((s) => s.close()));
+      sessions.clear();
+      for (const client of wss.clients) {
+        client.terminate();
+      }
+      await new Promise<void>((resolve) => {
         wss.close(() => {
+          httpServer.closeAllConnections?.();
           httpServer.close(() => resolve());
         });
-      }),
+      });
+    },
   };
 }
 
+function reasonFromBody(body: Record<string, any>): string | undefined {
+  return typeof body?.reason === "string" ? body.reason : undefined;
+}
+
+export {
+  DuplexAgent,
+  defineDuplexExtension,
+  createStandardDuplexExtensions,
+  vaultShieldExtension,
+  frameDedupeExtension,
+  bargeInReflexExtension,
+  guardianValveExtension,
+  workspaceStateExtension,
+} from "@openskydive/protocol";
+export * from "./extension-loader.js";
 export * from "./session.js";
 export * from "./bridge-agent.js";
 export * from "./workflow-runner.js";

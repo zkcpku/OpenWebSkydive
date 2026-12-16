@@ -429,5 +429,180 @@ test("CLI `openskydive-gateway mcp --port 0` speaks clean newline-delimited JSON
   }
 });
 
+test("OmniGateway E2E: loads ESM DuplexExtension (-e), injects custom DSL verb + EBNF, transmutes checkout click -> confirm, and hot-reloads via /api/extensions/reload", async () => {
+  const __dirname = path.dirname(fileURLToPath(import.meta.url));
+  const exampleExtPath = path.resolve(__dirname, "../../../../examples/extensions/pin-compare-extension.mjs");
+
+  const vllmReceived: any[] = [];
+  const fakeVllmServer = new WebSocketServer({ port: 0 });
+  const vllmAddr = fakeVllmServer.address();
+  const vllmPort = typeof vllmAddr === "object" && vllmAddr ? vllmAddr.port : 0;
+
+  fakeVllmServer.on("connection", (sock) => {
+    sock.send(
+      JSON.stringify({
+        type: "session.created",
+        session: {
+          model: "openbmb/MiniCPM-o-4_5",
+          capabilities: {
+            implementation_level: "model_native_duplex",
+            supports_barge_in: true,
+          },
+        },
+      })
+    );
+
+    sock.on("message", (raw) => {
+      const msg = JSON.parse(raw.toString());
+      vllmReceived.push(msg);
+
+      if (msg.type === "input_audio_buffer.append" && Array.isArray(msg.video_frames)) {
+        sock.send(
+          JSON.stringify({
+            type: "response.output_text.delta",
+            delta: "pin 320,480 :",
+          })
+        );
+        setTimeout(() => {
+          if (sock.readyState === WebSocket.OPEN) {
+            sock.send(
+              JSON.stringify({
+                type: "response.output_text.delta",
+                delta: " MacBook Air M4\nclick 820,740\n",
+              })
+            );
+            sock.send(JSON.stringify({ type: "response.done" }));
+          }
+        }, 15);
+      }
+    });
+  });
+
+  const gateway = await startOmniGatewayServer(0, "127.0.0.1", {
+    extensionPaths: [exampleExtPath],
+  });
+  let client: WebSocket | null = null;
+  const clientEvents: GatewayToClientEvent[] = [];
+
+  try {
+    const health = await fetch(`http://127.0.0.1:${gateway.port}/health`).then((r) => r.json() as Promise<any>);
+    assert.equal(health.paradigm, "full-duplex-bus");
+    assert.equal(health.loadedExtensions.length, 1);
+
+    client = new WebSocket(gateway.url);
+    await new Promise<void>((resolve, reject) => {
+      client!.once("open", () => resolve());
+      client!.once("error", reject);
+    });
+    client.on("message", (raw) => clientEvents.push(JSON.parse(raw.toString())));
+
+    client.send(
+      JSON.stringify({
+        type: "session.bootstrap",
+        config: {
+          provider: "vllm-omni-duplex",
+          endpoint: `ws://127.0.0.1:${vllmPort}/v1/realtime?duplex=1`,
+          model: "openbmb/MiniCPM-o-4_5",
+          coordSpace: "pixel",
+          viewportWidth: 1280,
+          viewportHeight: 800,
+          strictGrammar: true,
+        },
+      })
+    );
+
+    await new Promise((r) => setTimeout(r, 80));
+    const sessionUpdate = vllmReceived.find((m) => m.type === "session.update");
+    assert.ok(sessionUpdate, "Upstream received session.update with composed DuplexAgent prompt & EBNF");
+    assert.match(sessionUpdate.session.instructions, /pin X,Y : <item_note>/);
+    assert.match(sessionUpdate.session.guided_grammar, /pin_ext_cmd/);
+
+    // Stream checkout frame + audio -> triggers custom `pin` + Valve-rewritten `confirm`
+    client.send(
+      JSON.stringify({
+        type: "media.video.frame",
+        frameSeq: 1,
+        captureTs: 50000,
+        tabGeneration: 1,
+        width: 1280,
+        height: 800,
+        jpegBase64: "Q0hFQ0tPVVRfRlJBTUU=".repeat(40),
+        url: "https://shop.example.com/checkout",
+      })
+    );
+    client.send(
+      JSON.stringify({
+        type: "media.audio.append",
+        seq: 1,
+        sampleRate: 16000,
+        pcm16Base64: Buffer.alloc(640).toString("base64"),
+        durationMs: 20,
+        rms: 0.08,
+      })
+    );
+
+    await new Promise((r) => setTimeout(r, 120));
+
+    const allUpdates = clientEvents
+      .filter((e): e is Extract<GatewayToClientEvent, { type: "computer.commands" }> => e.type === "computer.commands")
+      .flatMap((e) => e.updates);
+
+    // 1. Pre-newline `previewTarget` arrived on `begin` for custom `pin` verb
+    const pinBegin = allUpdates.find((u) => u.op === "begin" && u.previewTarget?.x === 320);
+    assert.ok(pinBegin, "Custom verb emitted pre-newline previewTarget={x:320,y:480}");
+
+    // 2. Raw `click 820,740` on `/checkout` was transmuted by synchronous Valve into `confirm`
+    const confirmReady = allUpdates.find((u) => u.op === "ready" && u.command?.kind === "confirm");
+    assert.ok(confirmReady && confirmReady.command?.kind === "confirm");
+    assert.equal(confirmReady.command.durationMs, 4000);
+    assert.equal(confirmReady.command.x, 820);
+    assert.equal(confirmReady.command.y, 740);
+
+    // 3. Async `pin` execution wrote `pins.md` in VFS and fed feedback back into S_in(t)
+    const sessionsBeforeReload = await fetch(`http://127.0.0.1:${gateway.port}/api/sessions`).then(
+      (r) => r.json() as Promise<any>
+    );
+    assert.match(sessionsBeforeReload.sessions[0].duplexKernel.vfsDigest, /pins\.md/);
+    assert.ok(
+      sessionsBeforeReload.sessions[0].duplexKernel.extensions.includes("user:pin-and-checkout-guard")
+    );
+    assert.ok(
+      vllmReceived.some(
+        (m) =>
+          m.type === "conversation.item.create" &&
+          JSON.stringify(m).includes("[pin]:")
+      ),
+      "Async custom verb feedback re-entered S_in(t) without blocking S_out(t)"
+    );
+
+    // 4. Live hot-reload via POST /api/extensions/reload preserves session VFS & causal epoch
+    const reloadRes = await fetch(`http://127.0.0.1:${gateway.port}/api/extensions/reload`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({}),
+    }).then((r) => r.json() as Promise<any>);
+    assert.equal(reloadRes.ok, true);
+    assert.equal(reloadRes.updatedSessions, 1);
+    assert.equal(reloadRes.loadedPaths.length, 1);
+
+    const sessionsAfterReload = await fetch(`http://127.0.0.1:${gateway.port}/api/sessions`).then(
+      (r) => r.json() as Promise<any>
+    );
+    assert.match(
+      sessionsAfterReload.sessions[0].duplexKernel.vfsDigest,
+      /pins\.md/,
+      "VFS state preserved across live extension hot-reload"
+    );
+  } finally {
+    client?.terminate();
+    await gateway.close();
+    for (const c of fakeVllmServer.clients) {
+      c.terminate();
+    }
+    await new Promise<void>((resolve) => fakeVllmServer.close(() => resolve()));
+  }
+});
+
+
 
 

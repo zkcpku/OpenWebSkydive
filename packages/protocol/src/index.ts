@@ -7,3 +7,5 @@ export * from "./context-window.js";
 export * from "./prompt.js";
 export * from "./timing.js";
 export * from "./co-speech.js";
+export * from "./duplex-agent.js";
+export * from "./duplex-extensions.js";

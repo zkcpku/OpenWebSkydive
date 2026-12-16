@@ -1,0 +1,981 @@
+import {
+  ContextWindowLedger,
+} from "./context-window.js";
+import {
+  StreamingDslParser,
+  type CustomVerbDefinition,
+} from "./dsl.js";
+import type {
+  AVASTimingSnapshot,
+  CommandStreamUpdate,
+  CoordinateSpace,
+  CursorSpeedPreset,
+  DslCommand,
+  InputScope,
+  PeekTabSummary,
+  Point2D,
+  ReasoningEffort,
+  SpokenTaskState,
+} from "./events.js";
+import { DisplayFrameFence } from "./fence.js";
+import {
+  SKYDIVE_DSL_EBNF_GRAMMAR,
+  buildNackRecoveryPrompt,
+  buildSkydiveBrowserSystemPrompt,
+} from "./prompt.js";
+import { AVASTimingProfiler } from "./timing.js";
+import { VirtualFileSystem } from "./vfs.js";
+
+/**
+ * ============================================================================
+ * THE FULL-DUPLEX AGENT PARADIGM (`DuplexAgent` Kernel)
+ *
+ * First-principles departure from half-duplex ReAct loops (`pi` / Turn-EOS):
+ *
+ * 1. Continuous Dual-Stream (`S_in(t) || S_out(t)`):
+ *    Half-duplex agents own `Input <-> Output` turn switching (`while (toolCalls)`).
+ *    Full-duplex Omni models internalize turn-taking (`idle` + continuous listening).
+ *    The harness is no longer a turn loop — it is a concurrent Sensory-Motor Bus.
+ *
+ * 2. Prefix-Streaming Verb DSL & O(1) Parser (Replaces JSON `Tool Call`):
+ *    Waiting for closing `}` in JSON schemas stalls actuation. Actions stream as
+ *    4-6 token lines (`begin -> delta -> ready -> cancelled`), moving pointers
+ *    and typing characters *before* newline `\n` arrives.
+ *
+ * 3. Non-Blocking Extension Primitives (Replaces `await on("tool_call")`):
+ *    - `onPercept` (Afferent Filter, sync): shields, deduplicates, or enriches S_in(t).
+ *    - `onImpulse` (Efferent Valve, strictly sync <0.1ms, ZERO `await`): allows,
+ *      blocks, or *transmutes* instantaneous commands into temporal ones (e.g.
+ *      rewriting `click` -> `confirm 5000` instead of pausing the token stream).
+ *    - `tap` (Detached Observer, microtask-isolated): telemetry, logging, & traces
+ *      with zero backpressure or failure propagation onto the real-time hot path.
+ *    - `registerVerb` (1-line DSL Grammar + Epoch-Fenced Async Feedback): extends
+ *      the motor vocabulary in ~8 prompt tokens instead of 200-token JSON schemas.
+ *
+ * 4. Monotonic Causal Epochs (`epoch` + `DisplayFrameFence`):
+ *    Replaces discrete turn IDs. Every barge-in or page navigation atomically
+ *    increments `epoch++`, fencing out stale tokens and late async callbacks in O(1).
+ * ============================================================================
+ */
+
+export type DuplexFramePercept = {
+  kind: "frame";
+  frameSeq: number;
+  captureTs: number;
+  tabGeneration: number;
+  width: number;
+  height: number;
+  jpegBase64: string;
+  url?: string;
+  title?: string;
+  incognito?: boolean;
+  openTabs?: PeekTabSummary[];
+  uiGrounding?: string;
+  deduped?: boolean;
+  fingerprint?: number;
+};
+
+export type DuplexPercept =
+  | DuplexFramePercept
+  | {
+      kind: "audio";
+      seq: number;
+      sampleRate: number;
+      pcm16Base64: string;
+      durationMs: number;
+      rms: number;
+    }
+  | {
+      kind: "speech_transcript";
+      text: string;
+      final?: boolean;
+    }
+  | {
+      kind: "steering_text";
+      submissionId?: string;
+      text: string;
+    }
+  | {
+      kind: "human_nack";
+      scope: InputScope | "escape";
+      retiredFrameTs: number;
+      tabGeneration: number;
+      reason: string;
+    }
+  | {
+      kind: "feedback";
+      source: string;
+      text: string;
+      epoch?: number;
+      data?: unknown;
+    };
+
+export interface DuplexImpulse {
+  epoch: number;
+  batchSeq: number;
+  update: CommandStreamUpdate;
+  rewrittenFrom?: DslCommand;
+  rewriteReason?: string;
+  emittedAtMs: number;
+}
+
+export type ImpulseDecision =
+  | void
+  | { action: "allow" }
+  | {
+      action: "rewrite";
+      command: DslCommand;
+      reason?: string;
+    }
+  | {
+      action: "block";
+      reason: string;
+      preempt?: boolean;
+    };
+
+export interface PreemptEvent {
+  epoch: number;
+  previousEpoch: number;
+  reason: string;
+  scope: InputScope | "escape" | "system";
+  retiredFrameTs: number;
+  tabGeneration: number;
+  cancelledUpdates: CommandStreamUpdate[];
+  recoveryPrompt: string;
+}
+
+export interface VerbExecutionResult {
+  verb: string;
+  epoch: number;
+  fenced: boolean;
+  durationMs: number;
+  output?: string;
+  error?: string;
+}
+
+export interface DuplexHookContext {
+  readonly epoch: number;
+  readonly fence: DisplayFrameFence;
+  readonly vfs: VirtualFileSystem;
+  readonly ledger: ContextWindowLedger;
+  readonly timing: AVASTimingProfiler;
+  readonly state: Map<string, unknown>;
+  readonly activeTasks: Map<string, SpokenTaskState>;
+  readonly latestFrame: DuplexFramePercept | null;
+  readonly lastUserIntentText: string;
+  isHighRiskIntent: () => boolean;
+  preempt: (
+    reason: string,
+    scope?: InputScope | "escape" | "system",
+    retiredFrameTs?: number
+  ) => PreemptEvent;
+  injectPercept: (
+    percept: DuplexPercept,
+    opts?: { allowAcrossEpochs?: boolean }
+  ) => { accepted: boolean; fenced: boolean };
+}
+
+export interface DuplexVerbExecutionContext extends DuplexHookContext {
+  readonly commandId: string;
+  readonly inputFrameCaptureTs: number;
+  readonly tabGeneration: number;
+  isStale: () => boolean;
+}
+
+export interface DuplexVerbSpec<TParams extends Record<string, unknown> = Record<string, unknown>>
+  extends CustomVerbDefinition<TParams> {
+  /**
+   * Non-blocking execution handler invoked when the verb reaches `ready`.
+   * May be synchronous or async; async side-effects via `ctx.injectPercept`
+   * are automatically fenced if `epoch` advances mid-execution.
+   */
+  execute?: (
+    params: TParams,
+    ctx: DuplexVerbExecutionContext
+  ) => void | string | Promise<void | string>;
+}
+
+export type PerceptFilter = (
+  percept: DuplexPercept,
+  ctx: DuplexHookContext
+) => DuplexPercept | null | undefined;
+
+export type ImpulseValve = (
+  impulse: DuplexImpulse,
+  ctx: DuplexHookContext
+) => ImpulseDecision;
+
+export interface TapEventMap {
+  percept: DuplexPercept;
+  impulse: DuplexImpulse;
+  preempt: PreemptEvent;
+  verb_result: VerbExecutionResult;
+}
+
+export type TapChannel = keyof TapEventMap;
+export type StreamTap<K extends TapChannel = TapChannel> = (
+  payload: TapEventMap[K],
+  ctx: DuplexHookContext
+) => void | Promise<void>;
+
+export type PromptMutator = (
+  currentPrompt: string,
+  ctx: DuplexHookContext
+) => string;
+
+export type PreemptListener = (
+  event: PreemptEvent,
+  ctx: DuplexHookContext
+) => void;
+
+export interface DuplexExtensionAPI {
+  /** Assign a human-readable identifier for diagnostics and hot-reload. */
+  name: (extensionName: string) => void;
+  /** Synchronous sensory filter (`< 1 ms`) on the afferent stream `S_in(t)`. Return `null` to drop/shield. */
+  onPercept: (filter: PerceptFilter) => void;
+  /** Strictly synchronous (`< 0.1 ms`, ZERO `await`) motor valve on `S_out(t)`. */
+  onImpulse: (valve: ImpulseValve) => void;
+  /** Detached zero-backpressure side-channel observer (`percept` | `impulse` | `preempt` | `verb_result`). */
+  tap: <K extends TapChannel>(channel: K, observer: StreamTap<K>) => void;
+  /** Register a 1-line streaming DSL verb into the O(1) parser, system prompt, and EBNF grammar. */
+  registerVerb: <TParams extends Record<string, unknown> = Record<string, unknown>>(
+    spec: DuplexVerbSpec<TParams>
+  ) => void;
+  /** Compose compact domain guidelines into the system prompt. */
+  onPrompt: (mutator: PromptMutator) => void;
+  /** Synchronous cleanup hook fired immediately when causal `epoch` advances. */
+  onPreempt: (listener: PreemptListener) => void;
+}
+
+export type DuplexExtension = (bus: DuplexExtensionAPI) => void;
+
+/**
+ * Identity helper for authoring typed single-file Full-Duplex Extensions
+ * (analogous to `pi` extensions, adapted for continuous dual-stream physics).
+ */
+export function defineDuplexExtension(ext: DuplexExtension): DuplexExtension {
+  return ext;
+}
+
+export interface DuplexAgentOptions {
+  idPrefix?: string;
+  coordSpace?: CoordinateSpace;
+  viewportWidth?: number;
+  viewportHeight?: number;
+  instantTyping?: boolean;
+  cursorPreset?: CursorSpeedPreset;
+  reasoningEffort?: ReasoningEffort;
+  customInstructions?: string;
+  ledgerOptions?: { maxWindowTokens?: number; contextResetPercent?: number };
+  extensions?: DuplexExtension[];
+  onThinkingDelta?: (delta: string) => void;
+  onTapError?: (channel: TapChannel, error: unknown, extensionName: string) => void;
+}
+
+export interface FeedTokensResult {
+  epoch: number;
+  batchSeq: number;
+  updates: CommandStreamUpdate[];
+  impulses: DuplexImpulse[];
+  blocked: Array<{ commandId: string; rawLine?: string; reason: string }>;
+  rewritten: Array<{ commandId: string; fromKind: string; toKind: string; reason?: string }>;
+}
+
+export interface IngestPerceptResult {
+  accepted: boolean;
+  percept: DuplexPercept | null;
+  droppedBy?: string;
+}
+
+export interface DuplexDiagnostics {
+  epoch: number;
+  batchSeq: number;
+  extensions: string[];
+  customVerbs: string[];
+  valveCalls: number;
+  maxValveUs: number;
+  meanValveUs: number;
+  tapErrors: number;
+  vfsDigest: string;
+  windowId: number;
+  windowUsedPercent: number;
+  timing: AVASTimingSnapshot;
+}
+
+interface RegisteredFilter {
+  extName: string;
+  fn: PerceptFilter;
+}
+
+interface RegisteredValve {
+  extName: string;
+  fn: ImpulseValve;
+}
+
+interface RegisteredTap<K extends TapChannel = TapChannel> {
+  extName: string;
+  channel: K;
+  fn: StreamTap<K>;
+}
+
+interface RegisteredPromptMutator {
+  extName: string;
+  fn: PromptMutator;
+}
+
+interface RegisteredPreemptListener {
+  extName: string;
+  fn: PreemptListener;
+}
+
+const DEFAULT_HIGH_RISK_REGEX =
+  /(delete|remove|pay|transfer|purchase|checkout|wipe|revoke|publish|转账|支付|删除|清空|注销|付款)/i;
+
+function nowMicros(): number {
+  return typeof performance !== "undefined" && typeof performance.now === "function"
+    ? performance.now() * 1000
+    : Date.now() * 1000;
+}
+
+/**
+ * Minimal, first-principles Full-Duplex Agent Kernel (`DuplexAgent`).
+ * Zero Node.js dependencies — runs identically in Chrome MV3 and Node.js Gateways.
+ */
+export class DuplexAgent {
+  private currentEpoch = 1;
+  private currentBatchSeq = 0;
+  readonly fence = new DisplayFrameFence();
+  readonly vfs = new VirtualFileSystem();
+  readonly ledger: ContextWindowLedger;
+  readonly timing = new AVASTimingProfiler();
+  readonly state = new Map<string, unknown>();
+  readonly activeTasks = new Map<string, SpokenTaskState>();
+
+  private readonly parser: StreamingDslParser;
+  private opts: DuplexAgentOptions;
+  private currentFrame: DuplexFramePercept | null = null;
+  private recentUserIntentText = "";
+
+  private extensionNames: string[] = [];
+  private perceptFilters: RegisteredFilter[] = [];
+  private impulseValves: RegisteredValve[] = [];
+  private taps: RegisteredTap<any>[] = [];
+  private customVerbs = new Map<string, DuplexVerbSpec<any>>();
+  private promptMutators: RegisteredPromptMutator[] = [];
+  private preemptListeners: RegisteredPreemptListener[] = [];
+
+  private valveCalls = 0;
+  private totalValveUs = 0;
+  private maxValveUs = 0;
+  private tapErrorCount = 0;
+
+  constructor(opts: DuplexAgentOptions = {}) {
+    this.opts = {
+      coordSpace: "norm1000",
+      viewportWidth: 1280,
+      viewportHeight: 800,
+      instantTyping: true,
+      idPrefix: "act",
+      ...opts,
+    };
+    this.ledger = new ContextWindowLedger(
+      opts.ledgerOptions ?? { maxWindowTokens: 16_384, contextResetPercent: 0.8 }
+    );
+    this.parser = new StreamingDslParser({
+      idPrefix: this.opts.idPrefix,
+      coordSpace: this.opts.coordSpace,
+      viewportWidth: this.opts.viewportWidth,
+      viewportHeight: this.opts.viewportHeight,
+      enableLiveTyping: this.opts.instantTyping !== false,
+      customVerbs: this.customVerbs,
+      onThinkingDelta: this.opts.onThinkingDelta,
+    });
+
+    if (opts.extensions) {
+      for (const ext of opts.extensions) {
+        this.use(ext);
+      }
+    }
+  }
+
+  get epoch(): number {
+    return this.currentEpoch;
+  }
+
+  get batchSeq(): number {
+    return this.currentBatchSeq;
+  }
+
+  get latestFrame(): DuplexFramePercept | null {
+    return this.currentFrame;
+  }
+
+  get lastUserIntentText(): string {
+    return this.recentUserIntentText;
+  }
+
+  /**
+   * Mounts a `DuplexExtension` onto the live sensory-motor bus.
+   */
+  use(extension: DuplexExtension, fallbackName?: string): this {
+    let extName = fallbackName || extension.name || `ext_${this.extensionNames.length + 1}`;
+    const api: DuplexExtensionAPI = {
+      name: (n: string) => {
+        if (n.trim()) extName = n.trim();
+      },
+      onPercept: (filter) => {
+        this.perceptFilters.push({ extName, fn: filter });
+      },
+      onImpulse: (valve) => {
+        this.impulseValves.push({ extName, fn: valve });
+      },
+      tap: (channel, observer) => {
+        this.taps.push({ extName, channel, fn: observer });
+      },
+      registerVerb: (spec) => {
+        const key = spec.verb.trim().toLowerCase();
+        if (!key || /\s/.test(key)) {
+          throw new Error(`Invalid Duplex DSL verb "${spec.verb}": verb must be a single token.`);
+        }
+        this.customVerbs.set(key, spec);
+        this.parser.registerVerb(spec);
+      },
+      onPrompt: (mutator) => {
+        this.promptMutators.push({ extName, fn: mutator });
+      },
+      onPreempt: (listener) => {
+        this.preemptListeners.push({ extName, fn: listener });
+      },
+    };
+
+    extension(api);
+    this.extensionNames.push(extName);
+    return this;
+  }
+
+  /**
+   * Hot-reloads the extension set in-place while preserving live causal epoch,
+   * VFS notes, context ledger, frame grounding, and custom state (`pi /reload` equivalent).
+   */
+  reloadExtensions(extensions: DuplexExtension[]): this {
+    this.extensionNames = [];
+    this.perceptFilters = [];
+    this.impulseValves = [];
+    this.taps = [];
+    this.customVerbs.clear();
+    this.promptMutators = [];
+    this.preemptListeners = [];
+    this.parser.updateContext({ customVerbs: this.customVerbs });
+
+    for (const ext of extensions) {
+      this.use(ext);
+    }
+    return this;
+  }
+
+  updateViewport(
+    viewportWidth: number,
+    viewportHeight: number,
+    coordSpace?: CoordinateSpace
+  ): void {
+    this.opts.viewportWidth = viewportWidth;
+    this.opts.viewportHeight = viewportHeight;
+    if (coordSpace) this.opts.coordSpace = coordSpace;
+    this.parser.updateContext({
+      viewportWidth,
+      viewportHeight,
+      ...(coordSpace ? { coordSpace } : {}),
+    });
+  }
+
+  private createHookContext(boundEpoch = this.currentEpoch): DuplexHookContext {
+    return {
+      epoch: boundEpoch,
+      fence: this.fence,
+      vfs: this.vfs,
+      ledger: this.ledger,
+      timing: this.timing,
+      state: this.state,
+      activeTasks: this.activeTasks,
+      latestFrame: this.currentFrame,
+      lastUserIntentText: this.recentUserIntentText,
+      isHighRiskIntent: () => DEFAULT_HIGH_RISK_REGEX.test(this.recentUserIntentText),
+      preempt: (reason, scope = "system", retiredFrameTs) =>
+        this.preempt(reason, { scope, retiredFrameTs }),
+      injectPercept: (percept, opts) => {
+        if (!opts?.allowAcrossEpochs && boundEpoch !== this.currentEpoch) {
+          return { accepted: false, fenced: true };
+        }
+        const stamped =
+          percept.kind === "feedback" ? { ...percept, epoch: boundEpoch } : percept;
+        const res = this.ingestPercept(stamped);
+        return { accepted: res.accepted, fenced: false };
+      },
+    };
+  }
+
+  private emitTap<K extends TapChannel>(channel: K, payload: TapEventMap[K], epoch: number): void {
+    if (this.taps.length === 0) return;
+    const matching = this.taps.filter((t) => t.channel === channel);
+    if (matching.length === 0) return;
+
+    const ctx = this.createHookContext(epoch);
+    for (const tapEntry of matching) {
+      queueMicrotask(() => {
+        try {
+          const maybePromise = tapEntry.fn(payload, ctx);
+          if (maybePromise && typeof (maybePromise as Promise<void>).catch === "function") {
+            (maybePromise as Promise<void>).catch((err) => {
+              this.tapErrorCount += 1;
+              this.opts.onTapError?.(channel, err, tapEntry.extName);
+            });
+          }
+        } catch (err) {
+          this.tapErrorCount += 1;
+          this.opts.onTapError?.(channel, err, tapEntry.extName);
+        }
+      });
+    }
+  }
+
+  /**
+   * Ingests a sensory `DuplexPercept` on the afferent stream `S_in(t)`.
+   * Runs synchronous `onPercept` filters and schedules detached `tap("percept")` observers.
+   */
+  ingestPercept(percept: DuplexPercept): IngestPerceptResult {
+    const epoch = this.currentEpoch;
+    const ctx = this.createHookContext(epoch);
+
+    let current: DuplexPercept | null = percept;
+    for (const filter of this.perceptFilters) {
+      const next = filter.fn(current, ctx);
+      if (next === null) {
+        return { accepted: false, percept: null, droppedBy: filter.extName };
+      }
+      if (next !== undefined) {
+        current = next;
+      }
+    }
+
+    if (!current) {
+      return { accepted: false, percept: null };
+    }
+
+    switch (current.kind) {
+      case "frame":
+        if (this.currentFrame && current.tabGeneration > this.currentFrame.tabGeneration) {
+          this.fence.advanceTabGeneration(current.captureTs);
+        }
+        this.currentFrame = current;
+        this.parser.updateContext({
+          viewportWidth: current.width,
+          viewportHeight: current.height,
+        });
+        break;
+      case "speech_transcript":
+      case "steering_text":
+        if (current.text.trim()) {
+          this.recentUserIntentText = current.text.trim();
+        }
+        break;
+      case "human_nack":
+        this.preempt(current.reason, {
+          scope: current.scope,
+          retiredFrameTs: current.retiredFrameTs,
+          tabGeneration: current.tabGeneration,
+        });
+        break;
+      default:
+        break;
+    }
+
+    this.emitTap("percept", current, epoch);
+    return { accepted: true, percept: current };
+  }
+
+  /**
+   * Streams raw model output tokens through the O(1) incremental DSL parser and
+   * synchronous `onImpulse` Valves on the efferent stream `S_out(t)` with ZERO blocking.
+   */
+  feedTokens(
+    tokenDelta: string,
+    opts?: {
+      groundingCaptureTs?: number;
+      tabGeneration?: number;
+      sourceEpoch?: number;
+    }
+  ): FeedTokensResult {
+    if (opts?.sourceEpoch !== undefined && opts.sourceEpoch < this.currentEpoch) {
+      return {
+        epoch: this.currentEpoch,
+        batchSeq: this.currentBatchSeq,
+        updates: [],
+        impulses: [],
+        blocked: [],
+        rewritten: [],
+      };
+    }
+
+    const captureTs = opts?.groundingCaptureTs ?? this.currentFrame?.captureTs ?? Date.now();
+    const tabGen = opts?.tabGeneration ?? this.currentFrame?.tabGeneration ?? this.fence.tabGeneration;
+
+    // Causal DisplayFrameFence check before parsing/dispatching stale frames
+    const fenceCheck = this.fence.check(captureTs, tabGen);
+    if (fenceCheck.stale) {
+      return {
+        epoch: this.currentEpoch,
+        batchSeq: this.currentBatchSeq,
+        updates: [],
+        impulses: [],
+        blocked: [{ commandId: "fenced", reason: fenceCheck.reason ?? "Stale frame fenced" }],
+        rewritten: [],
+      };
+    }
+
+    if (tokenDelta) {
+      this.timing.onTokenDelta();
+      this.ledger.appendText("assistant_dsl", tokenDelta);
+    }
+
+    const rawUpdates = this.parser.feed(tokenDelta, captureTs, tabGen);
+    return this.processParsedUpdates(rawUpdates);
+  }
+
+  /**
+   * Flushes any trailing un-terminated DSL line at clause/utterance completion.
+   */
+  flushTokens(opts?: { groundingCaptureTs?: number; tabGeneration?: number }): FeedTokensResult {
+    const captureTs = opts?.groundingCaptureTs ?? this.currentFrame?.captureTs ?? Date.now();
+    const tabGen = opts?.tabGeneration ?? this.currentFrame?.tabGeneration ?? this.fence.tabGeneration;
+    const fenceCheck = this.fence.check(captureTs, tabGen);
+    if (fenceCheck.stale) {
+      this.parser.cancelInFlight("Stale flush discarded", captureTs, tabGen);
+      return {
+        epoch: this.currentEpoch,
+        batchSeq: this.currentBatchSeq,
+        updates: [],
+        impulses: [],
+        blocked: [],
+        rewritten: [],
+      };
+    }
+    const rawUpdates = this.parser.flush(captureTs, tabGen);
+    return this.processParsedUpdates(rawUpdates);
+  }
+
+  private processParsedUpdates(rawUpdates: CommandStreamUpdate[]): FeedTokensResult {
+    const epoch = this.currentEpoch;
+    if (rawUpdates.length === 0) {
+      return {
+        epoch,
+        batchSeq: this.currentBatchSeq,
+        updates: [],
+        impulses: [],
+        blocked: [],
+        rewritten: [],
+      };
+    }
+
+    const batchSeq = ++this.currentBatchSeq;
+    const acceptedUpdates: CommandStreamUpdate[] = [];
+    const impulses: DuplexImpulse[] = [];
+    const blocked: Array<{ commandId: string; rawLine?: string; reason: string }> = [];
+    const rewritten: Array<{
+      commandId: string;
+      fromKind: string;
+      toKind: string;
+      reason?: string;
+    }> = [];
+    const ctx = this.createHookContext(epoch);
+    const blockedIds = new Set<string>();
+
+    for (const upd of rawUpdates) {
+      if (blockedIds.has(upd.id)) continue;
+
+      const impulse: DuplexImpulse = {
+        epoch,
+        batchSeq,
+        update: upd,
+        emittedAtMs: Date.now(),
+      };
+
+      let dropped = false;
+      let triggerPreemptReason: string | null = null;
+
+      for (const valve of this.impulseValves) {
+        const t0 = nowMicros();
+        const decision = valve.fn(impulse, ctx);
+        if (decision && typeof (decision as unknown as Promise<unknown>).then === "function") {
+          throw new TypeError(
+            `Duplex ImpulseValve "${valve.extName}" returned a Promise. Full-duplex motor valves MUST be synchronous (< 0.1ms) so token decoding never stalls; rewrite risky actions into temporal 'confirm' commands or move async work to bus.tap().`
+          );
+        }
+        const elapsedUs = Math.max(0, nowMicros() - t0);
+        this.valveCalls += 1;
+        this.totalValveUs += elapsedUs;
+        if (elapsedUs > this.maxValveUs) this.maxValveUs = elapsedUs;
+
+        if (!decision || decision.action === "allow") {
+          continue;
+        }
+
+        if (decision.action === "block") {
+          blockedIds.add(upd.id);
+          blocked.push({
+            commandId: upd.id,
+            rawLine: upd.rawLine,
+            reason: decision.reason,
+          });
+          acceptedUpdates.push({
+            id: upd.id,
+            op: "cancelled",
+            rawLine: upd.rawLine,
+            inputFrameCaptureTs: upd.inputFrameCaptureTs,
+            tabGeneration: upd.tabGeneration,
+            reason: decision.reason,
+          });
+          if (decision.preempt) {
+            triggerPreemptReason = decision.reason;
+          }
+          dropped = true;
+          break;
+        }
+
+        if (decision.action === "rewrite" && impulse.update.command) {
+          const prevCmd = impulse.update.command;
+          impulse.rewrittenFrom = impulse.rewrittenFrom ?? prevCmd;
+          impulse.rewriteReason = decision.reason;
+          impulse.update = {
+            ...impulse.update,
+            command: decision.command,
+          };
+          rewritten.push({
+            commandId: upd.id,
+            fromKind: prevCmd.kind,
+            toKind: decision.command.kind,
+            reason: decision.reason,
+          });
+        }
+      }
+
+      if (triggerPreemptReason) {
+        this.preempt(triggerPreemptReason, { scope: "system" });
+        break;
+      }
+
+      if (dropped) {
+        continue;
+      }
+
+      acceptedUpdates.push(impulse.update);
+      impulses.push(impulse);
+      this.emitTap("impulse", impulse, epoch);
+
+      // Dispatch custom extension verb execution non-blockingly when `ready`
+      if (impulse.update.op === "ready" && impulse.update.command?.kind === "custom") {
+        this.dispatchCustomVerbExecution(impulse.update, epoch);
+      }
+    }
+
+    return {
+      epoch: this.currentEpoch,
+      batchSeq,
+      updates: acceptedUpdates,
+      impulses,
+      blocked,
+      rewritten,
+    };
+  }
+
+  private dispatchCustomVerbExecution(update: CommandStreamUpdate, boundEpoch: number): void {
+    const cmd = update.command;
+    if (!cmd || cmd.kind !== "custom") return;
+    const spec = this.customVerbs.get(cmd.verb.toLowerCase());
+    if (!spec?.execute) return;
+
+    const startMs = Date.now();
+    const hookCtx = this.createHookContext(boundEpoch);
+    const execCtx: DuplexVerbExecutionContext = {
+      ...hookCtx,
+      commandId: update.id,
+      inputFrameCaptureTs: update.inputFrameCaptureTs,
+      tabGeneration: update.tabGeneration,
+      isStale: () =>
+        boundEpoch !== this.currentEpoch ||
+        this.fence.check(update.inputFrameCaptureTs, update.tabGeneration).stale,
+    };
+
+    queueMicrotask(async () => {
+      try {
+        const out = await spec.execute!(cmd.params, execCtx);
+        const fenced = execCtx.isStale();
+        if (!fenced && typeof out === "string" && out.trim()) {
+          execCtx.injectPercept({
+            kind: "feedback",
+            source: spec.verb,
+            text: out.trim(),
+          });
+        }
+        this.emitTap(
+          "verb_result",
+          {
+            verb: spec.verb,
+            epoch: boundEpoch,
+            fenced,
+            durationMs: Math.max(0, Date.now() - startMs),
+            output: typeof out === "string" ? out : undefined,
+          },
+          boundEpoch
+        );
+      } catch (err: any) {
+        this.emitTap(
+          "verb_result",
+          {
+            verb: spec.verb,
+            epoch: boundEpoch,
+            fenced: execCtx.isStale(),
+            durationMs: Math.max(0, Date.now() - startMs),
+            error: String(err?.message ?? err),
+          },
+          boundEpoch
+        );
+      }
+    });
+  }
+
+  /**
+   * Atomically advances the monotonic causal `epoch`, cancels in-flight parser state,
+   * retires stale display frames, truncates uncommitted ledger tail tokens, and
+   * notifies synchronous `onPreempt` listeners + detached `tap("preempt")` observers.
+   */
+  preempt(
+    reason: string,
+    opts?: {
+      scope?: InputScope | "escape" | "system";
+      retiredFrameTs?: number;
+      tabGeneration?: number;
+      confirmedCommandLines?: string[];
+    }
+  ): PreemptEvent {
+    const previousEpoch = this.currentEpoch;
+    this.currentEpoch += 1;
+
+    const retireTs = opts?.retiredFrameTs ?? this.currentFrame?.captureTs;
+    if (retireTs !== undefined) {
+      this.fence.retireUpTo(retireTs);
+    }
+    const effectiveRetireTs = retireTs ?? 0;
+    if (opts?.tabGeneration !== undefined && opts.tabGeneration > this.fence.tabGeneration) {
+      this.fence.advanceTabGeneration(effectiveRetireTs);
+    }
+
+    const cancelledUpdates = this.parser.cancelInFlight(
+      reason,
+      effectiveRetireTs,
+      this.fence.tabGeneration
+    );
+
+    const confirmed = opts?.confirmedCommandLines ?? [];
+    this.ledger.truncateLatestAssistantTail(confirmed.join("\n"));
+
+    const recoveryPrompt = buildNackRecoveryPrompt(
+      opts?.scope === "system" ? "escape" : opts?.scope ?? "escape",
+      effectiveRetireTs,
+      reason
+    );
+
+    const evt: PreemptEvent = {
+      epoch: this.currentEpoch,
+      previousEpoch,
+      reason,
+      scope: opts?.scope ?? "system",
+      retiredFrameTs: effectiveRetireTs,
+      tabGeneration: this.fence.tabGeneration,
+      cancelledUpdates,
+      recoveryPrompt,
+    };
+
+    const ctx = this.createHookContext(this.currentEpoch);
+    for (const listener of this.preemptListeners) {
+      listener.fn(evt, ctx);
+    }
+    this.emitTap("preempt", evt, this.currentEpoch);
+    return evt;
+  }
+
+  /**
+   * Composes the Skydive behavioral system prompt together with 1-line custom
+   * extension verb syntax specs and `onPrompt` mutators.
+   */
+  buildSystemPrompt(
+    overrides: Partial<Parameters<typeof buildSkydiveBrowserSystemPrompt>[0]> = {}
+  ): string {
+    let prompt = buildSkydiveBrowserSystemPrompt({
+      viewportWidth: this.opts.viewportWidth ?? 1280,
+      viewportHeight: this.opts.viewportHeight ?? 800,
+      coordSpace: this.opts.coordSpace ?? "norm1000",
+      cursorPreset: this.opts.cursorPreset,
+      reasoningEffort: this.opts.reasoningEffort,
+      vfsMemoryDigest: this.vfs.snapshotDigest(),
+      customInstructions: this.opts.customInstructions,
+      ...overrides,
+    });
+
+    if (this.customVerbs.size > 0) {
+      const verbLines: string[] = ["", "EXTENSION DSL VERBS (1 command per line, zero JSON):"];
+      for (const spec of this.customVerbs.values()) {
+        verbLines.push(
+          spec.guideline ? `- \`${spec.syntax}\` — ${spec.guideline}` : `- \`${spec.syntax}\``
+        );
+      }
+      prompt += `\n${verbLines.join("\n")}`;
+    }
+
+    const ctx = this.createHookContext(this.currentEpoch);
+    for (const mutator of this.promptMutators) {
+      prompt = mutator.fn(prompt, ctx);
+    }
+    return prompt;
+  }
+
+  /**
+   * Composes the guided decoding EBNF grammar including any custom extension verbs
+   * that supply an `ebnfRule`.
+   */
+  buildEbnfGrammar(): string {
+    const extraRules: Array<{ ruleName: string; body: string }> = [];
+    for (const spec of this.customVerbs.values()) {
+      if (spec.ebnfRule?.trim()) {
+        const safeName = `${spec.verb.replace(/[^a-zA-Z0-9_]/g, "_")}_ext_cmd`;
+        extraRules.push({ ruleName: safeName, body: spec.ebnfRule.trim() });
+      }
+    }
+    if (extraRules.length === 0) return SKYDIVE_DSL_EBNF_GRAMMAR;
+
+    const names = extraRules.map((r) => r.ruleName).join(" | ");
+    const patchedBase = SKYDIVE_DSL_EBNF_GRAMMAR.replace(
+      /^(line ::= .+)$/m,
+      `$1 | ${names}`
+    );
+    const ruleLines = extraRules.map((r) => `${r.ruleName} ::= ${r.body}`).join("\n");
+    return `${patchedBase}\n${ruleLines}`;
+  }
+
+  diagnostics(): DuplexDiagnostics {
+    return {
+      epoch: this.currentEpoch,
+      batchSeq: this.currentBatchSeq,
+      extensions: [...this.extensionNames],
+      customVerbs: Array.from(this.customVerbs.keys()),
+      valveCalls: this.valveCalls,
+      maxValveUs: Number(this.maxValveUs.toFixed(2)),
+      meanValveUs:
+        this.valveCalls > 0 ? Number((this.totalValveUs / this.valveCalls).toFixed(2)) : 0,
+      tapErrors: this.tapErrorCount,
+      vfsDigest: this.vfs.snapshotDigest(),
+      windowId: this.ledger.windowId,
+      windowUsedPercent: this.ledger.usedPercent,
+      timing: this.timing.snapshot(),
+    };
+  }
+}

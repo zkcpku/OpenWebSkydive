@@ -478,11 +478,12 @@ test("Real Chromium MV3 Extension E2E: CDP Screencast, 9-step AXTree inspect, Du
         vision: document.getElementById("visionScaleSelect").value,
       };
       document.getElementById("visionScaleSelect").value = "hd";
+      document.getElementById("coordSelect").value = "pixel";
       return snap;
     });
     assert.equal(presetCheck.mode, "direct-vllm-omni", "1-click preset configured direct-vllm-omni mode");
     assert.equal(presetCheck.model, "mlx-community/Qwen3-VL-4B-Instruct-4bit");
-    assert.equal(presetCheck.vision, "turbo");
+    assert.equal(presetCheck.vision, "hd");
 
     // --- PHASE E: Test Gateway Bridge Mode (`/realtime/sd`) ---
     await playgroundPage.bringToFront();

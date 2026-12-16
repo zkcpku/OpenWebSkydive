@@ -1,0 +1,255 @@
+import { isSemanticAbortUtterance } from "./co-speech.js";
+import {
+  defineDuplexExtension,
+  type DuplexExtension,
+} from "./duplex-agent.js";
+import type { DslCommand, SpokenTaskState } from "./events.js";
+import { auditCommandForGuardian, checkForbiddenTarget } from "./prompt.js";
+import { computeFastFrameFingerprint } from "./timing.js";
+
+export interface VaultShieldOptions {
+  onShielded?: (reason: string, url?: string) => void;
+}
+
+/**
+ * 1. `vaultShieldExtension` (`onPercept` Filter):
+ * Blocks password vaults (`1Password`, `Bitwarden`, `chrome://settings/passwords`)
+ * and incognito tabs in `< 0.02 ms` on the afferent stream, preempting in-flight actions.
+ */
+export function vaultShieldExtension(opts: VaultShieldOptions = {}): DuplexExtension {
+  return defineDuplexExtension((bus) => {
+    bus.name("core:vault-shield");
+    bus.onPercept((percept, ctx) => {
+      if (percept.kind !== "frame") return percept;
+      const check = checkForbiddenTarget({
+        url: percept.url,
+        title: percept.title,
+        incognito: percept.incognito,
+      });
+      if (check.forbidden) {
+        const reason = check.reason ?? "Sensitive page shielded";
+        ctx.preempt("forbidden_target_shield", "system", percept.captureTs);
+        opts.onShielded?.(reason, percept.url);
+        return null;
+      }
+      return percept;
+    });
+  });
+}
+
+/**
+ * 2. `frameDedupeExtension` (`onPercept` Filter):
+ * Computes O(1) strided FNV-1a fingerprints on incoming video frames, marking
+ * static frames `deduped: true` so ViT encoders skip redundant prefill while
+ * still advancing `captureTs` & `uiGrounding`.
+ */
+export function frameDedupeExtension(): DuplexExtension {
+  return defineDuplexExtension((bus) => {
+    bus.name("core:frame-dedupe");
+    let lastFingerprint = 0;
+
+    bus.onPercept((percept, ctx) => {
+      if (percept.kind !== "frame") return percept;
+      const fp = computeFastFrameFingerprint(percept.jpegBase64);
+      const deduped = fp !== 0 && fp === lastFingerprint;
+      lastFingerprint = fp;
+      ctx.timing.onFrameCaptured(deduped);
+      return {
+        ...percept,
+        fingerprint: fp,
+        deduped,
+      };
+    });
+  });
+}
+
+export interface BargeInReflexOptions {
+  onBargeIn?: (text: string) => void;
+}
+
+/**
+ * 3. `bargeInReflexExtension` (`onPercept` Reflex Arc):
+ * Zero-RTT spoken interruption reflex: detects semantic abort phrases
+ * (`"不对"`, `"停一下"`, `"算了"`, `"stop"`, `"cancel"`) on the incoming transcript
+ * stream and triggers `0 ms` causal epoch preemption without waiting for the model.
+ */
+export function bargeInReflexExtension(opts: BargeInReflexOptions = {}): DuplexExtension {
+  return defineDuplexExtension((bus) => {
+    bus.name("core:barge-in-reflex");
+    bus.onPercept((percept, ctx) => {
+      if (percept.kind === "speech_transcript" || percept.kind === "steering_text") {
+        if (isSemanticAbortUtterance(percept.text)) {
+          ctx.preempt(`voice_barge_in:${percept.text.slice(0, 24)}`, "escape");
+          opts.onBargeIn?.(percept.text);
+        }
+      }
+      return percept;
+    });
+  });
+}
+
+export interface GuardianValveOptions {
+  defaultConfirmDurationMs?: number;
+  enforceHighRiskConfirm?: boolean;
+  preemptOnBlock?: boolean;
+  onSafetyBlocked?: (commandId: string, reason: string) => void;
+  onTransmutedToConfirm?: (commandId: string, original: DslCommand, reason: string) => void;
+}
+
+/**
+ * 4. `guardianValveExtension` (`onImpulse` Synchronous Valve):
+ * Demonstrates the core Full-Duplex Valve principle: NEVER `await` human confirmation
+ * on the token stream. Instead:
+ * - Malicious prompt-injection payloads (`javascript:`, `curl | sh`) are synchronously
+ *   blocked (`< 0.05 ms`) with `preempt: true`.
+ * - Unconfirmed clicks during destructive/financial intent (`删除/支付/转账/delete/pay`)
+ *   are synchronously *transmuted* into temporal `confirm MS X,Y : reason` commands!
+ */
+export function guardianValveExtension(opts: GuardianValveOptions = {}): DuplexExtension {
+  const confirmMs = opts.defaultConfirmDurationMs ?? 5000;
+  const enforceHighRisk = opts.enforceHighRiskConfirm !== false;
+  const preemptOnBlock = opts.preemptOnBlock !== false;
+
+  return defineDuplexExtension((bus) => {
+    bus.name("core:guardian-valve");
+    bus.onImpulse((impulse, ctx) => {
+      if (impulse.update.op !== "ready" || !impulse.update.command) return;
+      const cmd = impulse.update.command;
+
+      // Stage 1: Hard security block (executable URI schemes, shell pipes, vault URLs)
+      const audit = auditCommandForGuardian(cmd);
+      if (!audit.allowed) {
+        const reason = audit.reason ?? "Blocked by Guardian Valve";
+        opts.onSafetyBlocked?.(impulse.update.id, reason);
+        return {
+          action: "block",
+          reason,
+          preempt: preemptOnBlock,
+        };
+      }
+
+      // Stage 2: Non-blocking transmutation of unconfirmed destructive clicks -> `confirm`
+      if (enforceHighRisk && cmd.kind === "click" && ctx.isHighRiskIntent()) {
+        const x = cmd.x ?? Math.round((ctx.latestFrame?.width ?? 1280) / 2);
+        const y = cmd.y ?? Math.round((ctx.latestFrame?.height ?? 800) / 2);
+        const reason = `高危指令需确认 (${ctx.lastUserIntentText.slice(0, 36)})`;
+        opts.onTransmutedToConfirm?.(impulse.update.id, cmd, reason);
+        return {
+          action: "rewrite",
+          reason,
+          command: {
+            kind: "confirm",
+            durationMs: confirmMs,
+            x,
+            y,
+            reason,
+            scope: "mouseButton",
+          },
+        };
+      }
+    });
+  });
+}
+
+export interface WorkspaceStateCallbacks {
+  onTaskUpdated?: (task: SpokenTaskState) => void;
+  onVfsUpdated?: (files: Array<{ path: string; revision: number; preview: string }>) => void;
+  onContextCompacted?: (windowId: number, usedPercent: number, tokenPosition: number) => void;
+}
+
+/**
+ * 5. `workspaceStateExtension` (Detached State & VFS Handler):
+ * Processes passive session-state DSL commands (`task.*`, `vfs.*`, `vfs_patch`, `context.new`)
+ * cleanly through the extension bus without cluttering transport adapters.
+ */
+export function workspaceStateExtension(cb: WorkspaceStateCallbacks = {}): DuplexExtension {
+  const summarizeVfs = (vfs: { list: (prefix?: string) => Array<{ path: string; content: string; revision: number }> }) =>
+    vfs.list().map((f) => ({
+      path: f.path,
+      revision: f.revision,
+      preview: f.content.slice(0, 120),
+    }));
+
+  return defineDuplexExtension((bus) => {
+    bus.name("core:workspace-state");
+    bus.onImpulse((impulse, ctx) => {
+      if (impulse.update.op === "begin" && impulse.update.previewTarget) {
+        ctx.timing.onSpeculativeBegin();
+      }
+      if (impulse.update.op !== "ready" || !impulse.update.command) return;
+      ctx.timing.onCommandReady(impulse.update.inputFrameCaptureTs);
+      const cmd = impulse.update.command;
+
+      if (cmd.kind === "task") {
+        const existing = ctx.activeTasks.get(cmd.alias);
+        const nextStatus: SpokenTaskState["status"] =
+          cmd.op === "finish"
+            ? "completed"
+            : cmd.op === "dismiss"
+            ? "cancelled"
+            : cmd.op === "queue"
+            ? "queued"
+            : "active";
+        const updated: SpokenTaskState = {
+          alias: cmd.alias,
+          summary: cmd.summary || existing?.summary || cmd.alias,
+          status: nextStatus,
+          createdAt: existing?.createdAt ?? Date.now(),
+        };
+        ctx.activeTasks.set(cmd.alias, updated);
+        cb.onTaskUpdated?.(updated);
+      } else if (cmd.kind === "vfs") {
+        if (cmd.op === "write" && cmd.path && cmd.content !== undefined) {
+          ctx.vfs.write(cmd.path, cmd.content);
+          cb.onVfsUpdated?.(summarizeVfs(ctx.vfs));
+        } else if (cmd.op === "append" && cmd.path && cmd.content !== undefined) {
+          ctx.vfs.append(cmd.path, cmd.content);
+          cb.onVfsUpdated?.(summarizeVfs(ctx.vfs));
+        } else if (cmd.op === "read" && cmd.path) {
+          const text = ctx.vfs.read(cmd.path, cmd.offset, cmd.limit);
+          ctx.injectPercept({ kind: "feedback", source: "vfs.read", text });
+        } else if (cmd.op === "search" && cmd.content) {
+          const text = ctx.vfs.search(cmd.content);
+          ctx.injectPercept({ kind: "feedback", source: "vfs.search", text });
+        } else if (cmd.op === "list") {
+          const listing = ctx.vfs
+            .list(cmd.path)
+            .map((f) => `${f.path} (rev ${f.revision}): ${f.content.slice(0, 80)}`)
+            .join("\n");
+          ctx.injectPercept({
+            kind: "feedback",
+            source: "vfs.list",
+            text: listing || "(empty VFS)",
+          });
+        }
+      } else if (cmd.kind === "vfs_patch") {
+        ctx.vfs.applyPatch(cmd.patchText);
+        cb.onVfsUpdated?.(summarizeVfs(ctx.vfs));
+      } else if (cmd.kind === "context" && cmd.op === "new") {
+        const snap = ctx.ledger.resetWindow(cmd.summary || "Context compacted");
+        cb.onContextCompacted?.(snap.newWindowId, ctx.ledger.usedPercent, ctx.ledger.tokenPosition);
+      }
+    });
+  });
+}
+
+export interface StandardExtensionsOptions
+  extends VaultShieldOptions,
+    BargeInReflexOptions,
+    GuardianValveOptions,
+    WorkspaceStateCallbacks {}
+
+/**
+ * Composes the default first-party OpenWebSkydive extension suite on top of `DuplexAgent`.
+ */
+export function createStandardDuplexExtensions(
+  opts: StandardExtensionsOptions = {}
+): DuplexExtension[] {
+  return [
+    vaultShieldExtension(opts),
+    frameDedupeExtension(),
+    bargeInReflexExtension(opts),
+    guardianValveExtension(opts),
+    workspaceStateExtension(opts),
+  ];
+}

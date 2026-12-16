@@ -33,7 +33,8 @@ export class VllmOmniDuplexAdapter implements OmniRealtimeAdapter {
   async connect(
     config: OmniSessionConfig,
     systemPrompt: string,
-    callbacks: AdapterCallbacks
+    callbacks: AdapterCallbacks,
+    ebnfGrammar?: string
   ): Promise<AdapterConnectResult> {
     this.callbacks = callbacks;
     const rawEndpoint =
@@ -73,6 +74,9 @@ export class VllmOmniDuplexAdapter implements OmniRealtimeAdapter {
               input_audio_format: "pcm16",
               output_audio_format: "pcm16",
               speech_strategy: config.speechStrategy ?? "co-speech",
+              ...(config.strictGrammar && ebnfGrammar
+                ? { guided_grammar: ebnfGrammar }
+                : {}),
               ...(isQwen
                 ? {
                     omni: {

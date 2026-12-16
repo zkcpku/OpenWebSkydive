@@ -1,0 +1,385 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { performance } from "node:perf_hooks";
+import {
+  DuplexAgent,
+  createStandardDuplexExtensions,
+  defineDuplexExtension,
+  parseDslLine,
+  type DuplexPercept,
+  type PreemptEvent,
+  type VerbExecutionResult,
+} from "../src/index.js";
+
+test("O(1) verb-indexed DSL parser sustains >100k lines/sec and supports custom verb lookup", () => {
+  const sampleLines = [
+    "move 640,360 5200",
+    "click 640,360",
+    "text OpenWebSkydive Full-Duplex Bus",
+    "box 120,140,560,340 #38bdf8 id hero-card",
+    "label 120,112 #38bdf8 style headline emphasized : 核心对比",
+    "scroll -320",
+    "confirm 3000 820,740 : 确认提交订单",
+    "idle",
+  ];
+
+  // Warmup JIT
+  for (let i = 0; i < 500; i++) {
+    for (const line of sampleLines) parseDslLine(line);
+  }
+
+  const iterations = 5_000;
+  const totalLines = iterations * sampleLines.length;
+  const t0 = performance.now();
+  for (let i = 0; i < iterations; i++) {
+    for (const line of sampleLines) {
+      const cmd = parseDslLine(line);
+      assert.ok(cmd, `Expected parsed command for: ${line}`);
+    }
+  }
+  const elapsedMs = performance.now() - t0;
+  const linesPerSec = (totalLines / elapsedMs) * 1000;
+  assert.ok(
+    linesPerSec > 100_000,
+    `Expected O(1) verb parser > 100,000 lines/s, got ${Math.round(linesPerSec)} lines/s`
+  );
+});
+
+test("DuplexAgent registerVerb supports pre-newline preview, prompt/EBNF auto-composition, and epoch-fenced async feedback", async () => {
+  const observedPercepts: DuplexPercept[] = [];
+  const verbResults: VerbExecutionResult[] = [];
+  let resolveSlowVerb: ((v: string) => void) | undefined;
+
+  const customExt = defineDuplexExtension((bus) => {
+    bus.name("test:custom-verbs");
+
+    bus.registerVerb<{ x: number; y: number; note: string }>({
+      verb: "pin",
+      syntax: "pin X,Y : NOTE",
+      guideline: "Pin UI coordinate & note into VFS",
+      ebnfRule: '"pin " coord " : " [^\\n]+',
+      scope: "passive",
+      preview(partialArgs, { mapCoord }) {
+        const m = partialArgs.match(/^(-?\d+)\s*,\s*(-?\d+)\s*:/);
+        return m ? mapCoord(Number(m[1]), Number(m[2])) : null;
+      },
+      parse(rawArgs, { mapCoord }) {
+        const m = rawArgs.match(/^(-?\d+)\s*,\s*(-?\d+)\s*:\s*(.+)$/);
+        if (!m) return null;
+        const pt = mapCoord(Number(m[1]), Number(m[2]));
+        return {
+          params: {
+            x: pt.x,
+            y: pt.y,
+            note: m[3].trim(),
+          },
+          previewTarget: pt,
+        };
+      },
+      async execute(params, ctx) {
+        ctx.vfs.append("pins.md", `- @(${params.x},${params.y}) ${params.note}`);
+        return `Pinned ${params.note}`;
+      },
+    });
+
+    bus.registerVerb<{ key: string }>({
+      verb: "slowprobe",
+      syntax: "slowprobe KEY",
+      guideline: "Async probe gated by causal epoch",
+      parse(rawArgs) {
+        return rawArgs ? { params: { key: rawArgs.trim() } } : null;
+      },
+      execute() {
+        return new Promise<string>((resolve) => {
+          resolveSlowVerb = resolve;
+        });
+      },
+    });
+
+    bus.tap("percept", (p) => {
+      observedPercepts.push(p);
+    });
+    bus.tap("verb_result", (r) => {
+      verbResults.push(r);
+    });
+  });
+
+  const agent = new DuplexAgent({
+    coordSpace: "pixel",
+    viewportWidth: 1280,
+    viewportHeight: 800,
+    extensions: [...createStandardDuplexExtensions(), customExt],
+  });
+
+  const sysPrompt = agent.buildSystemPrompt();
+  assert.match(sysPrompt, /EXTENSION DSL VERBS/);
+  assert.match(sysPrompt, /pin X,Y : NOTE/);
+
+  const ebnf = agent.buildEbnfGrammar();
+  assert.match(ebnf, /pin_ext_cmd/);
+
+  // 1. Pre-newline cursor flight (`preview` fires BEFORE `\n` arrives!)
+  const preNewline = agent.feedTokens("pin 410,290 :", { groundingCaptureTs: 2000 });
+  assert.equal(preNewline.updates.length, 1);
+  assert.equal(preNewline.updates[0].op, "begin");
+  assert.deepEqual(preNewline.updates[0].previewTarget, { x: 410, y: 290 });
+
+  // 2. Finish line -> `ready` + async `execute()` writes VFS and injects `feedback` percept
+  const readyBatch = agent.feedTokens(" 24GB Unified Memory\n", { groundingCaptureTs: 2000 });
+  assert.equal(readyBatch.updates.length, 1);
+  assert.equal(readyBatch.updates[0].op, "ready");
+  assert.equal(readyBatch.updates[0].command?.kind, "custom");
+
+  await new Promise((r) => setTimeout(r, 20));
+  assert.match(agent.vfs.read("pins.md"), /@\(410,290\) 24GB Unified Memory/);
+  const feedbackPercept = observedPercepts.find((p) => p.kind === "feedback" && p.source === "pin");
+  assert.ok(feedbackPercept && feedbackPercept.kind === "feedback");
+  assert.equal(feedbackPercept.text, "Pinned 24GB Unified Memory");
+
+  // 3. Epoch fencing on late async verb execution: preempt BEFORE `slowprobe` resolves
+  agent.feedTokens("slowprobe gpu-price\n", { groundingCaptureTs: 2100 });
+  await new Promise((r) => setTimeout(r, 5));
+  assert.ok(resolveSlowVerb, "slowprobe execute started");
+  agent.preempt("user_barge_in", { retiredFrameTs: 2150 });
+  resolveSlowVerb!("stale probe result after barge-in");
+  await new Promise((r) => setTimeout(r, 20));
+
+  const staleFeedback = observedPercepts.find(
+    (p) => p.kind === "feedback" && p.source === "slowprobe"
+  );
+  assert.equal(staleFeedback, undefined, "Epoch-fenced async verb result must NOT enter S_in(t) after preempt");
+  const slowVerbResult = verbResults.find((r) => r.verb === "slowprobe");
+  assert.ok(slowVerbResult);
+  assert.equal(slowVerbResult.fenced, true);
+});
+
+test("DuplexAgent onImpulse enforces zero-await synchronous contract, rewrites risky clicks to confirm, and blocks XSS goto", () => {
+  // 1. Async Promise-returning Valve MUST throw TypeError immediately so nobody can stall S_out(t)
+  const illegalAsyncValve = defineDuplexExtension((bus) => {
+    bus.name("illegal:async-valve");
+    bus.onImpulse((() => Promise.resolve({ action: "allow" })) as any);
+  });
+
+  const guardedAgent = new DuplexAgent({
+    coordSpace: "pixel",
+    extensions: [illegalAsyncValve],
+  });
+
+  assert.throws(
+    () => guardedAgent.feedTokens("click 100,100\n", { groundingCaptureTs: 1000 }),
+    /returned a Promise/
+  );
+
+  // 2. Synchronous Valve transmutation (`click -> confirm`) + Guardian XSS block
+  const preemptEvents: PreemptEvent[] = [];
+  const safetyBlockedReasons: string[] = [];
+
+  const checkoutRewriteExt = defineDuplexExtension((bus) => {
+    bus.name("policy:checkout-confirm");
+    bus.onImpulse((impulse, ctx) => {
+      const cmd = impulse.update.command;
+      if (
+        impulse.update.op === "ready" &&
+        cmd?.kind === "click" &&
+        ctx.latestFrame?.url?.includes("/checkout") &&
+        cmd.x !== undefined &&
+        cmd.y !== undefined
+      ) {
+        return {
+          action: "rewrite",
+          reason: "Checkout click transmuted to 3.5s visual countdown",
+          command: {
+            kind: "confirm",
+            durationMs: 3500,
+            x: cmd.x,
+            y: cmd.y,
+            reason: "Checkout click transmuted to 3.5s visual countdown",
+            scope: "mouseButton",
+          },
+        };
+      }
+    });
+    bus.onPreempt((evt) => {
+      preemptEvents.push(evt);
+    });
+  });
+
+  const agent = new DuplexAgent({
+    coordSpace: "pixel",
+    extensions: [
+      ...createStandardDuplexExtensions({
+        onSafetyBlocked: (_id, reason) => safetyBlockedReasons.push(reason),
+      }),
+      checkoutRewriteExt,
+    ],
+  });
+
+  agent.ingestPercept({
+    kind: "frame",
+    frameSeq: 1,
+    captureTs: 3000,
+    tabGeneration: 1,
+    width: 1280,
+    height: 800,
+    jpegBase64: "A".repeat(2048),
+    url: "https://shop.example.com/checkout",
+  });
+
+  const rewrittenRes = agent.feedTokens("click 760,680\n", { groundingCaptureTs: 3000 });
+  const readyCmd = rewrittenRes.updates.find((u) => u.op === "ready")?.command;
+  assert.ok(readyCmd);
+  assert.equal(readyCmd.kind, "confirm");
+  if (readyCmd.kind === "confirm") {
+    assert.equal(readyCmd.durationMs, 3500);
+    assert.equal(readyCmd.x, 760);
+    assert.equal(readyCmd.y, 680);
+  }
+  assert.equal(rewrittenRes.rewritten.length, 1);
+  assert.equal(rewrittenRes.rewritten[0].fromKind, "click");
+  assert.equal(rewrittenRes.rewritten[0].toKind, "confirm");
+
+  // Guardian blocks `goto javascript:alert(1)` and preempts epoch
+  const epochBefore = agent.epoch;
+  const blockedRes = agent.feedTokens("goto javascript:alert(1)\n", { groundingCaptureTs: 3000 });
+  const cancelled = blockedRes.updates.find((u) => u.op === "cancelled");
+  assert.ok(cancelled, "Guardian valve cancelled dangerous javascript: URL");
+  assert.equal(blockedRes.blocked.length, 1);
+  assert.equal(agent.epoch, epochBefore + 1);
+  assert.equal(safetyBlockedReasons.length, 1);
+  assert.equal(preemptEvents.length, 1);
+});
+
+test("DuplexAgent onPercept shields vault frames, marks deduped frames, triggers barge-in preempt, isolates tap faults, and hot-reloads", async () => {
+  let shieldedReason = "";
+  let bargeInUtterance = "";
+  const tapChannels: string[] = [];
+
+  const homophoneAndFaultyTapExt = defineDuplexExtension((bus) => {
+    bus.name("test:homophone-and-faulty-tap");
+    bus.onPercept((p) => {
+      if (p.kind === "speech_transcript") {
+        return { ...p, text: p.text.replace(/琥珀/g, "虎扑") };
+      }
+      return p;
+    });
+    bus.tap("percept", () => {
+      tapChannels.push("percept");
+      throw new Error("Simulated telemetry crash inside detached tap");
+    });
+  });
+
+  const agent = new DuplexAgent({
+    coordSpace: "pixel",
+    extensions: [
+      ...createStandardDuplexExtensions({
+        onShielded: (reason) => {
+          shieldedReason = reason;
+        },
+        onBargeIn: (text) => {
+          bargeInUtterance = text;
+        },
+      }),
+      homophoneAndFaultyTapExt,
+    ],
+  });
+
+  // 1. Vault Shield drops 1Password frame
+  const vaultRes = agent.ingestPercept({
+    kind: "frame",
+    frameSeq: 1,
+    captureTs: 1000,
+    tabGeneration: 1,
+    width: 1280,
+    height: 800,
+    jpegBase64: "VAULT_JPEG_DATA",
+    url: "https://my.1password.com/vaults/personal",
+  });
+  assert.equal(vaultRes.accepted, false);
+  assert.equal(vaultRes.droppedBy, "core:vault-shield");
+  assert.match(shieldedReason, /1Password/i);
+
+  // 2. Frame Dedupe marks static second frame `deduped: true`
+  const jpeg = "STATIC_FRAME_PAYLOAD_".repeat(200);
+  const f1 = agent.ingestPercept({
+    kind: "frame",
+    frameSeq: 2,
+    captureTs: 1100,
+    tabGeneration: 1,
+    width: 1280,
+    height: 800,
+    jpegBase64: jpeg,
+    url: "https://www.hupu.com",
+  });
+  const f2 = agent.ingestPercept({
+    kind: "frame",
+    frameSeq: 3,
+    captureTs: 1300,
+    tabGeneration: 1,
+    width: 1280,
+    height: 800,
+    jpegBase64: jpeg,
+    url: "https://www.hupu.com",
+  });
+  assert.ok(f1.percept && f1.percept.kind === "frame");
+  assert.equal(f1.percept.deduped, false);
+  assert.ok(f2.percept && f2.percept.kind === "frame");
+  assert.equal(f2.percept.deduped, true, "Identical static frame marked deduped=true on S_in(t)");
+
+  // 3. Homophone correction on normal speech transcript
+  const speech = agent.ingestPercept({
+    kind: "speech_transcript",
+    text: "帮我打开琥珀热榜",
+    final: true,
+  });
+  assert.ok(speech.percept && speech.percept.kind === "speech_transcript");
+  assert.equal(speech.percept.text, "帮我打开虎扑热榜");
+
+  // 4. Voice barge-in reflex preempts causal epoch in 0ms
+  const epochBeforeAbort = agent.epoch;
+  agent.ingestPercept({
+    kind: "speech_transcript",
+    text: "不对，先停一下",
+    final: false,
+  });
+  assert.equal(bargeInUtterance, "不对，先停一下");
+  assert.equal(agent.epoch, epochBeforeAbort + 1);
+
+  // 5. Stale sourceEpoch tokens are dropped with zero updates
+  const staleOut = agent.feedTokens("click 500,500\n", {
+    groundingCaptureTs: 1500,
+    sourceEpoch: epochBeforeAbort,
+  });
+  assert.equal(staleOut.updates.length, 0);
+
+  // Flush microtasks so detached `tap` runs and verify zero crash + isolated error count
+  await new Promise((r) => setTimeout(r, 15));
+  const diag = agent.diagnostics();
+  assert.ok(tapChannels.length >= 4);
+  assert.equal(diag.tapErrors, tapChannels.length);
+
+  // 6. Hot-reload extensions in-place while preserving VFS, epoch, and latestFrame
+  agent.vfs.write("session/note.md", "preserved across hot-reload");
+  const preservedEpoch = agent.epoch;
+  const hotExt = defineDuplexExtension((bus) => {
+    bus.name("hot:reloaded-verb");
+    bus.registerVerb<{ tag: string }>({
+      verb: "mark",
+      syntax: "mark TAG",
+      guideline: "Hot-reloaded custom verb",
+      parse: (rawArgs) => (rawArgs ? { params: { tag: rawArgs.trim() } } : null),
+    });
+  });
+
+  agent.reloadExtensions([...createStandardDuplexExtensions(), hotExt]);
+  assert.equal(agent.epoch, preservedEpoch, "Causal epoch preserved across hot-reload");
+  assert.equal(agent.vfs.readRaw("session/note.md"), "preserved across hot-reload");
+  assert.equal(agent.latestFrame?.url, "https://www.hupu.com");
+
+  const markUpdates = agent.feedTokens("mark hot-ok\n", { groundingCaptureTs: 1600 });
+  const markCmd = markUpdates.updates.find((u) => u.op === "ready")?.command;
+  assert.equal(markCmd?.kind, "custom");
+  if (markCmd?.kind === "custom") {
+    assert.equal(markCmd.verb, "mark");
+    assert.equal(markCmd.params.tag, "hot-ok");
+  }
+});

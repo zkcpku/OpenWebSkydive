@@ -1050,7 +1050,12 @@ chrome.runtime.onMessage.addListener((msg) => {
     if (partial.omniEndpoint !== undefined) endpointInput.value = partial.omniEndpoint;
     if (partial.apiKey !== undefined) apiKeyInput.value = partial.apiKey;
     if (partial.model !== undefined) modelInput.value = partial.model;
-    if (partial.coordSpace) coordSelect.value = partial.coordSpace;
+    if (partial.coordSpace) {
+      coordSelect.value = partial.coordSpace;
+      if (partial.coordSpace === "pixel" && !partial.visionScale) {
+        visionScaleSelect.value = "hd";
+      }
+    }
     if (partial.cursorPreset) cursorPresetSelect.value = partial.cursorPreset;
     if (partial.visionScale) visionScaleSelect.value = partial.visionScale;
     if (partial.speechStrategy && speechStrategySelect) {

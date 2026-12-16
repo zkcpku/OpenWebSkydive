@@ -1,20 +1,20 @@
 import {
-  AVASTimingProfiler,
   CoSpeechClauseDetector,
-  ContextWindowLedger,
+  DuplexAgent,
   SKYDIVE_DSL_EBNF_GRAMMAR,
-  StreamingDslParser,
-  VirtualFileSystem,
-  auditCommandForGuardian,
   buildNackRecoveryPrompt,
-  buildSkydiveBrowserSystemPrompt,
-  checkForbiddenTarget,
+  defineDuplexExtension,
   formatPromptMetadata,
+  guardianValveExtension,
   isSemanticAbortUtterance,
   scaleUiGroundingCoords,
+  vaultShieldExtension,
+  workspaceStateExtension,
   type AVASTimingSnapshot,
   type ClientToGatewayEvent,
   type CommandStreamUpdate,
+  type DuplexDiagnostics,
+  type DuplexExtension,
   type GatewayToClientEvent,
   type OmniSessionConfig,
   type ReasoningEffort,
@@ -48,6 +48,7 @@ export interface ExtensionSessionOptions {
   strictGrammar: boolean;
   followActiveTab?: boolean;
   customInstructions: string;
+  extensions?: DuplexExtension[];
 }
 
 function arrayBufferToBase64(buf: ArrayBuffer): string {
@@ -105,15 +106,12 @@ export class BrowserOmniRuntime {
   // Gateway Bridge WS
   private gatewayWs: WebSocket | null = null;
 
-  // Direct Mode state (runs full Skydive coordinator inside Chrome Extension!)
+  // Direct Mode state (powered by zero-Node-dep DuplexAgent sensory-motor kernel!)
   private directVllmWs: WebSocket | null = null;
   private directGeminiWs: WebSocket | null = null;
   private geminiSetupDone = false;
   private directFetchAbort: AbortController | null = null;
-  private parser: StreamingDslParser | null = null;
-  private vfs = new VirtualFileSystem();
-  private ledger = new ContextWindowLedger({ maxWindowTokens: 16_384, contextResetPercent: 0.8 });
-  private timing = new AVASTimingProfiler();
+  private kernel: DuplexAgent;
   private latestFrame: FrameEvt | null = null;
   private lastUnconsumedAudioSince = 0;
   private lastInjectedFrameSeq = -1;
@@ -128,7 +126,6 @@ export class BrowserOmniRuntime {
   private batchSeq = 0;
   private preemptSeq = 0;
   private tokenOffset = 0;
-  private activeTasks = new Map<string, SpokenTaskState>();
   private recentConfirmedLines: string[] = [];
   private heldModifiers: string[] = [];
   private sseHistory: Array<{ role: "user" | "assistant"; text: string; frame?: FrameEvt }> = [];
@@ -149,11 +146,100 @@ export class BrowserOmniRuntime {
 
   constructor(opts: ExtensionSessionOptions, onEvent: (evt: GatewayToClientEvent) => void) {
     const forceNorm1000 =
-      opts.omniEndpoint?.includes(":8099") ||
-      opts.mode === "direct-gemini-live" ||
-      /qwen3-vl|qwen2\.5-vl|qwen3\.5|qwen.*omni|minicpm|gemini/i.test(opts.model ?? "");
+      opts.omniEndpoint?.includes(":8099") || opts.mode === "direct-gemini-live";
     this.opts = forceNorm1000 ? { ...opts, coordSpace: "norm1000" } : opts;
     this.onEvent = onEvent;
+    this.kernel = this.createDirectKernel(1280, 800);
+  }
+
+  private get vfs() {
+    return this.kernel.vfs;
+  }
+
+  private get ledger() {
+    return this.kernel.ledger;
+  }
+
+  private get timing() {
+    return this.kernel.timing;
+  }
+
+  private get activeTasks(): Map<string, SpokenTaskState> {
+    return this.kernel.activeTasks;
+  }
+
+  getDuplexDiagnostics(): DuplexDiagnostics {
+    return this.kernel.diagnostics();
+  }
+
+  private createDirectKernel(vpW: number, vpH: number): DuplexAgent {
+    const feedbackRelay = defineDuplexExtension((bus) => {
+      bus.name("extension:feedback-relay");
+      bus.onPercept((percept) => {
+        if (percept.kind === "feedback") {
+          this.dispatchTextToDirectBackend(`[${percept.source}]:\n${percept.text}`, "", "feedback");
+        }
+        return percept;
+      });
+    });
+
+    return new DuplexAgent({
+      idPrefix: "act",
+      coordSpace: this.opts.coordSpace,
+      viewportWidth: vpW,
+      viewportHeight: vpH,
+      instantTyping: this.opts.instantTyping,
+      cursorPreset: this.opts.cursorPreset,
+      reasoningEffort: this.opts.reasoningEffort,
+      customInstructions: this.opts.customInstructions,
+      extensions: [
+        vaultShieldExtension({
+          onShielded: (reason) => {
+            this.preemptDirect("forbidden_target_shield");
+            this.onEvent({
+              type: "error",
+              code: "forbidden_target_shielded",
+              message: reason,
+            });
+          },
+        }),
+        guardianValveExtension({
+          enforceHighRiskConfirm: false,
+          preemptOnBlock: false,
+          onSafetyBlocked: (commandId, reason) => {
+            const checkId = `chk_${commandId}`;
+            this.onEvent({
+              type: "computer.safety.started",
+              checkId,
+              commandId,
+              reason,
+            });
+            this.onEvent({
+              type: "computer.safety.finished",
+              checkId,
+              commandId,
+              outcome: "blocked",
+              explanation: reason,
+            });
+          },
+        }),
+        workspaceStateExtension({
+          onTaskUpdated: (task) => this.onEvent({ type: "computer.label.updated", task }),
+          onVfsUpdated: () => this.emitVfsUpdate(),
+          onContextCompacted: (windowId, usedPercent, tokenPosition) =>
+            this.onEvent({
+              type: "context.window.updated",
+              windowId,
+              usedPercent,
+              tokenPosition,
+              resetTriggered: true,
+            }),
+        }),
+        feedbackRelay,
+        ...(this.opts.extensions ?? []),
+      ],
+      onThinkingDelta: (delta) => this.onEvent({ type: "transcript.delta", role: "thinking", delta }),
+    });
   }
 
   async start(viewportWidth = 1280, viewportHeight = 800): Promise<void> {
@@ -168,23 +254,15 @@ export class BrowserOmniRuntime {
     const vpW = this.latestFrame?.width ?? viewportWidth;
     const vpH = this.latestFrame?.height ?? viewportHeight;
 
-    // Initialize local Skydive DSL parser & system prompt for Direct Browser Mode
-    this.parser = new StreamingDslParser({
-      idPrefix: "act",
-      coordSpace: this.opts.coordSpace,
-      viewportWidth: vpW,
-      viewportHeight: vpH,
-      enableLiveTyping: this.opts.instantTyping,
-      onThinkingDelta: (delta) => this.onEvent({ type: "transcript.delta", role: "thinking", delta }),
-    });
+    // Initialize zero-Node-dep DuplexAgent kernel for Direct Browser Mode
+    this.kernel = this.createDirectKernel(vpW, vpH);
 
-    const systemPrompt = buildSkydiveBrowserSystemPrompt({
+    const systemPrompt = this.kernel.buildSystemPrompt({
       viewportWidth: vpW,
       viewportHeight: vpH,
       coordSpace: this.opts.coordSpace,
       cursorPreset: this.opts.cursorPreset,
       reasoningEffort: this.opts.reasoningEffort,
-      vfsMemoryDigest: this.vfs.snapshotDigest(),
       customInstructions: this.opts.customInstructions,
     });
 
@@ -663,25 +741,24 @@ export class BrowserOmniRuntime {
       return;
     }
 
-    const shield = checkForbiddenTarget({
+    const res = this.kernel.ingestPercept({
+      kind: "frame",
+      frameSeq: frame.frameSeq,
+      captureTs: frame.captureTs,
+      tabGeneration: frame.tabGeneration,
+      width: frame.width,
+      height: frame.height,
+      jpegBase64: frame.jpegBase64,
       url: frame.url,
       title: frame.title,
       incognito: frame.incognito,
+      openTabs: frame.openTabs,
+      uiGrounding: frame.uiGrounding,
+      deduped,
     });
-    if (shield.forbidden) {
-      this.preemptDirect("forbidden_target_shield");
-      this.onEvent({
-        type: "error",
-        code: "forbidden_target_shielded",
-        message: shield.reason ?? "Sensitive page shielded",
-      });
+    if (!res.accepted) {
       return;
     }
-
-    this.parser?.updateContext({
-      viewportWidth: frame.width,
-      viewportHeight: frame.height,
-    });
 
     if (
       deduped &&
@@ -1016,10 +1093,20 @@ export class BrowserOmniRuntime {
       this.sendGateway({ type: "tool.inspect.result", diffMarkdown, nodeCount });
       return;
     }
-    this.ledger.appendText("ax_inspect", diffMarkdown);
+    const vpW = Math.max(1, this.latestFrame?.width ?? 1280);
+    const vpH = Math.max(1, this.latestFrame?.height ?? 800);
+    const formattedDiff =
+      this.opts.mode !== "direct-mock" && this.opts.coordSpace === "norm1000"
+        ? diffMarkdown.replace(/@\((\d+),(\d+)\)/g, (_m, rx, ry) => {
+            const nx = Math.max(0, Math.min(1000, Math.round((Number(rx) / vpW) * 1000)));
+            const ny = Math.max(0, Math.min(1000, Math.round((Number(ry) / vpH) * 1000)));
+            return `@(${nx},${ny})`;
+          })
+        : diffMarkdown;
+    this.ledger.appendText("ax_inspect", formattedDiff);
     this.dispatchTextToDirectBackend(
-      `${this.buildMetadataHeader(false)}\n\n[inspect AXTree (${nodeCount} nodes)]:\n${diffMarkdown}`,
-      diffMarkdown,
+      `${this.buildMetadataHeader(false)}\n\n[inspect AXTree (${nodeCount} nodes)]:\n${formattedDiff}`,
+      formattedDiff,
       "feedback"
     );
   }
@@ -1146,13 +1233,12 @@ export class BrowserOmniRuntime {
     const model = this.opts.model.trim() || "Qwen/Qwen3-Omni-30B-A3B-Instruct";
     const frame = this.latestFrame ?? undefined;
 
-      const sys = buildSkydiveBrowserSystemPrompt({
+      const sys = this.kernel.buildSystemPrompt({
         viewportWidth: frame?.width ?? 1280,
         viewportHeight: frame?.height ?? 800,
         coordSpace: this.opts.coordSpace,
         cursorPreset: this.opts.cursorPreset,
         reasoningEffort: this.opts.reasoningEffort,
-        vfsMemoryDigest: this.vfs.snapshotDigest(),
         customInstructions: this.opts.customInstructions,
       });
 
@@ -1370,11 +1456,9 @@ export class BrowserOmniRuntime {
   }
 
   private handleDirectTokenDelta(delta: string, explicitCaptureTs?: number): void {
-    if (!this.parser) return;
     this.lastUnconsumedAudioSince = Date.now();
     this.tokenOffset += new TextEncoder().encode(delta).byteLength;
     this.currentTurnText += delta;
-    this.timing.onTokenDelta();
 
     const captureTs = explicitCaptureTs ?? this.latestFrame?.captureTs ?? Date.now();
     const tabGen = this.latestFrame?.tabGeneration ?? 1;
@@ -1394,23 +1478,23 @@ export class BrowserOmniRuntime {
       });
     }
 
-    const updates = this.parser.feed(delta, captureTs, tabGen);
-    for (const u of updates) {
-      if (u.op === "begin") this.timing.onSpeculativeBegin();
-      if (u.op === "ready") this.timing.onCommandReady(captureTs);
-    }
-    if (updates.length > 0) this.dispatchDirectUpdates(updates);
+    const res = this.kernel.feedTokens(delta, {
+      groundingCaptureTs: captureTs,
+      tabGeneration: tabGen,
+    });
+    if (res.updates.length > 0) this.dispatchDirectUpdates(res.updates);
   }
 
   private handleDirectTurnDone(): void {
-    if (!this.parser) return;
     const captureTs = this.latestFrame?.captureTs ?? Date.now();
     const tabGen = this.latestFrame?.tabGeneration ?? 1;
-    const tail = this.parser.flush(captureTs, tabGen);
-    if (tail.length > 0) this.dispatchDirectUpdates(tail);
+    const tail = this.kernel.flushTokens({
+      groundingCaptureTs: captureTs,
+      tabGeneration: tabGen,
+    });
+    if (tail.updates.length > 0) this.dispatchDirectUpdates(tail.updates);
 
     if (this.currentTurnText.trim()) {
-      this.ledger.appendText("assistant_dsl", this.currentTurnText);
       this.currentTurnText = "";
       if (this.ledger.shouldAutoReset()) {
         const r = this.ledger.resetWindow();
@@ -1436,71 +1520,18 @@ export class BrowserOmniRuntime {
   private dispatchDirectUpdates(updates: CommandStreamUpdate[]): void {
     const out: CommandStreamUpdate[] = [];
     for (const u of updates) {
+      if (u.op === "cancelled") {
+        out.push(u);
+        continue;
+      }
       if (u.op === "ready" && u.command) {
         const cmd = u.command;
-        if (cmd.kind === "idle") continue;
-        if (cmd.kind === "task") {
-          const prev = this.activeTasks.get(cmd.alias);
-          const status: SpokenTaskState["status"] =
-            cmd.op === "finish"
-              ? "completed"
-              : cmd.op === "dismiss"
-              ? "cancelled"
-              : cmd.op === "queue"
-              ? "queued"
-              : cmd.op === "title"
-              ? prev?.status ?? "active"
-              : "active";
-          const task: SpokenTaskState = {
-            alias: cmd.alias,
-            summary: cmd.summary ?? prev?.summary ?? cmd.alias,
-            status,
-            createdAt: prev?.createdAt ?? Date.now(),
-          };
-          this.activeTasks.set(cmd.alias, task);
-          this.onEvent({ type: "computer.label.updated", task });
-          continue;
-        }
-        const guardianProbe = auditCommandForGuardian(cmd);
-        if (!guardianProbe.allowed) {
-          const checkId = `chk_${u.id}`;
-          this.onEvent({
-            type: "computer.safety.started",
-            checkId,
-            commandId: u.id,
-            reason: guardianProbe.reason ?? "Guardian safety check",
-          });
-          this.onEvent({
-            type: "computer.safety.finished",
-            checkId,
-            commandId: u.id,
-            outcome: "blocked",
-            explanation: guardianProbe.reason,
-          });
-          continue;
-        }
-        if (cmd.kind === "vfs") {
-          if (cmd.op === "write" && cmd.path && cmd.content !== undefined) {
-            this.vfs.write(cmd.path, cmd.content);
-            this.emitVfsUpdate();
-          } else if (cmd.op === "append" && cmd.path && cmd.content !== undefined) {
-            this.vfs.append(cmd.path, cmd.content);
-            this.emitVfsUpdate();
-          } else if (cmd.op === "read" && cmd.path) {
-            const content = this.vfs.read(cmd.path, cmd.offset, cmd.limit);
-            this.dispatchTextToDirectBackend(`[vfs.read ${cmd.path}]:\n${content}`, "", "feedback");
-          } else if (cmd.op === "search" && cmd.content) {
-            const hits = this.vfs.search(cmd.content);
-            this.dispatchTextToDirectBackend(`[vfs.search "${cmd.content}"]:\n${hits}`, "", "feedback");
-          } else if (cmd.op === "list") {
-            const list = this.vfs.list(cmd.path).map((f) => `${f.path} (rev ${f.revision})`).join("\n");
-            this.dispatchTextToDirectBackend(`[vfs.list]:\n${list}`, "", "feedback");
-          }
-          continue;
-        }
-        if (cmd.kind === "vfs_patch") {
-          this.vfs.applyPatch(cmd.patchText);
-          this.emitVfsUpdate();
+        if (
+          cmd.kind === "idle" ||
+          cmd.kind === "task" ||
+          cmd.kind === "vfs" ||
+          cmd.kind === "vfs_patch"
+        ) {
           continue;
         }
         if (cmd.kind === "context") {
@@ -1510,15 +1541,6 @@ export class BrowserOmniRuntime {
               "",
               "feedback"
             );
-          } else {
-            const r = this.ledger.resetWindow(cmd.summary);
-            this.onEvent({
-              type: "context.window.updated",
-              windowId: r.newWindowId,
-              usedPercent: this.ledger.usedPercent,
-              tokenPosition: this.ledger.tokenPosition,
-              resetTriggered: true,
-            });
           }
           continue;
         }
@@ -1574,7 +1596,13 @@ export class BrowserOmniRuntime {
     }
     const frameTs = this.latestFrame?.captureTs ?? Date.now();
     const tabGen = this.latestFrame?.tabGeneration ?? 1;
-    const cancelled = this.parser?.cancelInFlight(reason, frameTs, tabGen) ?? [];
+    const preemptEvt = this.kernel.preempt(reason, {
+      scope: "system",
+      retiredFrameTs: frameTs,
+      tabGeneration: tabGen,
+      confirmedCommandLines: this.recentConfirmedLines.slice(-4),
+    });
+    const cancelled = [...preemptEvt.cancelledUpdates];
     // Immediately dismiss any active ClickPausePill `confirm` countdown ring on the webpage!
     cancelled.push({
       id: `preempt_confirm_${this.preemptSeq}`,

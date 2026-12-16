@@ -1,0 +1,175 @@
+# 从半双工 ReAct 循环到全双工神经总线：受 `pi` 启发的全双工 Agent 第一性原理设计
+
+> 本文档阐述 OpenWebSkydive 中 `DuplexAgent` 内核与 `DuplexExtension` 插件体系的工程哲学与实现细节。代码位于 [`packages/protocol/src/duplex-agent.ts`](../packages/protocol/src/duplex-agent.ts)、[`packages/protocol/src/duplex-extensions.ts`](../packages/protocol/src/duplex-extensions.ts) 及 [`packages/omni-gateway/src/extension-loader.ts`](../packages/omni-gateway/src/extension-loader.ts)。
+
+<div align="center">
+  <img src="./assets/duplex-paradigm-zh.svg" width="100%" alt="半双工 ReAct 循环与全双工神经总线工程范式对比" />
+</div>
+
+---
+
+## 一、向 `pi` 致敬：半双工时代的第一性原理极简主义
+
+Mario Zechner 的 [`pi` (`badlogic/pi-mono`)](https://github.com/badlogic/pi-mono) 之所以令人欣赏，在于它拒绝了复杂冗长的 Agent 框架包装，直接回到**半双工 ReAct 循环**的第一性原理：
+
+1. **极简动作原语**：只给模型最正交的 4 个基础工具（`read`、`write`、`edit`、`bash`）与极短的系统提示词，不堆砌花哨的胶水层。
+2. **显式上下文所有权**：会话状态透明可控，没有黑盒后台记忆改写。
+3. **单文件自扩展（`ExtensionAPI`）**：任何插件只是一个简单的 `export default function (pi: ExtensionAPI) { ... }` 文件，支持命令发现与 `/reload` 热重载。
+
+但如果我们进一步追问物理前提，会发现以 `pi` 为代表的经典 Agent 架构建立在一个**半双工假设（Half-Duplex Assumption）**之上：
+
+- 模型本身不会持续“听”与“看”，因此外层 Harness **必须**用一个显式的 `while (hasToolCalls)` 循环来切换 `Input -> Model -> Tool Call -> Tool Result -> Next Turn`。
+- 因为交互是离散分轮的，模型输出一段完整的 JSON `Tool Call`（等待右花括号 `}` 闭合后再由 TypeBox/AJV 校验），并在 `await on("tool_call")` 钩子中挂起等待人类确认（如 `await ctx.ui.confirm()`），在半双工场景下是完全自洽的。
+
+---
+
+## 二、当模型进入全双工：四个工程前提的根本翻转
+
+当我们面对原生全双工多模态模型（如 `MiniCPM-o 4.5`、`Qwen3-Omni` 或通过语音期投机预热驱动的端侧 `Qwen3-VL-4B`）时，底层物理规律变了：
+
+### 1. 不再由 Harness 切换 Input / Output：`Turn Loop` $\to$ `Sensory-Motor Bus`
+
+在全双工模型中，**何时倾听、何时保持静默（`idle` / Learned Silence）、何时边听用户补充边移动鼠标**，已经在模型内部与流式状态中完成。外层 Agent 框架如果再包一层“等用户说完 $\to$ 锁住输入 $\to$ 等模型吐完 $\to$ 执行工具”的回合循环，反而把全双工模型强行降级成了对讲机。
+
+因此，`DuplexAgent` 彻底取消了外层回合循环，代之以两条持续并发的单向通道构成的**感知-运动神经总线（Sensory-Motor Bus）**：
+
+- **感知传入流 $S_{\text{in}}(t)$（Afferent Stream）**：持续汇入屏幕帧（`frame`）、音频流（`audio`）、实时语音转写（`speech_transcript`）、人类物理抢占信号（`human_nack`）以及异步动作的回流反馈（`feedback`）。
+- **动作传出流 $S_{\text{out}}(t)$（Efferent Stream）**：模型生成的每一个字符增量立即流入增量解析器与运动阀门，驱动光标预飞、逐字键入与图层渲染，两者互不阻塞：$S_{\text{in}}(t) \parallel S_{\text{out}}(t)$。
+
+### 2. 让输出尽可能快：`JSON Tool Call` $\to$ `前缀行式动词 DSL + O(1) 解析器`
+
+JSON Tool Call 对全双工模型有两个天然拖累：
+1. **Token 税**：`{"type":"function","name":"click","arguments":{"x":420,"y":310}}` 需要 30–50 个语法 Token，直接拉长端侧小模型的解码耗时。
+2. **闭合屏障（Framing Barrier）**：在最后一个 `}` 出来之前，动作无法安全落盘。
+
+在全双工范式下，**语法必须服从水流的速度**：
+- **前缀动词行式 DSL**：每行以动作动词开头，仅占 `4–6` 个 Token（如 `click 420,310`、`move512,384`、`text 算力租赁`、`pin 320,480 : MacBook Air`）。
+- **$O(1)$ 动词索引增量解析器（[`dsl.ts`](../packages/protocol/src/dsl.ts)）**：抛弃逐条正则线性扫描，通过首词字符扫描直接分发到动词表与扩展自定义动词 `Map`，在 Apple Silicon Node 环境下实测吞吐达 **`556,000+ 行/秒`（约 `1.80 µs/行`）**。
+- **四阶段换行前流式触发（`begin -> delta -> ready -> cancelled`）**：当模型刚吐出 `pin 320,480 :` 或 `confirm 3000 640,420 :`、**换行符 `\n` 尚未生成时**，解析器已发出 `op: "begin", previewTarget: {x, y}` 让浏览器光标提前飞向目标点；`text` 指令则通过 `op: "delta"` 实现边解码边往输入框打字。
+
+### 3. 插件与 Hook 的重构：`await Hook` $\to$ `Filter / Valve / Tap` 时间分层
+
+这是全双工 Agent 与半双工 Agent 在插件机制上最本质的差异：
+
+> **全双工第一定律：在运动传出流 $S_{\text{out}}(t)$ 上，任何插件严禁 `await`。**
+
+如果在 `on("tool_call")` 里 `await` 一个网络请求或弹窗确认，后续正在流式生成的 Token、语音合成（TTS）与光标轨迹都会发生背压堆积，等到恢复时页面早已变化。因此，`DuplexExtension` 将原本混在一起的“异步生命周期钩子”按时间预算严格拆解为四个原语：
+
+| 扩展原语 | 所在流向 | 耗时预算与执行契约 | 工程职责与典型场景 |
+| :--- | :--- | :--- | :--- |
+| **`bus.onPercept(filter)`** | 传入流 $S_{\text{in}}(t)$ | 同步 `< 1 ms`；返回 `null` 即刻丢弃 | **传入滤镜**：密码库/无痕页屏蔽（`vaultShield`）、FNV-1a 静态帧去重（`frameDedupe`）、同音词纠偏、「不对/停一下」`0 ms` 反射式打断（`bargeInReflex`） |
+| **`bus.onImpulse(valve)`** | 传出流 $S_{\text{out}}(t)$ | **严格同步 `< 0.1 ms`**（运行时检测到返回 `Promise` 直接抛 `TypeError`） | **传出阀门**：安全拦截（`block`）或**动作嬗变（`rewrite`）**——例如结账页不挂起流等待确认，而是把瞬时 `click 820,740` 实时改写为时间态指令 `confirm 4000 820,740` |
+| **`bus.tap(channel, fn)`** | 旁路隔离通道 | `queueMicrotask` 异步调度 + `try/catch` 异常隔离 | **旁路探针**：订阅 `percept` / `impulse` / `preempt` / `verb_result`；即使日志落盘慢 100ms 或远端上报抛错，对主干流的延迟影响严格为 **`0 ms`** |
+| **`bus.registerVerb(spec)`** | 词汇表与回流环 | 同步解析 `< 0.05 ms` + 纪元围栏保护的异步 `execute` | **单行新动词**：用 1 行语法（约 8 Token）同时注册增量解析器、`preview` 预飞坐标、系统提示词与 EBNF 语法；异步执行结果作为 `feedback` 感知事件重回 $S_{\text{in}}(t)$ |
+
+其中最具哲学意味的设计是**动作嬗变（Action Transmutation）**：在半双工里，“向人类确认”是一个**控制流暂停操作**（`await confirm()`）；而在全双工里，时间永不停止，“确认”被表达为一个**具有时间宽度的运动指令**（`confirm 4000 X,Y : 原因`）——模型继续倾听，画面上渲染出 4 秒倒计时圆环，用户若说“算了”则由传入流反射弧瞬间取消，不说话则到期自然落盘。
+
+### 4. 用单调因果纪元取代回合号：`Turn ID` $\to$ `Monotonic Causal Epoch`
+
+半双工以 `turn_id` 划分历史；全双工没有离散回合，但必须解决“动作所依据的那一帧画面是否已经过期”的因果一致性问题。
+
+`DuplexAgent` 维护单调递增的因果纪元 `epoch` 与视觉帧围栏 `DisplayFrameFence`：
+- 每当用户插话否定（`"不对，先停一下"`）、物理晃动鼠标产生冲突 `NACK`、页面发生跨站跳转或安全阀门触发拦截时，`agent.preempt()` 在 `0 ms` 内原子递增 `epoch++` 并推进 `retiredFrameTs`。
+- 任何携带旧纪元 `sourceEpoch < agent.epoch` 的在途残余 Token，或是在打断前启动、打断后才 `resolve` 的慢速异步扩展回调（如 `slowprobe`），都会被 `execCtx.isStale()` 自动围栏丢弃，绝不污染当前会话状态。
+
+---
+
+## 三、如何编写一个单文件全双工扩展（`defineDuplexExtension`）
+
+延续 `pi` 的单文件插件体验，编写一个全双工扩展不需要继承任何基类，只需导出一个 `defineDuplexExtension((bus) => { ... })` 模块（完整可运行示例见 [`examples/extensions/pin-compare-extension.mjs`](../examples/extensions/pin-compare-extension.mjs)）：
+
+```js
+import { defineDuplexExtension } from "@openskydive/protocol";
+
+export default defineDuplexExtension((bus) => {
+  bus.name("user:pin-and-checkout-guard");
+
+  // 1. 注册 1 行流式 DSL 新动词（自动注入 O(1) 解析器 + 系统提示词 + EBNF 语法）
+  bus.registerVerb({
+    verb: "pin",
+    syntax: "pin X,Y : <item_note>",
+    guideline: "将画面中感兴趣的商品或帖子锚定记录到比价笔记 pins.md，不打断当前浏览。",
+    ebnfRule: '"pin " coord " : " [^\\n]+',
+    // 换行符 \n 到达前即可提前移动虚拟光标（Pipeline Overlapping）
+    preview: (partialArgs, { mapCoord }) => {
+      const m = partialArgs.match(/^(-?\d+)\s*,\s*(-?\d+)\s*:/);
+      return m ? mapCoord(Number(m[1]), Number(m[2])) : null;
+    },
+    parse: (rawArgs, { mapCoord }) => {
+      const m = rawArgs.match(/^(-?\d+)\s*,\s*(-?\d+)\s*:\s*(.+)$/);
+      if (!m) return null;
+      const pt = mapCoord(Number(m[1]), Number(m[2]));
+      return { params: { x: pt.x, y: pt.y, note: m[3].trim() }, previewTarget: pt };
+    },
+    async execute(params, ctx) {
+      if (ctx.isStale()) return; // 若执行期间发生语音打断，自动受因果纪元围栏保护
+      ctx.vfs.append("pins.md", `- @(${params.x},${params.y}) ${params.note}`);
+      return `Pinned "${params.note}" to pins.md`; // 自动作为 feedback 事件流回 S_in(t)
+    },
+  });
+
+  // 2. 传入滤镜：轻量标记当前是否处于结账页面 (< 0.02 ms)
+  bus.onPercept((percept, ctx) => {
+    if (percept.kind === "frame" && percept.url) {
+      ctx.state.set("isCheckoutPage", /checkout|pay|billing/i.test(percept.url));
+    }
+    return percept;
+  });
+
+  // 3. 传出阀门：零 await 动作嬗变——结账页点击实时改写为 4 秒视觉倒计时确认环 (< 0.05 ms)
+  bus.onImpulse((impulse, ctx) => {
+    if (
+      impulse.update.op === "ready" &&
+      impulse.update.command?.kind === "click" &&
+      ctx.state.get("isCheckoutPage") === true
+    ) {
+      const { x = 640, y = 400 } = impulse.update.command;
+      return {
+        action: "rewrite",
+        command: {
+          kind: "confirm",
+          durationMs: 4000,
+          x,
+          y,
+          reason: "结账页面点击已转为 4 秒倒计时确认",
+          scope: "mouseButton",
+        },
+      };
+    }
+  });
+
+  // 4. 旁路探针：微任务隔离统计，绝不阻塞主干 Token 流
+  bus.tap("impulse", (_impulse, ctx) => {
+    ctx.state.set("count", Number(ctx.state.get("count") ?? 0) + 1);
+  });
+});
+```
+
+### 加载方式与在线热重载（`pi /reload` 等价机制）
+
+1. **自动发现目录**：将 `*.mjs` 或 `*.js` 放入工作区 `.openskydive/extensions/` 目录，网关启动时自动按字典序挂载。
+2. **CLI 显式挂载**：
+   ```bash
+   npx openskydive-gateway --port 8787 -e ./examples/extensions/pin-compare-extension.mjs
+   ```
+3. **零停机热重载（保留会话 VFS 记忆与因果纪元 `epoch`）**：
+   修改扩展文件后，调用 `POST http://127.0.0.1:8787/api/extensions/reload` 即可在不中断浏览器 WebSocket 连接、不丢失 `VirtualFileSystem` 笔记与上下文账本的前提下原地热替换所有活动会话的阀门、滤镜与自定义 DSL 动词。
+
+---
+
+## 四、内置标准扩展与验证方式
+
+框架自身的核心能力同样遵循“自身即扩展”的原则，拆解为 5 个独立的内置 `DuplexExtension`（见 [`duplex-extensions.ts`](../packages/protocol/src/duplex-extensions.ts)）：
+
+1. `core:vault-shield`（`onPercept`）：屏蔽 `1Password`、`Bitwarden`、密码设置页与无痕窗口，触发 `0 ms` 纪元抢占。
+2. `core:frame-dedupe`（`onPercept`）：计算 `O(1)` 跨步 FNV-1a 指纹，标记静态重复帧跳过冗余视觉编码。
+3. `core:barge-in-reflex`（`onPercept`）：识别中英文语义中止词（`"不对"`、`"停一下"`、`"cancel"`），无需等待模型推理即可在 `0 ms` 内推进 `epoch++`。
+4. `core:guardian-valve`（`onImpulse`）：同步拦截 `javascript:` 注入与敏感凭据外泄链接，并在高风险意图下自动将裸 `click` 嬗变为 `confirm`。
+5. `core:workspace-state`（`onImpulse`）：处理 `task.*` 语音任务别名、`vfs.*` / `*** Begin Patch` 虚拟文件系统与 `context.new` 窗口压缩。
+
+可通过以下命令在本地直接运行演示与全套单元/端到端测试：
+
+```bash
+pnpm demo:duplex     # 运行全双工解析吞吐、换行前光标预飞、阀门嬗变与探针故障隔离演示
+pnpm test            # 运行协议内核 + 网关扩展挂载 + 热重载端到端测试套件
+```

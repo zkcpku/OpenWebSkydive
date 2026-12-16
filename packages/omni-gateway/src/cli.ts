@@ -6,13 +6,27 @@ import { startOpenSkydiveMcpStdioServer } from "./mcp-server.js";
 import { loadMidsceneWorkflowFile, runWorkflowOnBridge } from "./workflow-runner.js";
 
 const args = process.argv.slice(2);
-const subcmd = args[0];
+const subcmd = args[0] && !args[0].startsWith("-") ? args[0] : "serve";
+
+function collectFlagValues(flags: string[]): string[] {
+  const out: string[] = [];
+  for (let i = 0; i < args.length; i++) {
+    if (flags.includes(args[i]) && i + 1 < args.length) {
+      out.push(args[i + 1]);
+      i += 1;
+    }
+  }
+  return out;
+}
+
+function readSingleFlag(flag: string): string | undefined {
+  const idx = args.indexOf(flag);
+  return idx >= 0 && idx + 1 < args.length ? args[idx + 1] : undefined;
+}
 
 if (subcmd === "mcp") {
-  const portIdx = args.indexOf("--port");
-  const port = Number((portIdx >= 0 ? args[portIdx + 1] : undefined) || process.env.PORT || 8787);
-  const hostIdx = args.indexOf("--host");
-  const host = (hostIdx >= 0 ? args[hostIdx + 1] : undefined) || process.env.HOST || "127.0.0.1";
+  const port = Number(readSingleFlag("--port") || process.env.PORT || 8787);
+  const host = readSingleFlag("--host") || process.env.HOST || "127.0.0.1";
   await startOpenSkydiveMcpStdioServer(port, host);
 } else if (subcmd === "run") {
   const workflowPath = args[1];
@@ -21,15 +35,10 @@ if (subcmd === "mcp") {
     process.exit(1);
   }
 
-  const readFlag = (flag: string): string | undefined => {
-    const i = args.indexOf(flag);
-    return i >= 0 && i + 1 < args.length ? args[i + 1] : undefined;
-  };
-
-  const port = Number(readFlag("--port") || process.env.PORT || 8787);
-  const host = readFlag("--host") || process.env.HOST || "127.0.0.1";
-  const connectTimeoutMs = Number(readFlag("--connect-timeout") || 30_000);
-  const outPath = readFlag("--output");
+  const port = Number(readSingleFlag("--port") || process.env.PORT || 8787);
+  const host = readSingleFlag("--host") || process.env.HOST || "127.0.0.1";
+  const connectTimeoutMs = Number(readSingleFlag("--connect-timeout") || 30_000);
+  const outPath = readSingleFlag("--output");
 
   const workflow = loadMidsceneWorkflowFile(workflowPath);
   const agent = new AgentOverChromeBridge({ port, host, serverListeningTimeout: connectTimeoutMs });
@@ -57,20 +66,29 @@ if (subcmd === "mcp") {
     await agent.destroy();
   }
 } else {
-  const port = Number(process.env.PORT || 8787);
-  const host = process.env.HOST || "127.0.0.1";
+  const port = Number(readSingleFlag("--port") || process.env.PORT || 8787);
+  const host = readSingleFlag("--host") || process.env.HOST || "127.0.0.1";
+  const extensionPaths = collectFlagValues(["-e", "--extension"]);
 
-  const handle = await startOmniGatewayServer(port, host);
+  const handle = await startOmniGatewayServer(port, host, { extensionPaths });
   console.log(`[OpenSkydive Gateway] Listening on ${handle.url}`);
   console.log(`[OpenSkydive Gateway] Health check: http://${host}:${handle.port}/health`);
+  if (handle.loadedExtensionPaths().length > 0) {
+    console.log(
+      `[OpenSkydive Gateway] Mounted DuplexExtensions (${handle.loadedExtensionPaths().length}):\n` +
+        handle.loadedExtensionPaths().map((p) => `  • ${p}`).join("\n")
+    );
+  }
   console.log(
     `[OpenSkydive Gateway] Supported backends & commands:\n` +
-      `  1. vllm-omni-duplex  -> Open-source MiniCPM-o 4.5 / Qwen3-Omni (ws://127.0.0.1:8099/v1/realtime?duplex=1)\n` +
+      `  1. vllm-omni-duplex  -> Local MLX Qwen3-VL-4B / MiniCPM-o 4.5 (ws://127.0.0.1:8099/v1/realtime?duplex=1)\n` +
       `  2. gemini-live       -> Direct BidiGenerateContent WebSocket\n` +
       `  3. openai-compat-sse -> Local vLLM / SGLang / Ollama (/v1/chat/completions)\n` +
       `  4. dashscope-omni    -> Qwen-Omni-Realtime WebSocket\n` +
-      `  5. CLI YAML Runner   -> openskydive-gateway run examples/expense-workflow.yaml\n` +
-      `  6. MCP Stdio Server  -> openskydive-gateway mcp --port 8787`
+      `  5. Duplex Extensions -> openskydive-gateway -e ./examples/extensions/pin-compare-extension.mjs\n` +
+      `  6. Hot-Reload Exts   -> curl -X POST http://${host}:${handle.port}/api/extensions/reload\n` +
+      `  7. CLI YAML Runner   -> openskydive-gateway run examples/expense-workflow.yaml\n` +
+      `  8. MCP Stdio Server  -> openskydive-gateway mcp --port 8787`
   );
 
   process.on("SIGINT", async () => {

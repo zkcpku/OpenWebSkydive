@@ -2,12 +2,12 @@
 
 # OpenWebSkydive
 
-### 用本地 4B Qwen 模型，`¥0` 复刻 `$500/月` 的 OpenAI Skydive 全双工语音操控浏览器
+### 基于本地 4B 多模态模型的全双工语音浏览器助手（Chrome MV3 + SDK + MCP）
 
 [![CI](https://github.com/zkcpku/OpenWebSkydive/actions/workflows/ci.yml/badge.svg)](https://github.com/zkcpku/OpenWebSkydive/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](./LICENSE)
-[![Local Model](https://img.shields.io/badge/%E6%9C%AC%E5%9C%B0%E6%A8%A1%E5%9E%8B-Qwen_4B_(~3.2GB_%E5%86%85%E5%AD%98)-10b981.svg)](#3-分钟本地零成本启动)
-[![Annual Cost](https://img.shields.io/badge/%E4%BD%BF%E7%94%A8%E6%88%90%E6%9C%AC-%C2%A50_%2F_%E5%B9%B4_(0_API_%E8%B4%A6%E5%8D%95)-059669.svg)](#成本对比本地-qwen-4b-vs-openai-skydive)
+[![Local Model](https://img.shields.io/badge/Local_Model-Qwen_4B_(~3.2GB)-10b981.svg)](#一键本地启动)
+[![Node](https://img.shields.io/badge/Node.js-%3E%3D20-339933.svg)](./package.json)
 [![Chrome MV3](https://img.shields.io/badge/Chrome-Manifest_V3-4285F4.svg)](./packages/chrome-extension/manifest.json)
 
 **[简体中文](./README.md) | [English](./README.en.md)**
@@ -16,132 +16,162 @@
 
 ---
 
-OpenAI 发布的 **Skydive** 展示了下一代交互形态：边说话、边看屏幕、边替你操控电脑与网页。但它的价格与使用门槛极高——**ChatGPT Plus (`$20/月`) 根本不开放**，最低需订阅 **Pro 100 (`$100/月`)** 或 **Pro 200 (`$200/月`)**，想要 **Fastest 极速档更被锁死在 `$500/月`（约 `¥43,200/年`）的 Pro 500**；更致命的是，只要开启麦克风挂在后台看帖，**不说话也在按秒扣减每周额度**，超额后最高每分钟燃烧 `500 credits`，且仅限 macOS 26+。
+OpenAI Skydive 展示了「实时语音 + 屏幕理解 + 键鼠操控」的全双工交互方式，但目前仅面向 ChatGPT Pro 订阅开放（`$100–$200/月`，Fastest 档需 `$500/月`），限定 macOS 26+ 桌面端，且麦克风开启监听期间即使不说话也会持续计入每周配额。
 
-**OpenWebSkydive** 把这套体验彻底开源并搬回了你的本地电脑：默认驱动**本地 4B 级 Qwen 全双工语音视觉管线**（`Qwen3-VL-4B-Instruct-4bit` + `SenseVoiceSmall`，兼容 `Qwen-Omni` / `MiniCPM-o 4.5`），**统一内存仅占约 `3.2 GB`**。一台普通的 8GB / 16GB MacBook Air 即可完全离线满速运行，**`0` 订阅费、`0` Token 账单、挂机一整天不花一分钱**，登录态与屏幕画面 `100%` 留在本地。
+**OpenWebSkydive** 提供了一套可本地离线运行的开源实现：默认采用本地 `Qwen3-VL-4B-Instruct-4bit` + `SenseVoiceSmall` 组合（统一内存占用约 `3.2 GB`），在 8GB / 16GB Apple Silicon Mac 或单卡机器上即可完成日常网页浏览、瀑布流翻页、常规表单填写与页面视觉标注，无订阅与 API 调用费。遇到超出 `4B` 小模型能力的复杂跨站任务时，可在侧边栏按需切换至本地 `MiniCPM-o 4.5 (8.7B)` 或云端 `Gemini 2.5`、`百炼 Qwen-Omni`。
 
 ---
 
-## 真机实拍：本地 4B 开源模型纯语音刷小红书
+## 实机演示：本地 4B 模型语音刷小红书
 
 <div align="center">
 
 <a href="https://github.com/zkcpku/OpenWebSkydive/raw/main/docs/assets/real-shoot-38s.mp4">
-  <img src="./docs/assets/real-shoot-demo.gif" width="350" alt="OpenWebSkydive 本地 Qwen 4B 纯语音刷小红书 38 秒真机实拍" />
+  <img src="./docs/assets/real-shoot-demo.gif" width="340" alt="OpenWebSkydive 本地 Qwen 4B 语音浏览小红书实拍演示" />
 </a>
 
 <br />
 
-[![🔊 点击观看 / 下载 38 秒高清有声实拍原片 (MP4 · 720p 30fps)](https://img.shields.io/badge/%F0%9F%94%8A_%E7%82%B9%E5%87%BB%E6%92%AD%E6%94%BE_38_%E7%A7%92%E6%9C%89%E5%A3%B0%E5%AE%9E%E6%8B%8D%E5%8E%9F%E7%89%87-MP4_(8.8_MB)-10b981?style=for-the-badge)](https://github.com/zkcpku/OpenWebSkydive/raw/main/docs/assets/real-shoot-38s.mp4)
+[![🔊 播放 / 下载 38 秒有声实拍原片 (MP4 · 720p)](https://img.shields.io/badge/%F0%9F%94%8A_%E6%92%AD%E6%94%BE_38_%E7%A7%92%E6%9C%89%E5%A3%B0%E5%AE%9E%E6%8B%8D%E5%8E%9F%E7%89%87-MP4_(8.8_MB)-238636?style=flat-square)](https://github.com/zkcpku/OpenWebSkydive/raw/main/docs/assets/real-shoot-38s.mp4)
 
-<sub>相机对屏一镜到底实拍：右侧侧边栏运行本地 Apple Silicon <code>Qwen 4B</code> 模型，全程免动手纯语音在小红书瀑布流中翻页、视觉框选定位帖子、点进详情与返回。</sub>
+<sub>相机对屏实拍：右侧侧边栏运行本地 Apple Silicon <code>Qwen3-VL-4B</code> + <code>SenseVoiceSmall</code>，通过语音完成小红书列表滚动、候选框选与帖子打开。</sub>
 
 </div>
 
 ---
 
-## 成本对比：本地 Qwen 4B vs. OpenAI Skydive
+## 一键本地启动
 
-<div align="center">
-  <img src="./docs/assets/cost-comparison-zh.svg" width="100%" alt="OpenWebSkydive 本地 Qwen 4B 与 OpenAI Skydive 年度成本与挂机消耗对比图" />
-</div>
+仓库内置了 `start.sh` 启动脚本，自动完成前端依赖安装、Chrome 插件构建、Python 虚拟环境初始化（支持 `uv` 或标准 `venv`）、国内网络自动切换 `hf-mirror.com` 镜像下载模型权重（约 `2.8 GB`），以及本地 `:8099` 全双工服务启动。
 
-> 定价依据：OpenAI 官方帮助中心《Using Skydive in ChatGPT》与 API 定价页。OpenAI 官方文档明确说明：*“Listening in the background counts even when you’re not speaking”*（后台静默听音期间即使不说话也会持续计入用量）。
+### 方式一：全自动启动（自动拉起预装好插件的浏览器）
 
-| 对比维度 | OpenAI Skydive (官方闭源) | 自建云端 Realtime API | **OpenWebSkydive (本项目 · 本地 4B)** |
-| :--- | :--- | :--- | :--- |
-| **月度 / 年度订阅门槛** | `$100 – $500 / 月`（`¥8,640 – ¥43,200 / 年`） | 按量计费（日均 2h 约 `¥6,300+ / 年`） | **`¥0 / 年`（MIT 完全开源免费）** |
-| **极速响应档位 (`Fastest`)** | **仅限 `$500/月` Pro 500 独占**，低档位加钱也无法开启 | 视跨国网络 RTT 波动（常 `> 800 ms`） | **本地 Metal / CUDA 直连，说话同步预热 KV，说完 `0.57 秒` 完成** |
-| **后台挂机看帖成本** | **不说话也在扣减周配额**；超额 `50 – 500 credits/分钟` | 持续上传音频帧与屏幕截图按秒计费 | **`¥0.00 / 分钟`；不说话时 GPU 零占用，24 小时常驻零焦虑** |
-| **硬件与显存需求** | 强依赖云端算力 | 强依赖云端算力 | **仅占 `~3.2 GB` 内存**，8GB / 16GB M1–M4 Mac 或普通独显即可流畅跑 |
-| **操作系统与地区限制** | **锁死 macOS 26+**；无 Win/Linux；欧洲/英国锁区 | 需自行维护海外代理与鉴权 | **macOS / Windows / Linux 全平台 Chrome / Edge / Arc 通用** |
-| **数据与账号隐私** | 屏幕画面与麦克风语音实时上传云端 | 屏幕截图与语音上传第三方 API | **100% 本机闭环**：小红书、网银、企业内网、Cookie 绝不出本机 |
-| **多模型自由切换** | 绑定单一闭源后台 | 绑定单一接口 | 默认本地 `Qwen 4B`，支持一键切 `MiniCPM-o 4.5`、`Gemini Live`、`百炼 Qwen-Omni` |
-
----
-
-## 为什么一个 4B 本地小模型，能稳准快操控复杂中文网页？
-
-很多人直觉认为：`4B` 参数的端侧模型看图点网页会“既慢又点不准”。OpenWebSkydive 没有把原始 HTML 或冗长 JSON 工具调用硬塞给小模型，而是专门为 **4B 端侧模型**设计了一套全双工协同底座：
-
-<div align="center">
-  <img src="./docs/assets/co-speech-timeline-zh.svg" width="100%" alt="OpenWebSkydive 边说话边执行时序实测对比图" />
-</div>
-
-1. **说话期间投机预热（Co-Speech Speculative KV）**：传统 Agent 等你整句说完再花 `1–2 秒` 编码网页截图；OpenWebSkydive 在你张嘴说话的前半秒就已在后台预热好当前 `1120p` 高清网页画面的视觉 `Prefix-KV`，子句呼吸停顿（`~160 ms`）瞬间即可解码动作，热态首包仅 **`158 – 398 ms`**。
-2. **极简 34 指令流式 DSL（省掉 67% 输出 Token）**：摒弃动辄 40 个 Token 的 JSON Tool Call 与漫长 `<think>`，模型只需输出 `4–6` 个 Token 的单行指令（如 `click 428,312`、`scroll down 520`、`box 210,180 640,420 #38bdf8`）。换行符 `\n` 到达前虚拟光标已提前起飞，每个 Token 增量实时流式打字（`< 0.25 ms/字符`）。
-3. **高密度门户分层锚点（Stratified UI Grounding）**：针对小红书、虎扑、淘宝、复杂 SaaS 后台等动辄上百个链接的高密度中文页面，自动将顶部导航折叠限流，提取正文区可见文字几何中心与 `norm1000` 归一化包围盒（`rect=x1,y1,x2,y2`），并过滤屏外幽灵节点，让 `4B` 模型指哪打哪。
-4. **声调拼音跨模态纠偏 + 原生组件快路径**：本地 `SenseVoiceSmall` 识别出的同音词（如把页面上的“算力租赁”听偏）会自动结合当前屏幕可见词表做零依赖声调拼音对齐；下拉框同时打通原生 `<select>` 与 Radix / AntD / shadcn `[role="combobox"]` 浮层快路径，并支持 `<a target="_blank">` 新标签页自动跟随与 `back` 一键退回原帖。
-5. **Skydive 同款视觉共览标注 + 0ms 语音急停**：内置硬件加速 Shadow DOM 毛玻璃聚光框（`platter` / `box`）、水墨荧光笔高亮（`bg`）、画圈批注（`circle` + `label`）、轮播图拖拽（`drag`）以及会话笔记（`vfs.write`）；遇到删除/支付等 `.btn-danger` 高危按钮自动弹出倒计时确认环，随时说一句 **“不对 / 停一下”** 或连按两下 `Esc` 即可 **`0 ms` 紧急撤销**。
-
----
-
-## 3 分钟本地零成本启动
-
-### 第一步：克隆与构建项目
+适合首次体验，无需手动去 `chrome://extensions` 挂载插件，浏览器登录态会持久化保存在本地 `.chrome-user-data` 目录：
 
 ```bash
 git clone https://github.com/zkcpku/OpenWebSkydive.git
 cd OpenWebSkydive
-pnpm install
-pnpm build
+./start.sh --browser
+# 也可指定初始打开的网页，例如：./start.sh --url https://www.xiaohongshu.com
 ```
 
-### 第二步：启动本地 Qwen 4B 全双工推理服务
+### 方式二：仅启动本地模型服务 + 挂载到你日常使用的 Chrome
 
-**macOS (Apple Silicon M1 / M2 / M3 / M4，推荐默认方案)**：
+如果你希望直接复用主力 Chrome 中已有的小红书、GitHub 或内网系统登录态：
 
 ```bash
-# 首次运行自动创建 .venv-mlx 并下载 Qwen3-VL-4B-Instruct-4bit 与 SenseVoiceSmall（约占 3.2 GB 内存）
-pnpm setup:mlx-omni
-
-# 启动本地 Metal GPU 全双工实时服务 (ws://127.0.0.1:8099/v1/realtime?duplex=1)
-pnpm dev:mlx-omni
+./start.sh   # 或运行 pnpm start
 ```
 
-> 如果你的 Mac 内存充足（16GB+），也可以一键体验 `8.7B` 原生端到端音频+视觉模型：
-> `pnpm dev:mlx-omni -- --model mlx-community/MiniCPM-o-4_5-4bit --audio-mode native-omni`
->
-> **Linux / Windows (NVIDIA GPU)** 用户可直接通过 `vllm-omni` 启动同协议服务：
-> `vllm serve Qwen/Qwen3-VL-4B-Instruct --port 8099` 或 `vllm serve openbmb/MiniCPM-o-4_5 --omni --port 8099`
+然后在主力 Chrome / Edge / Arc 中挂载一次插件：
+1. 打开 `chrome://extensions`，开启右上角 **开发者模式（Developer mode）**。
+2. 点击 **加载已解压的扩展程序（Load unpacked）**，选择仓库下的 `packages/chrome-extension/dist`。
+3. 点击浏览器工具栏上的 **OpenWebSkydive** 图标打开侧边栏（插件会自动识别 `:8099` 本地服务），点击 **Connect** 即可开始语音交互；若暂不跑本地模型，也可直接选 `⚡ Zero-Server Demo` 体验交互流程。
 
-### 第三步：加载 Chrome 浏览器插件开玩
+<details>
+<summary><b>可选：切换 8.7B 原生音频模型或 Linux / NVIDIA GPU 部署</b></summary>
 
-1. 在 Chrome / Edge / Arc 地址栏输入 `chrome://extensions`，打开右上角 **开发者模式（Developer mode）**。
-2. 点击左上角 **加载已解压的扩展程序（Load unpacked）**，选择项目下的 `packages/chrome-extension/dist` 目录。
-3. 打开小红书、虎扑或内置演练场 `examples/playground.html`，点击浏览器右上角 **OpenWebSkydive** 图标呼出侧边栏：
-   - 零配置免模型试玩：选择 **`⚡ Zero-Server Demo`**；
-   - 本地 4B 零成本实战：选择 **`🍎 Local MLX · Qwen3-VL + SenseVoice`**，点击 **Connect**，直接对着麦克风说话即可操控页面！
+```bash
+# macOS Apple Silicon (建议 16GB+ 内存)：切换原生端到端音频+视觉模型 MiniCPM-o 4.5
+./start.sh --model mlx-community/MiniCPM-o-4_5-4bit --audio-mode native-omni
+
+# Linux / Windows (NVIDIA GPU)：使用 vllm 启动同协议服务
+vllm serve Qwen/Qwen3-VL-4B-Instruct --port 8099
+# 或原生双工：vllm serve openbmb/MiniCPM-o-4_5 --omni --port 8099
+```
+
+</details>
 
 ---
 
-## 实测基准数据
+## 成本与资源占用对比
 
-所有评测脚本均在仓库内开源，可随时本地复现：
+<div align="center">
+  <img src="./docs/assets/cost-comparison-zh.svg" width="100%" alt="不同方案月度成本与本地资源占用对比" />
+</div>
 
-```bash
-pnpm eval          # 协议微基准 + 6 项真实 Chromium MV3 端到端任务（约 5 秒，免 GPU）
-pnpm eval:hupu     # 12 项高密度中文门户（虎扑）探索、滚动、轮播拖拽、毛玻璃框选与荧光笔标注实测
-pnpm bench:co-speech # 真实 1.0× 语音流驱动本地 4B / 8.7B 模型「边说话边填表」端到端计时
-```
-
-| 评测套件与指标 | 传统回合制基线 (`Turn-EOS`) | **本地 `Qwen 4B` 全双工管线** | 本地 `MiniCPM-o 4.5` (`8.7B`) |
+| 维度 | OpenAI Skydive | 自建云端 Realtime API | OpenWebSkydive（本地默认配置） |
 | :--- | :--- | :--- | :--- |
-| **热态单子句 GPU 首包 (TTFT)** | `339.0 – 864.3 ms`（说完后才算） | **`158.1 – 398.3 ms`**（说话时已预热） | `341.0 – 756.7 ms` |
-| **首个字符落入输入框时刻** | `9,854 ms`（说完后苦等 `+1.4s`） | **`3,749 ms`（整句说完前 `-4.7s` 已开打）** | `4,120 ms`（提前 `-4.3s`） |
-| **整句说完到报销单提交完毕等待** | `1,946 – 3,016 ms` | **`573 ms`（`0.57 秒` 亚秒级收尾）** | `880 ms`（`0.88 秒`） |
-| **Chromium MV3 WebBench (`pnpm eval`)** | — | **`6 / 6 (100%)`** | **`6 / 6 (100%)`** |
-| **高密度门户探索与视觉标注 (`pnpm eval:hupu`)** | — | **`12 / 12 (100%)`** | **`12 / 12 (100%)`** |
-| **CDP 点击吞吐率** | — | **`2,784 – 4,530 次点击/分钟`** | **`2,784 – 4,530 次点击/分钟`** |
+| **月度 API / 订阅成本** | `$100 / 月`（Pro 100）或 `$200 / 月`（Pro 200）；Fastest 档需 `$500 / 月` | 约 `$40–$80 / 月`（按日均 1–2 小时流式音频+截图估算） | **`$0 / 月` API 费用**（MIT 开源，使用本机已有算力） |
+| **后台监听消耗机制** | 麦克风开启监听期间不说话也会计入周配额；超额按 `50–500 credits/分钟` 计费 | 持续上传音频分片与页面帧，按 Token 计费 | 仅在检测到有效语音子句时触发本地 GPU 推理，静音期无负载 |
+| **本机资源占用** | 桌面客户端轻量（云端推理） | 浏览器插件轻量（云端推理） | 4-bit 量化权重 + 视觉缓存共占约 **`3.2 GB` 统一内存** |
+| **系统与隐私边界** | 仅支持 macOS 26+；语音与屏幕上传云端 | 跨平台；语音与网页画面上传第三方接口 | 支持 macOS / Windows / Linux Chrome 内核；网页与 Cookie 留在本地 |
+| **适用场景与上限** | 云端大模型通用推理能力强 | 取决于所选云端模型 | 适合高频浏览、翻页、常规填表与标注；复杂跨站规划建议在侧边栏切云端 API |
 
 ---
 
-## 四种工程接入方式（插件 + SDK + YAML + MCP）
+## 技术方案：如何让 4B 端侧模型兼顾延迟与准确率
 
-除了侧边栏语音操控，OpenWebSkydive 还是一套完整的浏览器自动化基础设施，直接复用你**已登录的真实 Chrome**（保留小红书、GitHub、企业 SSO 登录态与 2FA，免去 Playwright 无头浏览器反复扫码）：
+端侧 `4B` 模型的视觉编码与长指令遵从能力有限，直接套用面向云端大模型的「整句录音 → 全屏截图 → JSON Tool Call」管线会出现明显延迟和坐标漂移。本项目从协议和前后端协同做了五项针对性设计：
 
-1. **Chrome MV3 侧边栏插件**（`packages/chrome-extension/dist`）：内置本地 `Qwen 4B`、`MiniCPM-o 4.5`、`Google Gemini 2.5 Flash / Live`、`阿里云百炼 Qwen-Omni` 一键切换，支持 12 阶段 `AVASTiming` 时延面板与单文件 HTML 轨迹回放导出。
-2. **兼容 Midscene 风格的 TypeScript SDK（`AgentOverChromeBridge`）**：
+<div align="center">
+  <img src="./docs/assets/co-speech-timeline-zh.svg" width="100%" alt="子句级边说边执行与传统整句触发时序对比" />
+</div>
+
+1. **语音期投机预热（Co-Speech KV Pre-Warming）**：检测到用户开口（`speech_started`）时，后台提前将当前网页画面（`1120p` Lanczos 缩放）与系统提示词编码进 GPU `Prefix-KV` 缓存。子句停顿（约 `160–200 ms`）到达时无需重算视觉特征，实测单子句热态首包（TTFT）为 **`158–398 ms`**。
+2. **行级 34 指令流式 DSL**：用 `4–6` 个 Token 的单行指令（如 `click 428,312`、`scroll down 520`、`box 210,180,640,420 #38bdf8`）替代冗长的 JSON 工具调用，输出体积减少约 `67%`。在换行符 `\n` 到达前即可提前移动虚拟光标，并按字符流式输入文本。
+3. **高密度页面分层锚点（Stratified UI Grounding）**：针对小红书、虎扑等包含大量顶部导航链接的中文门户，自动限制导航栏采样配额，优先提取正文区可见文本几何中心与归一化包围盒（`rect=x1,y1,x2,y2`），并剔除屏外节点，降低小模型定位难度。
+4. **同音词跨模态对齐与组件快路径**：结合当前页面可见词表对本地 `SenseVoiceSmall` 输出做零依赖声调拼音纠偏；下拉选择同时兼容原生 `<select>` 与 Radix / AntD / shadcn `[role="combobox"]` 组件，并支持 `<a target="_blank">` 新标签页自动跟随与 `back` 关闭返回。
+5. **共览视觉标注与高危操作确认**：支持 Shadow DOM 框选（`box` / `platter`）、荧光笔高亮（`bg`）、画圈与文字标签（`circle` / `label`）；遇到删除、支付等 `.btn-danger` 按钮时强制弹出倒计时确认环（`confirm`），说出“不对 / 停一下”或双击 `Esc` 可立即中止动作。
+
+---
+
+## 全双工 Agent 工程范式（受 `pi` 启发的第一性原理设计）
+
+[`pi` Agent (`badlogic/pi-mono`)](https://github.com/badlogic/pi-mono) 从半双工 ReAct 循环的第一性原理出发，证明了极简原语与单文件 `ExtensionAPI` 的生命力。但进入全双工多模态模型后，工程前提发生了变化：模型内部已原生具备持续视听与主动静默（`idle`）能力，外层框架不再需要管理 `Input ⇄ Output` 回合切换；真正的关键变成**用极短的前缀 DSL 释放解码速度、用 `O(1)` 增量解析器消除闭合等待、以及避免任何异步 Hook 阻塞实时双工流**。
+
+<div align="center">
+  <img src="./docs/assets/duplex-paradigm-zh.svg" width="100%" alt="半双工 ReAct 循环与全双工神经总线工程范式对比" />
+</div>
+
+围绕这一思想，本项目在 `@openskydive/protocol` 与 `@openskydive/omni-gateway` 中实现了全双工内核 **`DuplexAgent`** 与单文件扩展体系 **`defineDuplexExtension`**（详见设计文档 **[docs/DUPLEX_AGENT_PARADIGM.md](./docs/DUPLEX_AGENT_PARADIGM.md)**）：
+
+| 工程维度 | 半双工 ReAct 范式（如 `pi` Agent） | 全双工神经总线范式（`OpenWebSkydive DuplexAgent`） |
+| :--- | :--- | :--- |
+| **控制流模型** | 外层 `while (hasToolCalls)` 显式切回合 | 并发感知-运动双流 $S_{\text{in}}(t) \parallel S_{\text{out}}(t)$，模型内置回合与静默 |
+| **动作表达与解析** | JSON `Tool Call`（30–50 Token，需等 `}` 闭合） | 4–6 Token 前缀动词行式 DSL + `O(1)` 动词索引解析器（实测 `1.80 µs/行`，`\n` 前即触发光标预飞） |
+| **扩展与拦截机制** | `await on("tool_call")`（可挂起循环等待确认） | **时间分层三原语**：`onPercept` 传入滤镜、`onImpulse` 零 `await` 同步阀门（如结账页将 `click` 嬗变为 `confirm` 倒计时环）、`tap` 微任务隔离探针 |
+| **状态与打断一致性** | 离散回合号 `turn_id` + `AbortController` | 单调因果纪元 `Causal Epoch` + `DisplayFrameFence`，插话或挪鼠 `0 ms` 围栏隔离旧纪元残余流与慢异步回调 |
+
+只需一个单文件 ESM 模块即可扩展自定义流式 DSL 动词、感知滤镜与零等待运动阀门，并支持在线热重载（保留会话 VFS 记忆与因果纪元）：
+
+```bash
+pnpm demo:duplex   # 运行 O(1) 解析器吞吐、换行前光标预飞、零等待阀门嬗变与探针隔离演示
+
+# 挂载自定义单文件扩展启动网关（亦支持自动发现 .openskydive/extensions/*.mjs）
+npx openskydive-gateway --port 8787 -e ./examples/extensions/pin-compare-extension.mjs
+
+# 修改扩展文件后零停机热重载（等价于 pi /reload）
+curl -X POST http://127.0.0.1:8787/api/extensions/reload
+```
+
+---
+
+## 复现实验与基准评测
+
+仓库内置自动化评测脚本，可在本地直接复现各项时延与准确率数据：
+
+```bash
+pnpm eval            # 协议微基准 + 6 项 Chromium MV3 标准任务（约 5 秒，免 GPU）
+pnpm eval:hupu       # 12 项中文门户（虎扑）滚动、轮播拖拽、搜索、多标签页与视觉标注评测
+pnpm bench:co-speech # 8.45 秒真实语音流驱动本地模型「边说边填表」端到端计时
+```
+
+| 评测项 | 整句触发基线 (`Turn-EOS`) | 本地 `Qwen3-VL-4B` + `SenseVoiceSmall` | 本地 `MiniCPM-o 4.5` (`8.7B`) |
+| :--- | :--- | :--- | :--- |
+| **单子句 GPU 首包 (TTFT)** | `339.0 – 864.3 ms`（整句结束后） | **`158.1 – 398.3 ms`**（说话期间已预热 KV） | `341.0 – 756.7 ms` |
+| **首字符写入输入框时刻** | `9,854 ms`（语音结束后 `+1.4s`） | **`3,749 ms`（整句说完前 `-4.7s` 已开始输入）** | `4,120 ms`（提前 `-4.3s`） |
+| **语音结束至表单提交完成等待** | `1,946 – 3,016 ms` | **`573 ms`（`0.57 秒`）** | `880 ms`（`0.88 秒`） |
+| **MV3 标准评测 (`pnpm eval`)** | — | **`6 / 6 (100%)`** | **`6 / 6 (100%)`** |
+| **门户探索与标注评测 (`pnpm eval:hupu`)** | — | **`12 / 12 (100%)`** | **`12 / 12 (100%)`** |
+
+---
+
+## SDK、YAML 工作流与 MCP 接入
+
+除浏览器侧边栏外，网关包 `@openskydive/omni-gateway` 还提供三种编程接入方式，可直接驱动已登录的真实 Chrome：
+
+1. **TypeScript SDK（兼容 Midscene 风格 API）**：
 
 ```ts
 import { AgentOverChromeBridge } from "@openskydive/omni-gateway";
@@ -156,8 +186,8 @@ await agent.aiWaitFor("已提交");
 await agent.destroy();
 ```
 
-3. **声明式 YAML 工作流 CLI**：运行 `pnpm demo:yaml`（执行 `examples/expense-workflow.yaml`），零代码编排业务巡检与表单自动化。
-4. **零依赖 `stdio` MCP Server**：接入 Cursor 或 Claude Desktop，暴露 `openskydive_inspect`、`openskydive_tap`、`openskydive_input`、`openskydive_dsl` 等 8 个实时真机浏览器工具：
+2. **声明式 YAML 工作流 CLI**：运行 `pnpm demo:yaml` 执行 `examples/expense-workflow.yaml`。
+3. **MCP Server（接入 Cursor / Claude Desktop）**：
 
 ```json
 {
@@ -172,31 +202,35 @@ await agent.destroy();
 
 ---
 
-## 仓库目录结构
+## 目录结构
 
 ```text
 OpenWebSkydive/
+├── start.sh                 # 一键环境初始化、镜像探测、本地模型启动与浏览器挂载脚本
+├── docs/
+│   └── DUPLEX_AGENT_PARADIGM.md         # 全双工 Agent 第一性原理与扩展机制设计规范
+├── examples/
+│   ├── duplex-paradigm-demo.mjs         # 全双工内核与插件机制可运行演示 (pnpm demo:duplex)
+│   └── extensions/pin-compare-extension.mjs # 单文件 DuplexExtension 示例
 ├── packages/
-│   ├── protocol/          # @openskydive/protocol：34 指令流式 DSL、提示词、EBNF、AXTree 剪枝、帧因果栅栏
-│   ├── omni-gateway/      # @openskydive/omni-gateway：全双工网关、AgentOverChromeBridge SDK、YAML CLI、MCP
-│   └── chrome-extension/  # @openskydive/chrome-extension：Chrome MV3 侧边栏插件、毛玻璃/水墨标注层、CDP 控制器
+│   ├── protocol/            # @openskydive/protocol：DuplexAgent 内核、O(1) 流式 DSL、提示词、EBNF、VFS
+│   ├── omni-gateway/        # @openskydive/omni-gateway：双工网关、扩展热加载器、SDK、YAML、MCP
+│   └── chrome-extension/    # @openskydive/chrome-extension：Chrome MV3 插件、共览标注层、CDP 控制器
 ├── scripts/
-│   ├── mlx-omni-realtime-server.py      # Apple Silicon 本地 Qwen 4B + SenseVoice 全双工 Metal 服务端
-│   └── benchmark-act-while-speaking.mjs # 真实语音「边说边动」端到端基准测试
-├── benchmarks/
-│   ├── run-eval.mjs                     # 6 项 Chromium MV3 标准评测套件 (pnpm eval)
-│   └── hupu-explore-eval.mjs            # 12 项复杂中文门户探索与共览标注评测 (pnpm eval:hupu)
-└── docs/assets/                         # 实拍演示视频、成本对比图与时序架构图
+│   ├── mlx-omni-realtime-server.py      # Apple Silicon 本地 Qwen 4B + SenseVoice 双工推理服务
+│   ├── launch-browser.mjs               # 持久化登录态并预加载插件的 Chromium 启动器
+│   └── benchmark-act-while-speaking.mjs # 真实语音流端到端基准测试
+└── benchmarks/
+    ├── run-eval.mjs                     # 6 项 Chromium MV3 基础评测 (pnpm eval)
+    └── hupu-explore-eval.mjs            # 12 项门户浏览与视觉标注评测 (pnpm eval:hupu)
 ```
 
 ---
 
-## 安全与隐私防护
+## 安全与隐私说明
 
-OpenWebSkydive 默认开启硬件级本地隐私与安全门控：
-- **密码库与无痕自动屏蔽**：遇到 `1Password`、`Bitwarden`、`chrome://settings/passwords` 及无痕窗口自动阻断采集与注入，禁止触碰 `<input type="password">`。
-- **高危操作强制人工确认**：对删除、转账、提交订单等危险按钮强制触发 `ClickPausePill` 倒计时确认环，支持语音急停。详情参见 [SECURITY.md](./SECURITY.md)。
+插件默认屏蔽密码管理扩展、`chrome://settings/passwords` 及无痕窗口，禁止向 `<input type="password">` 注入点击或文本，并对删除、转账等高危按钮启用倒计时确认门控。详情参见 [SECURITY.md](./SECURITY.md)。
 
 ## 开源协议
 
-本项目基于 [MIT License](./LICENSE) 协议开源。如果这个项目帮你省下了每年几千上万元的订阅费，欢迎点一颗 **Star ⭐️** 支持开源端侧智能体生态！
+本项目基于 [MIT License](./LICENSE) 开源。
