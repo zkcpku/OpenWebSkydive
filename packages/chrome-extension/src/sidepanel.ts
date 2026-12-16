@@ -324,17 +324,39 @@ function syncModeDefaults(): void {
   }
 }
 
+let programmaticOverride = false;
+
+function syncPresetBadgeFromMode(): void {
+  if (!presetSelect) return;
+  const mode = modeSelect.value;
+  const ep = endpointInput.value.trim();
+  const mdl = modelInput.value.trim();
+  if (mode === "direct-mock") {
+    presetSelect.value = "demo";
+  } else if (mode === "direct-vllm-omni" && ep.includes(":8099")) {
+    presetSelect.value = mdl.toLowerCase().includes("minicpm") ? "mlx-minicpmo" : "mlx-qwen3vl";
+  } else if (mode === "direct-gemini-live") {
+    presetSelect.value = "gemini-live";
+  } else if (mode === "gateway-bridge" && ep.includes("dashscope")) {
+    presetSelect.value = "dashscope-qwen";
+  } else {
+    presetSelect.value = "custom";
+  }
+}
+
 function applyQuickPreset(presetId: string): void {
   switch (presetId) {
     case "demo":
       modeSelect.value = "direct-mock";
       endpointInput.value = "";
       modelInput.value = "direct/openskydive-demo";
+      coordSelect.value = "pixel";
       break;
     case "mlx-qwen3vl":
       modeSelect.value = "direct-vllm-omni";
       endpointInput.value = "ws://127.0.0.1:8099/v1/realtime?duplex=1";
       modelInput.value = "mlx-community/Qwen3-VL-4B-Instruct-4bit";
+      coordSelect.value = "norm1000";
       visionScaleSelect.value = "turbo";
       if (speechStrategySelect) speechStrategySelect.value = "co-speech";
       zeroThinkChk.checked = true;
@@ -343,6 +365,7 @@ function applyQuickPreset(presetId: string): void {
       modeSelect.value = "direct-vllm-omni";
       endpointInput.value = "ws://127.0.0.1:8099/v1/realtime?duplex=1";
       modelInput.value = "mlx-community/MiniCPM-o-4_5-4bit";
+      coordSelect.value = "norm1000";
       visionScaleSelect.value = "turbo";
       if (speechStrategySelect) speechStrategySelect.value = "co-speech";
       zeroThinkChk.checked = true;
@@ -352,6 +375,7 @@ function applyQuickPreset(presetId: string): void {
       gatewayInput.value = "ws://127.0.0.1:8787/realtime/sd?protocol=openskydive-v1";
       endpointInput.value = "wss://dashscope.aliyuncs.com/api-ws/v1/realtime?model=qwen3-omni-flash-realtime";
       modelInput.value = "qwen3-omni-flash-realtime";
+      coordSelect.value = "norm1000";
       visionScaleSelect.value = "turbo";
       if (speechStrategySelect) speechStrategySelect.value = "co-speech";
       break;
@@ -360,6 +384,7 @@ function applyQuickPreset(presetId: string): void {
       endpointInput.value =
         "wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent";
       modelInput.value = "models/gemini-2.5-flash-native-audio-preview-12-2025";
+      coordSelect.value = "norm1000";
       visionScaleSelect.value = "turbo";
       if (speechStrategySelect) speechStrategySelect.value = "co-speech";
       break;
@@ -367,6 +392,7 @@ function applyQuickPreset(presetId: string): void {
       modeSelect.value = "direct-openai-sse";
       endpointInput.value = "http://127.0.0.1:8000/v1/chat/completions";
       modelInput.value = "Qwen/Qwen3-VL-8B-Instruct";
+      coordSelect.value = "pixel";
       strictGrammarChk.checked = true;
       zeroThinkChk.checked = true;
       break;
@@ -376,15 +402,29 @@ function applyQuickPreset(presetId: string): void {
 }
 
 presetSelect?.addEventListener("change", () => {
-  if (presetSelect.value !== "custom") {
-    applyQuickPreset(presetSelect.value);
+  if (presetSelect.value === "custom") {
+    configPanel.classList.remove("hidden");
+    return;
+  }
+  applyQuickPreset(presetSelect.value);
+  if (runtime) {
+    void (async () => {
+      await disconnectSession();
+      await connectSession();
+    })();
   }
 });
 
 modeSelect.addEventListener("change", () => {
-  if (presetSelect) presetSelect.value = "custom";
   syncModeDefaults();
+  syncPresetBadgeFromMode();
   saveSettings();
+  if (runtime) {
+    void (async () => {
+      await disconnectSession();
+      await connectSession();
+    })();
+  }
 });
 
 exportHtmlBtn?.addEventListener("click", () => {
@@ -447,12 +487,55 @@ function saveSettings(): void {
   chrome.storage.local.set({ openskydiveOpts: readOptions() }).catch(() => {});
 }
 
+async function probeLocalMlxOmni(): Promise<string | null> {
+  return await new Promise<string | null>((resolve) => {
+    let settled = false;
+    const finish = (val: string | null) => {
+      if (settled) return;
+      settled = true;
+      resolve(val);
+    };
+    const timer = setTimeout(() => {
+      try {
+        ws.close();
+      } catch {}
+      finish(null);
+    }, 350);
+    let ws: WebSocket;
+    try {
+      ws = new WebSocket("ws://127.0.0.1:8099/v1/realtime?duplex=1");
+    } catch {
+      clearTimeout(timer);
+      finish(null);
+      return;
+    }
+    ws.onmessage = (ev) => {
+      try {
+        const msg = JSON.parse(String(ev.data));
+        if (msg?.type === "session.created") {
+          clearTimeout(timer);
+          ws.close();
+          finish(String(msg.session?.model || "mlx-community/Qwen3-VL-4B-Instruct-4bit"));
+        }
+      } catch {}
+    };
+    ws.onerror = () => {
+      clearTimeout(timer);
+      finish(null);
+    };
+    ws.onclose = () => {
+      clearTimeout(timer);
+      finish(null);
+    };
+  });
+}
+
 async function loadSettings(): Promise<void> {
   const stored = await chrome.storage.local
     .get("openskydiveOpts")
     .catch(() => ({} as Record<string, any>));
   const o = stored?.openskydiveOpts as Partial<ExtensionSessionOptions> | undefined;
-  if (o) {
+  if (o && !programmaticOverride) {
     if (o.mode) modeSelect.value = o.mode;
     if (o.gatewayUrl) gatewayInput.value = o.gatewayUrl;
     if (o.omniEndpoint) endpointInput.value = o.omniEndpoint;
@@ -469,6 +552,21 @@ async function loadSettings(): Promise<void> {
     if (o.strictGrammar !== undefined) strictGrammarChk.checked = o.strictGrammar;
   }
   syncModeDefaults();
+  syncPresetBadgeFromMode();
+
+  // Auto-select local :8099 Omni server if currently on default Demo mode and :8099 is running!
+  if (!programmaticOverride && (!o || modeSelect.value === "direct-mock")) {
+    const detectedModel = await probeLocalMlxOmni();
+    if (detectedModel && !programmaticOverride && !runtime) {
+      const preset = detectedModel.toLowerCase().includes("minicpm") ? "mlx-minicpmo" : "mlx-qwen3vl";
+      if (presetSelect) presetSelect.value = preset;
+      applyQuickPreset(preset);
+      modelInput.value = detectedModel;
+      saveSettings();
+      statusText.textContent = `Ready · Local MLX Detected (:8099)`;
+    }
+  }
+
   // Zero-cold-start tab metadata prewarm on SidePanel open
   ensureBgPort();
   void sendBg({ type: "bg.prewarmTab", visionScale: readOptions().visionScale }).catch(() => {});
@@ -602,6 +700,12 @@ function handleRuntimeEvent(evt: GatewayToClientEvent): void {
       statusDot.classList.add("online");
       statusText.textContent = `${evt.model} (${evt.capabilities.nativeFullDuplex ? "Full-Duplex" : "Stream"})`;
       appendDslLog(`✓ Session ready: ${evt.model}`);
+      if (evt.provider === "mock" || evt.model.includes("demo")) {
+        appendDslLog(
+          `ℹ 当前为离线演示模式（固定回放 Q4 算力账单，不识别真实语音）；如需真实语音识别，请在上方模型栏切换为 Local Apple Silicon 模型`,
+          "delta"
+        );
+      }
       break;
     }
     case "computer.commands": {
@@ -667,6 +771,9 @@ function handleRuntimeEvent(evt: GatewayToClientEvent): void {
     case "transcript.delta": {
       recordTrace(`transcript.${evt.role}`, evt.delta);
       appendChatLog(evt.role, evt.delta);
+      if (evt.role === "user" && evt.delta.trim()) {
+        appendDslLog(`🎙 语音识别: "${evt.delta.trim()}"`, "delta");
+      }
       break;
     }
     case "audio.output.delta": {
@@ -895,6 +1002,7 @@ chrome.runtime.onMessage.addListener((msg) => {
     activeNodeCount: speakerPlayer.activeNodeCount,
   }),
   setOptions: (partial: Partial<ExtensionSessionOptions>) => {
+    programmaticOverride = true;
     if (partial.mode) {
       modeSelect.value = partial.mode;
       syncModeDefaults();

@@ -74,6 +74,23 @@ body {
   gap: 6px;
 }
 
+.preset-bar {
+  display: flex;
+}
+
+.preset-bar select {
+  width: 100%;
+  padding: 6px 9px;
+  border-radius: 9px;
+  border: 1px solid rgba(56, 189, 248, 0.35);
+  background: rgba(15, 23, 42, 0.92);
+  color: #f8fafc;
+  font-size: 12px;
+  font-weight: 600;
+  outline: none;
+  cursor: pointer;
+}
+
 .icon-btn {
   width: 28px;
   height: 28px;

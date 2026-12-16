@@ -31,20 +31,21 @@
         <button class="stop-mini" id="preemptBtn" title="Preempt & Release Holds (NACK)">⏹</button>
       </div>
 
+      <!-- Always-Visible 1-Click Model Selector Bar -->
+      <div class="preset-bar">
+        <select id="presetSelect" title="选择语音与视觉模型后端">
+          <option value="mlx-qwen3vl">⚡ Local Apple Silicon · Qwen3-VL-4B (真实语音+视觉)</option>
+          <option value="mlx-minicpmo">🎙 Local Apple Silicon · MiniCPM-o 4.5 (8.7B 原生语音)</option>
+          <option value="dashscope-qwen">☁️ DashScope · Qwen3-Omni-Flash-Realtime</option>
+          <option value="gemini-live">🌐 Google · Gemini 2.5 Flash Live</option>
+          <option value="vllm-sse">🧩 vLLM / SGLang · OpenAI-Compat SSE + EBNF</option>
+          <option value="demo">🎭 离线脚本回放 (Demo · 固定Q4账单，不识别语音)</option>
+          <option value="custom">⚙ 自定义配置 (Custom)</option>
+        </select>
+      </div>
+
       <!-- Collapsible Omni Model & Skydive Protocol Settings -->
       <section class="config-panel hidden" id="configPanel">
-        <div class="field">
-          <label>Quick Model Preset (1-Click)</label>
-          <select id="presetSelect">
-            <option value="custom">— Custom / Current —</option>
-            <option value="demo">✨ Zero-Server Showcase Demo</option>
-            <option value="mlx-qwen3vl">⚡ Local Apple Silicon · Qwen3-VL-4B (146ms TTFT)</option>
-            <option value="mlx-minicpmo">🎙 Local Apple Silicon · MiniCPM-o 4.5 (8.7B Native Omni)</option>
-            <option value="dashscope-qwen">☁️ DashScope · Qwen3-Omni-Flash-Realtime</option>
-            <option value="gemini-live">🌐 Google · Gemini 2.5 Flash Live</option>
-            <option value="vllm-sse">🧩 vLLM / SGLang · OpenAI-Compat SSE + EBNF</option>
-          </select>
-        </div>
         <div class="field">
           <label>Runtime Mode</label>
           <select id="modeSelect">
