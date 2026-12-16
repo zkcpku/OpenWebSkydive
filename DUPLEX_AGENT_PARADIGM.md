@@ -18,10 +18,11 @@ Mario Zechner 的 [`pi` (`badlogic/pi-mono`)](https://github.com/badlogic/pi-mon
 2. **显式上下文所有权**：会话状态透明可控，没有黑盒后台记忆改写。
 3. **单文件自扩展（`ExtensionAPI`）**：任何插件只是一个简单的 `export default function (pi: ExtensionAPI) { ... }` 文件，支持命令发现与 `/reload` 热重载。
 
-但如果我们进一步追问物理前提，会发现以 `pi` 为代表的经典 Agent 架构建立在一个**半双工假设（Half-Duplex Assumption）**之上：
+但如果我们翻开 `pi` 内核源码（`packages/agent/src/agent-loop.ts` 与 `packages/coding-agent/src/core/extensions/types.ts`），会看到以 `pi` 为代表的经典架构建立在一个**半双工离散时间本体论（Half-Duplex Discrete-Turn Ontology）**之上：
 
-- 模型本身不会持续“听”与“看”，因此外层 Harness **必须**用一个显式的 `while (hasToolCalls)` 循环来切换 `Input -> Model -> Tool Call -> Tool Result -> Next Turn`。
-- 因为交互是离散分轮的，模型输出一段完整的 JSON `Tool Call`（等待右花括号 `}` 闭合后再由 TypeBox/AJV 校验），并在 `await on("tool_call")` 钩子中挂起等待人类确认（如 `await ctx.ui.confirm()`），在半双工场景下是完全自洽的。
+- **双层嵌套回合循环与排队转向**：因为半双工模型在解码时既“聋”又“盲”，`pi` 的 `runLoop` 必须维护 `while (true)`（排空 `followUpMessages`）与内层 `while (hasMoreToolCalls || pendingMessages.length > 0)`（排空 `steeringMessages`）两层循环——用户中途打字纠偏（`deliverAs: "steer"`）必须等到当前轮 `streamAssistantResponse` 与 `executeToolCalls` 跑完才能插入下一轮，扩展也必须靠 `event.streamingBehavior === "steer"` 特判跳过慢操作。
+- **JSON 闭合屏障与截断全废风险**：模型必须输出完整的 JSON `Tool Call` 等待右花括号 `}` 闭合后由 TypeBox 校验；一旦遇到 `stopReason === "length"`（Token 截断），整批半成品 JSON 调用只能通过 `failToolCallsFromTruncatedMessage` 全部作废。
+- **回合间隙的“时间冻结”钩子**：在离散回合间隙调用 `await pi.on("tool_call")`（如 `permission-gate.ts` 中的 `await ctx.ui.select()` 或 `timed-confirm.ts` 中的 `await ctx.ui.confirm(..., { timeout: 5000 })`）在半双工场景下完全自洽；但一旦搬到持续视听的全双工流上，任何 `await` 都会直接造成解码与音频流背压死锁。
 
 ---
 
@@ -67,9 +68,13 @@ JSON Tool Call 将模型视为“发 RPC 请求的客户端”，而全双工 Ag
 | **`bus.onPercept(filter)`** | 传入流 $S_{\text{in}}(t)$ | 同步 `< 1 ms`；返回 `null` 即刻丢弃 | **传入滤镜**：密码库/无痕页屏蔽（`vaultShield`）、FNV-1a 静态帧去重（`frameDedupe`）、同音词纠偏、「不对/停一下」`0 ms` 反射式打断（`bargeInReflex`） |
 | **`bus.onImpulse(valve)`** | 传出流 $S_{\text{out}}(t)$ | **严格同步 `< 0.1 ms`**（运行时检测到返回 `Promise` 直接抛 `TypeError`） | **传出阀门**：安全拦截（`block`）或**动作嬗变（`rewrite`）**——例如结账页不挂起流等待确认，而是把瞬时 `click 820,740` 实时改写为时间态指令 `confirm 4000 820,740` |
 | **`bus.tap(channel, fn)`** | 旁路隔离通道 | `queueMicrotask` 异步调度 + `try/catch` 异常隔离 | **旁路探针**：订阅 `percept` / `impulse` / `preempt` / `verb_result`；即使日志落盘慢 100ms 或远端上报抛错，对主干流的延迟影响严格为 **`0 ms`** |
-| **`bus.registerVerb(spec)`** | 双向感觉—运动环 | 同步解析 `< 0.05 ms` + 纪元围栏保护的双向 `execute` | **单行双向新动词**：用 1 行语法（约 8 Token）同时注册增量解析器、`preview` 预飞坐标、系统提示词与 EBNF 语法；执行器既可通过 `ctx.emitDsl(...)` 向传出流 $S_{\text{out}}(t)$ 派生复合视觉/运动指令（依然经由 `onImpulse` 安全阀门审查），也可将结果作为 `feedback` 事件流回 $S_{\text{in}}(t)$ |
+| **`bus.registerVerb(spec)`** | 双向感觉—运动环 | 同步解析 `< 0.05 ms` + 纪元围栏保护的双向 `execute` | **单行双向新动词**（对标 `pi.registerTool`）：用 1 行语法（约 8 Token）同时注册增量解析器、`preview` 预飞坐标、系统提示词与 EBNF 语法；执行器既可通过 `ctx.emitDsl(...)` 向传出流 $S_{\text{out}}(t)$ 派生复合视觉/运动指令（依然经由 `onImpulse` 安全阀门审查），也可将结果作为 `feedback` 事件流回 $S_{\text{in}}(t)$ |
+| **`bus.registerCommand(name, spec)`** | 交互控制面 | 按需触发（零推理轮次开销） | **扩展斜杠命令**（对标 `pi.registerCommand`）：在 Chrome 侧边栏输入框或网关 `/api/commands` 直接执行 `/pins`、`/guide on` 等指令，随 `/reload` 自动重绑 |
+| **`bus.events` (`DuplexEventBus`)** | 扩展间通信总线 | 同步内存发布订阅（`/reload` 自动退订防泄漏） | **跨插件解耦总线**（对标 `pi.events`）：如 `pin` 动词发出 `pin:added`，飞行记录仪或提示插件零耦合订阅 |
 
-其中最具哲学意味的设计是**动作嬗变（Action Transmutation）**：在半双工里，“向人类确认”是一个**控制流暂停操作**（`await confirm()`）；而在全双工里，时间永不停止，“确认”被表达为一个**具有时间宽度的运动指令**（`confirm 4000 X,Y : 原因`）——模型继续倾听，画面上渲染出 4 秒倒计时圆环，用户若说“算了”则由传入流反射弧瞬间取消，不说话则到期自然落盘。
+其中最具哲学意味的演进体现在两个经典 `pi` 插件的全双工重写上：
+1. **`permission-gate.ts` + `timed-confirm.ts` $\to$ 动作嬗变（Action Transmutation）**：在半双工里，“向人类确认”是暂停控制流（`await ctx.ui.confirm()`）；而在全双工里时间永不停止，“确认”被表达为**具有时间宽度的运动指令**（`confirm 4000 X,Y : 原因`）——模型继续倾听，画面渲染 4 秒倒计时环，用户若说“算了”则由传入流反射弧 `0 ms` 取消，不说话则到期自然落盘。
+2. **`plan-mode`（`pi.setActiveTools(["read", "grep"])`）$\to$ 共览领航模式（[`guide-mode-extension.mjs`](../examples/extensions/guide-mode-extension.mjs)）**：在半双工里切换只读规划模式需要在回合边界重配工具集；而在全双工里输入 `/guide on` 后，`onImpulse` 阀门在 `< 0.05 ms` 内将模型发出的所有物理 `click X,Y` **实时嬗变**为非侵入式的视觉光圈 `circle X,Y,26 #f59e0b`，在不中断语音对话的前提下变为“只指路、不代点”的副驾领航员。
 
 ### 4. 用单调因果纪元取代回合号：`Turn ID` $\to$ `Monotonic Causal Epoch`
 
@@ -181,7 +186,7 @@ export default defineDuplexExtension((bus) => {
 4. `core:guardian-valve`（`onImpulse`）：同步拦截 `javascript:` 注入与敏感凭据外泄链接，并在高风险意图下自动将裸 `click` 嬗变为 `confirm`。
 5. `core:workspace-state`（`onImpulse`）：处理 `task.*` 语音任务别名、`vfs.*` / `*** Begin Patch` 虚拟文件系统与 `context.new` 窗口压缩。
 
-可通过以下命令在本地直接运行演示与全套单元/端到端测试（单文件扩展样例见 [`examples/extensions/`](../examples/extensions/) 下的 `pin-compare-extension.mjs`、`domain-reflex-extension.mjs`、`flight-recorder-extension.mjs`）：
+可通过以下命令在本地直接运行演示与全套单元/端到端测试（单文件扩展样例见 [`examples/extensions/`](../examples/extensions/) 下的 `pin-compare-extension.mjs`、`domain-reflex-extension.mjs`、`flight-recorder-extension.mjs`、`guide-mode-extension.mjs`）：
 
 ```bash
 pnpm demo:duplex       # 运行全双工解析吞吐、换行前光标预飞、阀门嬗变与探针故障隔离演示

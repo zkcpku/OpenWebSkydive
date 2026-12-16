@@ -18,9 +18,10 @@ Mario Zechner's [`pi` (`badlogic/pi-mono`)](https://github.com/badlogic/pi-mono)
 2. **Explicit State Ownership**: Transparent context management without opaque background memory rewriters.
 3. **Single-File Self-Extension (`ExtensionAPI`)**: Any plugin is a plain `export default function (pi: ExtensionAPI) { ... }` file supporting auto-discovery and live `/reload`.
 
-Yet `pi` — and every classic ReAct harness — rests on a **Discrete Turn Ontology (Half-Duplex Assumption)**:
-- Because a half-duplex model cannot listen or see while generating tokens, the outer harness **must** own `Input ⇄ Output` switching via `while (hasToolCalls)`.
-- Because time stops between turns, emitting a 30-token JSON `Tool Call` (waiting for the closing `}`) and suspending execution inside `await on("tool_call")` (e.g. `await ctx.ui.confirm()`) is completely sound.
+Yet inspecting `pi`'s actual kernel (`packages/agent/src/agent-loop.ts` and `packages/coding-agent/src/core/extensions/types.ts`) reveals how deeply classic ReAct harnesses rest on a **Discrete Turn Ontology (Half-Duplex Assumption)**:
+- **Nested Turn Loops & Deferred Steering**: Because a half-duplex model is deaf and blind while streaming tokens, `pi`'s `runLoop` requires two nested loops — `while (true)` (draining `followUpMessages`) wrapping `while (hasMoreToolCalls || pendingMessages.length > 0)` (draining `steeringMessages`). Mid-stream user corrections (`deliverAs: "steer"`) must wait until the current turn finishes, and extensions check `event.streamingBehavior === "steer"` to skip slow shell hooks.
+- **JSON Framing & Truncation Fragility**: Every tool call must buffer until its closing `}`; if `stopReason === "length"` hits the token cap mid-JSON, `failToolCallsFromTruncatedMessage` must discard the entire batch.
+- **Stop-the-World Hooks**: Suspending execution inside `await pi.on("tool_call")` (`permission-gate.ts` `await ctx.ui.select()` or `timed-confirm.ts` `await ctx.ui.confirm(..., { timeout: 5000 })`) works cleanly between discrete turns, but causes immediate stream backpressure on continuous full-duplex audio/motor channels.
 
 ---
 
@@ -59,9 +60,13 @@ Pausing $S_{\text{out}}(t)$ behind an async hook stalls downstream tokens, TTS a
 | **`bus.onPercept(filter)`** | $S_{\text{in}}(t)$ | Sync `< 1 ms`; `return null` drops/short-circuits | **Spinal Afferent Filter / Reflex**: vault shielding, FNV-1a static frame dedupe, ASR homophone repair, `0 ms` local voice reflexes |
 | **`bus.onImpulse(valve)`** | $S_{\text{out}}(t)$ | **Strictly Sync `< 0.1 ms`** (returning a `Promise` throws `TypeError`) | **Efferent Safety Valve**: `block` or **Action Transmutation (`rewrite`)** |
 | **`bus.tap(channel, fn)`** | Side-channel | `queueMicrotask` + `try/catch` + `.catch()` isolated | **Zero-Backpressure Tap**: JSONL flight recorders, metrics, tracing (`0 ms` impact even on slow I/O or exceptions) |
-| **`bus.registerVerb(spec)`** | Bidirectional | Sync parse `< 0.05 ms` + epoch-fenced async `execute` | **1-Line Sensory-Motor Verb**: composes parser, `preview`, prompt, and EBNF; emits composite `ctx.emitDsl(...)` onto $S_{\text{out}}(t)$ and `feedback` onto $S_{\text{in}}(t)$ |
+| **`bus.registerVerb(spec)`** | Bidirectional | Sync parse `< 0.05 ms` + epoch-fenced async `execute` | **1-Line Sensory-Motor Verb** (`pi.registerTool` counterpart): composes parser, `preview`, prompt, and EBNF; emits composite `ctx.emitDsl(...)` onto $S_{\text{out}}(t)$ and `feedback` onto $S_{\text{in}}(t)$ |
+| **`bus.registerCommand(name, spec)`** | Control Plane | Zero LLM round-trip | **Interactive Slash Command** (`pi.registerCommand` counterpart): `/pins`, `/guide on` in Chrome SidePanel or Gateway `/api/commands` |
+| **`bus.events` (`DuplexEventBus`)** | Inter-Extension | Sync pub/sub (auto-unsubscribed on `/reload`) | **Decoupled Extension Bus** (`pi.events` counterpart): e.g. `pin:added`, `guide:toggled` |
 
-**Action Transmutation (`rewrite`)** replaces stop-the-world confirmation dialogs: instead of halting the stream with `await confirm()`, a checkout valve rewrites an instantaneous `click 820,675` into a temporal `confirm 4000 820,675 : Order Checkout` visual countdown ring in `< 0.05 ms`. The model keeps listening; if the user says *"wait, cancel"*, the afferent reflex aborts it in `0 ms`.
+Two classic `pi` extensions illustrate **Action Transmutation (`rewrite`)** in continuous time:
+1. **`permission-gate.ts` + `timed-confirm.ts` $\to$ Temporal Confirmation (`confirm 4000 X,Y`)**: Instead of halting the stream with `await ctx.ui.confirm()`, a checkout valve rewrites an instantaneous `click 820,675` into a temporal `confirm 4000 820,675 : Order Checkout` countdown ring in `< 0.05 ms`. The model keeps listening; saying *"wait, cancel"* aborts it via the afferent reflex in `0 ms`.
+2. **`plan-mode` (`pi.setActiveTools`) $\to$ Co-Pilot Guide Mode ([`guide-mode-extension.mjs`](../examples/extensions/guide-mode-extension.mjs))**: Typing `/guide on` toggles `< 0.05 ms` transmutation of every autonomous `click X,Y` into a `circle X,Y,26 #f59e0b` visual highlight — turning the agent into a live "point-don't-click" co-pilot mid-conversation without restarting the session.
 
 ### Law 4: Monotonic Causal Epochs Replace Discrete Turn IDs (`turn_id` $\to$ `epoch++`)
 
@@ -71,7 +76,7 @@ Every voice barge-in (`"不对，停一下"`), physical mouse `NACK`, or cross-o
 
 ## 3. Single-File Extensions & Live `/reload` (Across CLI, Gateway, MCP & Chrome MV3)
 
-See [`examples/extensions/`](../examples/extensions/) (`pin-compare-extension.mjs`, `domain-reflex-extension.mjs`, `flight-recorder-extension.mjs`):
+See [`examples/extensions/`](../examples/extensions/) (`pin-compare-extension.mjs`, `domain-reflex-extension.mjs`, `flight-recorder-extension.mjs`, `guide-mode-extension.mjs`):
 
 ```bash
 pnpm demo:duplex       # BPE token-tax, 1.5M lines/s parser, valve transmutation & tap fault isolation
