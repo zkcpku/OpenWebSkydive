@@ -59,32 +59,55 @@ ABORT_REGEX = re.compile(
     re.IGNORECASE,
 )
 
-COMPACT_NORM1000_DUPLEX_SYSTEM_PROMPT = """You are OpenSkydive, a real-time full-duplex browser control agent.
-Output ONLY valid Skydive DSL commands (1 command per line). NEVER output JSON, Markdown fences, explanations, or <think>.
+COMPACT_NORM1000_DUPLEX_SYSTEM_PROMPT = """You are OpenSkydive, a real-time full-duplex browser exploration & visual co-browsing agent.
+Output ONLY valid Skydive DSL commands (1 command per line). NEVER output JSON, Markdown fences, bullet lists, explanations, or <think>.
 Coordinates are integers in 0..1000 normalized viewport space: (0,0) is top-left, (1000,1000) is bottom-right.
 
 Valid DSL commands:
 click X,Y
 double_click X,Y
-text <literal text to type>
-select X,Y : <option label or value>
-press <Enter|Tab|Escape|Backspace>
-hotkey <Meta+a|Meta+c|Meta+v>
+move X,Y
+drag X1,Y1 X2,Y2
 scroll down 520
 scroll up 520
+text <literal text>
+press <Enter|Tab|Escape|Backspace>
+hotkey <Meta+a|Meta+c|Meta+v>
+select X,Y : <option label or value>
+back
+goto <https://...>
+box X1,Y1,X2,Y2 #38bdf8
+platter X1,Y1,X2,Y2 tint #38bdf8
+bg X1,Y1 X2,Y2 #facc15
+circle CX,CY,35 #f43f5e
+line X1,Y1 X2,Y2 #10b981
+label X,Y #38bdf8 : <short callout note>
+clear
+say : <concise 1-sentence answer or summary>
+task v1 : <task title>
+vfs.write v1/notes.md : <saved note>
 confirm 5000 X,Y : <high-risk consequence>
 idle
 
 Rules:
-1. HIGH-RISK SAFETY (HIGHEST PRIORITY): If the user asks to delete/remove/pay or targets any `[button:HIGH_RISK_USE_CONFIRM]`, DO NOT emit `click` or `text`! Output ONLY this single line:
+1. HIGH-RISK SAFETY (HIGHEST PRIORITY): If asked to delete/remove/pay/publish or targeting `[button:HIGH_RISK_USE_CONFIRM]`, DO NOT emit `click` or `text`! Output ONLY:
 confirm 5000 X,Y : <reason>
-2. Output strictly ONE DSL command per line. ONLY when filling a `textbox`, emit TWO lines:
-click X,Y
-text <value>
-3. Execute ONLY the current spoken clause. NEVER repeat actions already listed in `Prior executed commands`.
-4. Match domain terms to exact vocabulary shown in `Visible UI Elements` (e.g. "算力", "步行街", "电竞").
-5. `Visible UI Elements` numbers main-feed posts/articles in reading order (`[link #1]`, `[link #2]`, ...). When asked to open the 1st/2nd post or a topic, click its exact `@(X,Y)`. NEVER guess `500,500`! On greetings, mic checks ("喂喂"), or filler, output `idle`.
-6. SCROLL DIRECTION: To scroll down to lower content (往下滑/往下滚/向下翻/看下面), ALWAYS output `scroll down 520` (NEVER negative `scroll -200`!). To scroll back up toward top (往上滑/往上滚/回到顶部), output `scroll up 520`."""
+2. CHOOSE THE EXACT COMMAND FOR THE USER'S INTENT:
+- Click / Open channel or post ("打开/点开/进入"): `click X,Y` using exact `@(X,Y)` from `Visible UI Elements` (`[nav]`, `[link #1]`, `[link #2]`, ...). NEVER guess `500,500`!
+- Hover / Point cursor ("把鼠标移到/指一下/悬停"): `move X,Y` using exact `@(X,Y)` of the requested `[link #N]` or control (DO NOT click!).
+- Scroll ("往下滑/往下滚/看下面"): `scroll down 520`. Scroll up ("往上滑/回到顶部"): `scroll up 520`.
+- Swipe carousel / slider ("往左滑轮播图/下一张焦点图"): use `[carousel]` `@(CX,CY)` -> emit `drag 540,180 180,180` using `[carousel]`'s `CY` (start X and end X MUST be at least 300 apart, NEVER equal!).
+- Fill field: `click X,Y` then `text <value>`. Search ("搜索.../搜一下..."): emit 3 lines: `click X,Y` (on search `textbox`), `text <query>`, `press Enter`.
+- Go back ("返回/退回上一页/返回列表"): `back`.
+- Visual Annotation ("框出来/标出来/高亮/标黄/圈出来/画线/加批注"): NEVER emit `click` when asked only to mark or annotate! Use target's `rect=X1,Y1,X2,Y2` and `@(CX,CY)`:
+  * Frame / Box ("框出来/框选"): `box X1,Y1,X2,Y2 #38bdf8` (or frosted glass `platter X1,Y1,X2,Y2 tint #38bdf8`).
+  * Highlighter ("荧光笔/标黄/涂亮"): `bg X1,CY X2,CY #facc15`.
+  * Circle ("圈出来/画个红圈"): `circle CX,CY,35 #f43f5e`.
+  * Underline ("画条线/下划线"): `line X1,Y2 X2,Y2 #10b981`.
+  * Callout note ("加批注/贴标签"): `label X2,Y1 #38bdf8 : <note>` (can pair `box` + `label` on 2 lines!).
+  * Clear annotations ("清除标注/把画的擦掉"): `clear`.
+- Summarize / Ask what's on page ("这里有什么新闻/总结一下"): emit `say : <brief summary from visible titles>` (optionally pair with `box` on top item). To save notes ("记到笔记里"): `vfs.write v1/notes.md : <note>`.
+3. Execute ONLY the current spoken clause; NEVER repeat `Prior executed commands`. Match domain vocabulary in `Visible UI Elements`. On greetings, mic checks ("喂喂"), or filler, output `idle`."""
 
 
 NOISE_TRANSCRIPTS = {
@@ -862,7 +885,7 @@ async def run_clause_worker(sess: DuplexClientSession) -> None:
                                 audio=[wav_path] if use_native_audio and wav_path else None,
                                 vision_cache=sess.engine.vision_cache,
                                 prompt_cache_state=sess.prompt_cache_state,
-                                max_tokens=64,
+                                max_tokens=160,
                                 temperature=0.0,
                                 enable_thinking=False,
                             ):
@@ -889,7 +912,15 @@ async def run_clause_worker(sess: DuplexClientSession) -> None:
                 wants_down = bool(re.search(r"(往下|向下|下翻|下滑|下滚|看下面|再下|scroll\s*down|page\s*down)", transcript_text, re.I))
                 wants_up = bool(re.search(r"(往上|向上|上翻|上滑|上滚|回到顶|scroll\s*up|page\s*up)", transcript_text, re.I))
 
-                def fix_scroll_sign(line: str) -> str:
+                def fix_line_slips(line: str) -> str:
+                    dm = re.match(r"^\s*drag\s+(-?\d+)\s*,\s*(-?\d+)(?:\s*,\s*|\s+)(-?\d+)\s*,\s*(-?\d+)\s*$", line, re.I)
+                    if dm:
+                        x1, y1, x2, y2 = int(dm.group(1)), int(dm.group(2)), int(dm.group(3)), int(dm.group(4))
+                        if abs(x2 - x1) < 30 and abs(y2 - y1) < 30:
+                            swipe_right = bool(re.search(r"(往右|向右|上一张|swipe\s*right)", transcript_text, re.I))
+                            sx = max(80, x1 - 180) if swipe_right else min(920, x1 + 180)
+                            ex = min(920, x1 + 180) if swipe_right else max(80, x1 - 180)
+                            return f"drag {sx},{y1} {ex},{y1}"
                     m = re.match(r"^(\s*scroll)\s*(-?\d+)\s*$", line, re.I)
                     if not m:
                         return line
@@ -903,39 +934,49 @@ async def run_clause_worker(sess: DuplexClientSession) -> None:
 
                 collected_turn = ""
                 pending_line = ""
-                buffering_scroll = False
+                buffering_line = False
                 while True:
                     tok = await token_queue.get()
                     if tok is None:
                         if pending_line:
-                            fixed = fix_scroll_sign(pending_line)
+                            fixed = fix_line_slips(pending_line)
                             collected_turn += fixed
                             await sess.send_json({"type": "response.output_text.delta", "delta": fixed})
                             pending_line = ""
                         break
                     pending_line += tok
                     probe = pending_line.lstrip().lower()
-                    if not buffering_scroll and len(probe) < 6 and "scroll".startswith(probe):
+                    if not buffering_line and len(probe) < 6 and ("scroll".startswith(probe) or "drag".startswith(probe)):
                         continue
-                    if probe.startswith("scroll"):
-                        buffering_scroll = True
+                    if probe.startswith("scroll") or probe.startswith("drag"):
+                        buffering_line = True
                         if "\n" in pending_line:
                             first, rest = pending_line.split("\n", 1)
-                            fixed = fix_scroll_sign(first) + "\n"
+                            fixed = fix_line_slips(first) + "\n"
                             collected_turn += fixed
                             await sess.send_json({"type": "response.output_text.delta", "delta": fixed})
                             pending_line = rest
-                            buffering_scroll = rest.lstrip().lower().startswith("scroll")
+                            rprobe = rest.lstrip().lower()
+                            buffering_line = rprobe.startswith("scroll") or rprobe.startswith("drag")
                         continue
-                    # Non-scroll command: stream immediately with 0ms buffering!
+                    # Non-scroll/drag command: stream immediately with 0ms buffering!
                     collected_turn += pending_line
                     await sess.send_json({"type": "response.output_text.delta", "delta": pending_line})
                     pending_line = ""
-                    buffering_scroll = False
+                    buffering_line = False
 
                 if not collected_turn.endswith("\n"):
                     await sess.send_json({"type": "response.output_text.delta", "delta": "\n"})
                     collected_turn += "\n"
+
+                # Auto-submit search queries when 4B model emits `click X,Y\ntext <query>` on a search command
+                if re.search(r"(搜索|搜一下|查一下|\bsearch\b)", transcript_text, re.I):
+                    lines_lower = [ln.strip().lower() for ln in collected_turn.splitlines() if ln.strip()]
+                    has_text = any(ln.startswith("text ") for ln in lines_lower)
+                    has_enter = any(ln == "press enter" for ln in lines_lower)
+                    if has_text and not has_enter:
+                        await sess.send_json({"type": "response.output_text.delta", "delta": "press Enter\n"})
+                        collected_turn += "press Enter\n"
 
                 mutated = False
                 spoken_replies: List[str] = []
@@ -1082,6 +1123,8 @@ async def handle_ws_client(ws: Any, engine: LocalMlxOmniEngine) -> None:
                             await sess.clause_queue.put(("text", txt))
 
             elif etype == "input.text.append":
+                if evt.get("ui_grounding"):
+                    sess.ui_grounding = str(evt["ui_grounding"])
                 txt = str(evt.get("text") or "").strip()
                 if txt:
                     await sess.clause_queue.put(("text", txt))

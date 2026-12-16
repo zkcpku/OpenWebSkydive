@@ -1053,7 +1053,14 @@ export class BrowserOmniRuntime {
           );
           this.lastInjectedFrameSeq = this.latestFrame.frameSeq;
         }
-        this.directVllmWs.send(JSON.stringify({ type: "input.text.append", text: enrichedPrompt }));
+        // Send concise raw user request + latest ui_grounding so server's Speculative Prefix-KV hits in ~250ms!
+        this.directVllmWs.send(
+          JSON.stringify({
+            type: "input.text.append",
+            text: rawUserText || enrichedPrompt,
+            ui_grounding: this.latestFrame?.uiGrounding,
+          })
+        );
       } else {
         const content: any[] = [{ type: "input_text", text: enrichedPrompt }];
         if (this.latestFrame) {

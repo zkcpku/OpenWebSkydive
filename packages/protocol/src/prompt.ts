@@ -357,10 +357,18 @@ export function scaleUiGroundingCoords(
   if (!uiGrounding || coordSpace === "norm1000") return uiGrounding;
   const w = Math.max(1, frameWidth);
   const h = Math.max(1, frameHeight);
-  return uiGrounding.replace(/@\((-?\d+),(-?\d+)\)/g, (_m, nxStr, nyStr) => {
-    const px = Math.round((Number(nxStr) / 1000) * w);
-    const py = Math.round((Number(nyStr) / 1000) * h);
-    return `@(${px},${py})`;
-  });
+  return uiGrounding
+    .replace(/@\((-?\d+),(-?\d+)\)/g, (_m, nxStr, nyStr) => {
+      const px = Math.round((Number(nxStr) / 1000) * w);
+      const py = Math.round((Number(nyStr) / 1000) * h);
+      return `@(${px},${py})`;
+    })
+    .replace(/\brect=(-?\d+),(-?\d+),(-?\d+),(-?\d+)/g, (_m, x1, y1, x2, y2) => {
+      const px1 = Math.round((Number(x1) / 1000) * w);
+      const py1 = Math.round((Number(y1) / 1000) * h);
+      const px2 = Math.round((Number(x2) / 1000) * w);
+      const py2 = Math.round((Number(y2) / 1000) * h);
+      return `rect=${px1},${py1},${px2},${py2}`;
+    });
 }
 

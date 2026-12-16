@@ -190,7 +190,16 @@ export function parseDslLine(rawLine: string, ctx: DslParseContext = {}): DslCom
     return { kind: "click", button, count, scope: "mouseButton" };
   }
 
-  // drag X1,Y1 X2,Y2 [X3,Y3 ...] [@SPEED]
+  // drag X1,Y1 X2,Y2 [X3,Y3 ...] [@SPEED] | drag X1,Y1,X2,Y2
+  const drag4Match = trimmed.match(
+    /^drag\s+(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)(?:\s+@(\d+(?:\.\d+)?))?$/i
+  );
+  if (drag4Match) {
+    const p1 = mapCoord(Number(drag4Match[1]), Number(drag4Match[2]), ctx);
+    const p2 = mapCoord(Number(drag4Match[3]), Number(drag4Match[4]), ctx);
+    const speed = drag4Match[5] ? Number(drag4Match[5]) : undefined;
+    return { kind: "drag", waypoints: [p1, p2], speed, scope: "mouseButton" };
+  }
   if (/^drag\s+/i.test(trimmed)) {
     const tokens = trimmed.slice(4).trim().split(/\s+/);
     const waypoints: Point2D[] = [];
@@ -323,15 +332,17 @@ export function parseDslLine(rawLine: string, ctx: DslParseContext = {}): DslCom
     return { kind: "wait", monotonicSec: Number(waitMatch[1]), scope: "passive" };
   }
 
-  // platter X1,Y1,X2,Y2 [tint COLOR] [radius N] [id NAME]
+  // platter X1,Y1,X2,Y2 | platter X1,Y1 X2,Y2 [tint COLOR] [radius N] [id NAME]
   const platterMatch = trimmed.match(
-    /^platter\s+(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)(.*)$/i
+    /^platter\s+(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)(?:\s*,\s*|\s+)(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)(.*)$/i
   );
   if (platterMatch) {
     const p1 = mapCoord(Number(platterMatch[1]), Number(platterMatch[2]), ctx);
     const p2 = mapCoord(Number(platterMatch[3]), Number(platterMatch[4]), ctx);
     const rest = platterMatch[5] ?? "";
-    const tint = rest.match(/\btint\s+(#[0-9a-fA-F]{3,8}|[a-zA-Z]+)/i)?.[1] ?? "#38bdf8";
+    const tint = rest.match(/\btint\s+(#[0-9a-fA-F]{3,8}|[a-zA-Z]+)/i)?.[1] ??
+      rest.trim().match(/^(#[0-9a-fA-F]{3,8}|[a-zA-Z]+)\b/)?.[1] ??
+      "#38bdf8";
     const radius = Number(rest.match(/\bradius\s+(\d+)/i)?.[1] ?? 16);
     const id = rest.match(/\bid\s+([\w-]+)/i)?.[1];
     return {
@@ -347,9 +358,9 @@ export function parseDslLine(rawLine: string, ctx: DslParseContext = {}): DslCom
     };
   }
 
-  // box / rect / fill X1,Y1,X2,Y2 [COLOR] [fill COLOR] [stroke COLOR] [width N] [id NAME]
+  // box / rect / fill X1,Y1,X2,Y2 | X1,Y1 X2,Y2 [COLOR] [fill COLOR] [stroke COLOR] [width N] [id NAME]
   const boxMatch = trimmed.match(
-    /^(box|rect|fill)\s+(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)(.*)$/i
+    /^(box|rect|fill)\s+(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)(?:\s*,\s*|\s+)(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)(.*)$/i
   );
   if (boxMatch) {
     const verb = boxMatch[1].toLowerCase();
@@ -376,12 +387,17 @@ export function parseDslLine(rawLine: string, ctx: DslParseContext = {}): DslCom
     };
   }
 
-  // circle CX,CY,R [COLOR] [width N] [id NAME]
+  // circle CX,CY,R | circle CX,CY R [COLOR] [width N] [id NAME]
   const circleMatch = trimmed.match(
-    /^circle\s+(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)\s*,\s*(\d+(?:\.\d+)?)(.*)$/i
+    /^circle\s+(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)(?:\s*,\s*|\s+)(\d+(?:\.\d+)?)(.*)$/i
   );
   if (circleMatch) {
     const c = mapCoord(Number(circleMatch[1]), Number(circleMatch[2]), ctx);
+    const rawR = Number(circleMatch[3]);
+    const scaledR =
+      ctx.coordSpace === "norm1000" && ctx.viewportWidth
+        ? Math.max(8, Math.round((rawR / 1000) * ctx.viewportWidth))
+        : Math.round(rawR);
     const rest = circleMatch[4]?.trim() ?? "";
     const color = rest.match(/(#[0-9a-fA-F]{3,8}|[a-zA-Z]+)/)?.[1] ?? "#38bdf8";
     const width = Number(rest.match(/\bwidth\s+(\d+)/i)?.[1] ?? 2);
@@ -390,7 +406,7 @@ export function parseDslLine(rawLine: string, ctx: DslParseContext = {}): DslCom
       kind: "circle",
       cx: c.x,
       cy: c.y,
-      r: Math.round(Number(circleMatch[3])),
+      r: scaledR,
       color,
       width,
       id,
@@ -398,12 +414,17 @@ export function parseDslLine(rawLine: string, ctx: DslParseContext = {}): DslCom
     };
   }
 
-  // arc CX,CY,R,START,END [COLOR]
+  // arc CX,CY,R,START,END | arc CX,CY R START END [COLOR]
   const arcMatch = trimmed.match(
-    /^arc\s+(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)\s*,\s*(\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)(.*)$/i
+    /^arc\s+(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)(?:\s*,\s*|\s+)(\d+(?:\.\d+)?)(?:\s*,\s*|\s+)(-?\d+(?:\.\d+)?)(?:\s*,\s*|\s+)(-?\d+(?:\.\d+)?)(.*)$/i
   );
   if (arcMatch) {
     const c = mapCoord(Number(arcMatch[1]), Number(arcMatch[2]), ctx);
+    const rawR = Number(arcMatch[3]);
+    const scaledR =
+      ctx.coordSpace === "norm1000" && ctx.viewportWidth
+        ? Math.max(8, Math.round((rawR / 1000) * ctx.viewportWidth))
+        : Math.round(rawR);
     const rest = arcMatch[6]?.trim() ?? "";
     const color = rest.match(/(#[0-9a-fA-F]{3,8}|[a-zA-Z]+)/)?.[1] ?? "#38bdf8";
     const width = Number(rest.match(/\bwidth\s+(\d+)/i)?.[1] ?? 2);
@@ -412,7 +433,7 @@ export function parseDslLine(rawLine: string, ctx: DslParseContext = {}): DslCom
       kind: "arc",
       cx: c.x,
       cy: c.y,
-      r: Math.round(Number(arcMatch[3])),
+      r: scaledR,
       startDeg: Number(arcMatch[4]),
       endDeg: Number(arcMatch[5]),
       color,
@@ -422,7 +443,7 @@ export function parseDslLine(rawLine: string, ctx: DslParseContext = {}): DslCom
     };
   }
 
-  // line X1,Y1,X2,Y2 [COLOR] | polyline X1,Y1 X2,Y2 ... [COLOR]
+  // line X1,Y1,X2,Y2 [COLOR] | line|polyline X1,Y1 X2,Y2 ... [COLOR]
   const line4Match = trimmed.match(
     /^line\s+(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)(.*)$/i
   );
@@ -433,8 +454,8 @@ export function parseDslLine(rawLine: string, ctx: DslParseContext = {}): DslCom
     const color = rest.match(/(#[0-9a-fA-F]{3,8}|[a-zA-Z]+)/)?.[1] ?? "#38bdf8";
     return { kind: "line", points: [p1, p2], color, scope: "drawing" };
   }
-  if (/^polyline\s+/i.test(trimmed)) {
-    const tokens = trimmed.slice(8).trim().split(/\s+/);
+  if (/^(?:polyline|line)\s+/i.test(trimmed)) {
+    const tokens = trimmed.replace(/^(?:polyline|line)\s+/i, "").trim().split(/\s+/);
     const pts: Point2D[] = [];
     let color = "#38bdf8";
     for (const tok of tokens) {
@@ -503,7 +524,12 @@ export function parseDslLine(rawLine: string, ctx: DslParseContext = {}): DslCom
     const penWidthMap: Record<number, number> = { 1: 3.2, 2: 2.0, 3: 4.5, 4: 6.0, 5: 7.5, 6: 9.0, 7: 11.0 };
     const penWidth = tool === "bg" ? 18 : penWidthMap[penVariant] ?? 3.2;
 
-    const tokens = inkHead[2].trim().split(/\s+/);
+    // Normalize 4-comma form `bg X1,Y1,X2,Y2 #facc15` -> `bg X1,Y1 X2,Y2 #facc15`
+    const normalizedTail = inkHead[2].replace(
+      /^(-?\d+(?:\.\d+)?\s*,\s*-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?\s*,\s*-?\d+(?:\.\d+)?)/,
+      "$1 $2"
+    );
+    const tokens = normalizedTail.trim().split(/\s+/);
     const points: Point2D[] = [];
     let color = tool === "bg" ? "#facc15" : "#f43f5e";
     let speedMultiplier = 4;

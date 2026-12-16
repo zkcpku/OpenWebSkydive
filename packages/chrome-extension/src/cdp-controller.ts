@@ -659,7 +659,28 @@ export class CdpTabController {
           const controls = [];
           const navLinks = [];
           const bodyItems = [];
+          const carousels = [];
           const seenPoints = [];
+
+          // Detect horizontal carousels / hero banners for swipe (drag) grounding
+          const carouselEls = document.querySelectorAll(
+            "[class*='swiper'],[class*='Swiper'],[class*='carousel'],[class*='Carousel'],[class*='slider'],[class*='Slider'],[data-carousel]"
+          );
+          for (let ci = 0; ci < carouselEls.length && carousels.length < 2; ci++) {
+            const cel = carouselEls[ci];
+            if (cel.closest && cel.closest("#openskydive-shadow-host")) continue;
+            const cr = cel.getBoundingClientRect();
+            if (cr.width >= 200 && cr.height >= 80 && cr.bottom > 20 && cr.top < vh - 20 && cr.right > 20 && cr.left < vw - 20) {
+              const cx = Math.round(((cr.left + cr.width / 2) / vw) * 1000);
+              const cy = Math.round(((cr.top + cr.height / 2) / vh) * 1000);
+              const rx1 = Math.max(0, Math.min(1000, Math.round((cr.left / vw) * 1000)));
+              const ry1 = Math.max(0, Math.min(1000, Math.round((cr.top / vh) * 1000)));
+              const rx2 = Math.max(0, Math.min(1000, Math.round((cr.right / vw) * 1000)));
+              const ry2 = Math.max(0, Math.min(1000, Math.round((cr.bottom / vh) * 1000)));
+              const cname = (cel.getAttribute("aria-label") || "焦点轮播图").replace(/\\s+/g, " ").trim().slice(0, 28);
+              carousels.push("[carousel] \\"" + cname + "\\" @(" + cx + "," + cy + ") rect=" + rx1 + "," + ry1 + "," + rx2 + "," + ry2);
+            }
+          }
 
           function isNearExisting(px, py, label) {
             for (let i = 0; i < seenPoints.length; i++) {
@@ -756,10 +777,16 @@ export class CdpTabController {
 
             const nx = Math.round((pt.x / vw) * 1000);
             const ny = Math.round((pt.y / vh) * 1000);
+            const padY = r.height < 28 ? 4 : 0;
+            const rx1 = Math.max(0, Math.min(1000, Math.round((r.left / vw) * 1000)));
+            const ry1 = Math.max(0, Math.min(1000, Math.round(((r.top - padY) / vh) * 1000)));
+            const rx2 = Math.max(0, Math.min(1000, Math.round((r.right / vw) * 1000)));
+            const ry2 = Math.max(0, Math.min(1000, Math.round(((r.bottom + padY) / vh) * 1000)));
+            const rectTag = " rect=" + rx1 + "," + ry1 + "," + rx2 + "," + ry2;
 
             if (isHeading && st.cursor !== "pointer" && !el.closest("a,button")) {
               if (bodyItems.length < 52) {
-                bodyItems.push({ ny, nx, isPost: false, line: "[heading] \\"" + name + "\\" @(" + nx + "," + ny + ")" });
+                bodyItems.push({ ny, nx, isPost: false, line: "[heading] \\"" + name + "\\" @(" + nx + "," + ny + ")" + rectTag });
               }
               continue;
             }
@@ -793,8 +820,8 @@ export class CdpTabController {
             const val = "value" in el && typeof el.value === "string" && el.value ? " val=\\"" + el.value.slice(0, 24) + "\\"" : "";
 
             if (baseRole === "textbox" || baseRole === "combobox" || isHighRisk || (baseRole === "button" && ny >= 115)) {
-              if (controls.length < 24) {
-                controls.push({ ny, nx, line: "[" + role + "] \\"" + name + "\\" @(" + nx + "," + ny + ")" + hint + opts + val });
+              if (controls.length < 18) {
+                controls.push({ ny, nx, line: "[" + role + "] \\"" + name + "\\" @(" + nx + "," + ny + ")" + rectTag + hint + opts + val });
               }
             } else if (ny < 135 && r.height < 46 && name.length <= 12) {
               if (navLinks.length < 18) {
@@ -808,6 +835,7 @@ export class CdpTabController {
                 isPost: isPostLike,
                 role,
                 name,
+                rectTag,
                 suffix: " @(" + nx + "," + ny + ")" + hint + opts + val,
               });
             }
@@ -815,16 +843,18 @@ export class CdpTabController {
 
           bodyItems.sort((a, b) => (Math.abs(a.ny - b.ny) > 14 ? a.ny - b.ny : a.nx - b.nx));
           const out = headerLine ? [headerLine] : [];
+          for (const crLine of carousels) out.push(crLine);
           for (const c of controls) out.push(c.line);
           for (const n of navLinks) out.push(n.line);
 
           let postIdx = 0;
-          for (const b of bodyItems.slice(0, 46)) {
+          for (const b of bodyItems.slice(0, 26)) {
             if (b.line) {
               out.push(b.line);
             } else if (b.isPost) {
               postIdx += 1;
-              out.push("[" + b.role + " #" + postIdx + "] \\"" + b.name + "\\" " + b.suffix.trim());
+              const rSuffix = postIdx <= 10 ? b.rectTag : "";
+              out.push("[" + b.role + " #" + postIdx + "] \\"" + b.name + "\\" " + b.suffix.trim() + rSuffix);
             } else {
               out.push("[" + b.role + "] \\"" + b.name + "\\" " + b.suffix.trim());
             }
@@ -1019,10 +1049,10 @@ export class CdpTabController {
       }
 
       // 1. Frame-level causal fence check (`DisplayFrameFence`)
-      // Note: passive read-only `inspect` queries always inspect the current live DOM rather than dropping silently.
-      const isPassiveInspect = upd.command?.kind === "inspect";
+      // Passive commands (`inspect`, `say`, `vfs`, `task`) and `clear` never mis-click stale coordinates.
+      const bypassFence = upd.command?.scope === "passive" || upd.command?.kind === "clear";
       const fenceCheck = this.fence.check(upd.inputFrameCaptureTs, upd.tabGeneration);
-      if (!isPassiveInspect && fenceCheck.stale) {
+      if (!bypassFence && fenceCheck.stale) {
         skippedStaleCount += 1;
         continue;
       }
@@ -1324,26 +1354,34 @@ export class CdpTabController {
         const pts = cmd.waypoints.map((p) => this.imageToCssPoint(p.x, p.y));
         const start = pts[0];
         this.cursorCss = start;
-        this.sendOverlay({ type: "overlay.aiLease", scope: "mouseButton", target: start, durationMs: 800 });
-        this.sendOverlay({ type: "overlay.cursorMove", x: start.x, y: start.y, durationMs: 40 });
+        await this.sendOverlaySync({
+          type: "overlay.aiLease",
+          scope: "mouseButton",
+          target: start,
+          durationMs: 1200,
+        });
+        this.sendOverlay({ type: "overlay.cursorMove", x: start.x, y: start.y, durationMs: 30 });
         await this.sendCdp("Input.dispatchMouseEvent", {
           type: "mouseMoved",
           x: start.x,
           y: start.y,
+          pointerType: "mouse",
         });
         await this.sendCdp("Input.dispatchMouseEvent", {
           type: "mousePressed",
           x: start.x,
           y: start.y,
           button: "left",
+          buttons: 1,
           clickCount: 1,
+          pointerType: "mouse",
         });
         this.heldButtons.add("left");
 
         for (let i = 1; i < pts.length; i++) {
           const prev = pts[i - 1];
           const next = pts[i];
-          const steps = 6;
+          const steps = 8;
           for (let s = 1; s <= steps; s++) {
             if (epoch !== this.executionEpoch) return 0;
             const ix = Math.round(prev.x + ((next.x - prev.x) * s) / steps);
@@ -1355,6 +1393,8 @@ export class CdpTabController {
               x: ix,
               y: iy,
               button: "left",
+              buttons: 1,
+              pointerType: "mouse",
             });
             await new Promise((r) => setTimeout(r, 12));
           }
@@ -1366,9 +1406,14 @@ export class CdpTabController {
           x: end.x,
           y: end.y,
           button: "left",
+          buttons: 0,
           clickCount: 1,
+          pointerType: "mouse",
         });
         this.heldButtons.delete("left");
+        setTimeout(() => {
+          void this.refreshUiGrounding();
+        }, 120);
         return 0;
       }
 
@@ -1472,12 +1517,19 @@ export class CdpTabController {
         const lower = cmd.target.toLowerCase();
         if (lower === "left" || lower === "right" || lower === "middle") {
           this.heldButtons.add(lower);
+          await this.sendOverlaySync({
+            type: "overlay.aiLease",
+            scope: "mouseButton",
+            target: this.cursorCss,
+            durationMs: 500,
+          });
           await this.sendCdp("Input.dispatchMouseEvent", {
             type: "mousePressed",
             x: this.cursorCss.x,
             y: this.cursorCss.y,
             button: lower,
             clickCount: 1,
+            pointerType: "mouse",
           });
         } else {
           this.heldModifiers.add(cmd.target);
@@ -1658,6 +1710,17 @@ export class CdpTabController {
           await this.sendCdp("Page.navigateToHistoryEntry", { entryId: entry.id });
           await new Promise((r) => setTimeout(r, 250));
           await this.captureWarmupFrame();
+        } else if (this.parentOpenerTabId && this.attachedTabId && this.parentOpenerTabId !== this.attachedTabId) {
+          // Opened via `<a target="_blank">` (like Hupu posts): return to parent feed tab and close child tab!
+          const childTabId = this.attachedTabId;
+          const parentId = this.parentOpenerTabId;
+          this.parentOpenerTabId = null;
+          const parentExists = await chrome.tabs.get(parentId).catch(() => null);
+          if (parentExists?.id) {
+            await chrome.tabs.update(parentId, { active: true });
+            await this.attachToTab(parentId);
+            await chrome.tabs.remove(childTabId).catch(() => {});
+          }
         }
         return 0;
       }

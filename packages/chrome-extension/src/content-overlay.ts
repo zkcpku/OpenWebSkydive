@@ -536,10 +536,13 @@ import type { BgToOverlayMessage, OverlayToBgMessage } from "./messages.js";
       const el = document.createElement("div");
       el.className = `glass-label ${cmd.style}${cmd.emphasized ? " emphasized" : ""}`;
       if (cmd.id) el.dataset.shapeId = cmd.id;
-      el.style.left = `${cmd.x}px`;
-      el.style.top = `${cmd.y}px`;
+      const clampedX = Math.max(8, Math.min(Math.max(8, window.innerWidth - 220), cmd.x));
+      const clampedY = Math.max(8, Math.min(Math.max(8, window.innerHeight - 38), cmd.y));
+      el.style.left = `${clampedX}px`;
+      el.style.top = `${clampedY}px`;
       el.style.borderColor = cmd.color;
       el.textContent = renderSfBadge(cmd.text);
+      attachGlassCloseDot(el);
       glassLayer.appendChild(el);
     } else if (cmd.kind === "ink") {
       if (cmd.tool === "eraser") {
