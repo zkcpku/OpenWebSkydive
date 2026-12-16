@@ -1,0 +1,133 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1060 530" width="1060" height="530">
+  <defs>
+    <style>
+      .bg { fill: #0d1117; }
+      .panel { fill: #161b22; stroke: #30363d; stroke-width: 1.2; }
+      .panel-accent { fill: #161b22; stroke: #2f81f7; stroke-width: 1.5; }
+      .box-neutral { fill: #21262d; stroke: #3b434b; stroke-width: 1; }
+      .box-warn { fill: #2a1d1f; stroke: #da3633; stroke-width: 1.1; }
+      .box-in { fill: #132620; stroke: #2ea043; stroke-width: 1.2; }
+      .box-out { fill: #132238; stroke: #2f81f7; stroke-width: 1.2; }
+      .box-tap { fill: #241d33; stroke: #8957e5; stroke-width: 1.1; stroke-dasharray: 4 3; }
+      .title { font: 600 18px -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei", sans-serif; fill: #e6edf3; }
+      .subtitle { font: 400 12.5px -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei", sans-serif; fill: #8b949e; }
+      .sec-title { font: 600 14.5px -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei", sans-serif; fill: #e6edf3; }
+      .label { font: 600 12px -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei", sans-serif; fill: #e6edf3; }
+      .desc { font: 400 11.5px -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei", sans-serif; fill: #9ca3af; }
+      .mono { font: 500 11px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; fill: #79c0ff; }
+      .mono-green { font: 500 11px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; fill: #56d364; }
+      .mono-warn { font: 500 11px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; fill: #ff7b72; }
+      .legend-text { font: 400 11.5px -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei", sans-serif; fill: #c9d1d9; }
+    </style>
+    <marker id="arrow-gray" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M 0 1.5 L 8.5 5 L 0 8.5 z" fill="#8b949e" />
+    </marker>
+    <marker id="arrow-green" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M 0 1.5 L 8.5 5 L 0 8.5 z" fill="#3fb950" />
+    </marker>
+    <marker id="arrow-blue" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M 0 1.5 L 8.5 5 L 0 8.5 z" fill="#58a6ff" />
+    </marker>
+    <marker id="arrow-purple" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M 0 1.5 L 8.5 5 L 0 8.5 z" fill="#a371f7" />
+    </marker>
+  </defs>
+
+  <rect width="1060" height="530" rx="10" class="bg" />
+
+  <!-- Header -->
+  <text x="28" y="36" class="title">Agent 工程范式对比：半双工 ReAct 回合循环 vs. 全双工神经总线</text>
+  <text x="28" y="58" class="subtitle">延续 pi Agent 第一性原理极简思想，为全双工模型重构零阻塞 DSL 与扩展机制</text>
+
+  <!-- Legend Box (图例) -->
+  <rect x="632" y="16" width="400" height="52" rx="6" class="panel" />
+  <text x="646" y="36" class="label">图例：</text>
+  <rect x="690" y="26" width="12" height="12" rx="2" fill="#132620" stroke="#2ea043" />
+  <text x="708" y="36" class="legend-text">感知传入流 S_in(t)</text>
+  <rect x="818" y="26" width="12" height="12" rx="2" fill="#132238" stroke="#2f81f7" />
+  <text x="836" y="36" class="legend-text">动作传出流 S_out(t)</text>
+  <rect x="690" y="46" width="12" height="12" rx="2" fill="#2a1d1f" stroke="#da3633" />
+  <text x="708" y="56" class="legend-text">同步阻塞等待点 (Stall)</text>
+  <rect x="842" y="46" width="12" height="12" rx="2" fill="#241d33" stroke="#8957e5" stroke-dasharray="3 2" />
+  <text x="860" y="56" class="legend-text">零背压旁路探针 (Tap)</text>
+
+  <!-- LEFT PANEL: Half-Duplex ReAct Paradigm (pi) -->
+  <rect x="24" y="82" width="458" height="414" rx="8" class="panel" />
+  <text x="44" y="110" class="sec-title">A. 半双工 ReAct 循环范式（以 pi Agent 为代表）</text>
+  <text x="44" y="130" class="desc">前提：模型不具备持续听看能力，Harness 必须显式接管 Input ⇄ Output 切换</text>
+
+  <!-- Step 1 -->
+  <rect x="44" y="148" width="418" height="58" rx="6" class="box-neutral" />
+  <text x="60" y="170" class="label">1. 离散回合外循环</text>
+  <text x="190" y="170" class="mono">while (hasToolCalls) { turn++ }</text>
+  <text x="60" y="191" class="desc">用户说完一整句 (Turn-EOS) 后才向模型发起单轮请求，期间感知中断</text>
+
+  <line x1="253" y1="206" x2="253" y2="226" stroke="#8b949e" stroke-width="1.3" marker-end="url(#arrow-gray)" />
+
+  <!-- Step 2 -->
+  <rect x="44" y="228" width="418" height="66" rx="6" class="box-warn" />
+  <text x="60" y="250" class="label">2. 结构化 JSON Tool Call 帧同步等待</text>
+  <text x="60" y="270" class="mono-warn">{"name":"click","arguments":{"x":420,"y":310}}</text>
+  <text x="60" y="286" class="desc">需消耗 30–50 Token 语法开销，且必须等闭合右括号 "}" 到达后才能校验执行</text>
+
+  <line x1="253" y1="294" x2="253" y2="314" stroke="#8b949e" stroke-width="1.3" marker-end="url(#arrow-gray)" />
+
+  <!-- Step 3 -->
+  <rect x="44" y="316" width="418" height="66" rx="6" class="box-warn" />
+  <text x="60" y="338" class="label">3. 阻塞式回合边界 Hook</text>
+  <text x="220" y="338" class="mono-warn">await on("tool_call")</text>
+  <text x="60" y="358" class="desc">插件可在回合间隙挂起循环（如 await confirm()），半双工下天然安全</text>
+  <text x="60" y="374" class="desc">但若移植到双工流中，任何 await 都会直接堵死实时解码与语音流</text>
+
+  <line x1="253" y1="382" x2="253" y2="402" stroke="#8b949e" stroke-width="1.3" marker-end="url(#arrow-gray)" />
+
+  <!-- Step 4 -->
+  <rect x="44" y="404" width="418" height="72" rx="6" class="box-neutral" />
+  <text x="60" y="426" class="label">4. 回填 Tool Result 开启下一轮推理</text>
+  <text x="60" y="446" class="desc">工具执行完毕后拼入上下文，重新触发整段 Prefill；打断需靠 AbortController</text>
+  <text x="60" y="464" class="desc">评价：在半双工编码场景下做到了极致的工程简洁与可扩展性</text>
+
+  <!-- RIGHT PANEL: Full-Duplex Sensory-Motor Bus Paradigm -->
+  <rect x="502" y="82" width="514" height="414" rx="8" class="panel-accent" />
+  <text x="522" y="110" class="sec-title">B. 全双工神经总线范式（OpenWebSkydive DuplexAgent）</text>
+  <text x="522" y="130" class="desc">前提：模型内部已原生具备持续视听与静默能力，工程核心转向零阻塞流处理</text>
+
+  <!-- Afferent Stream S_in(t) -->
+  <rect x="522" y="148" width="474" height="74" rx="6" class="box-in" />
+  <text x="538" y="169" class="label">1. 持续感知传入流 S_in(t) + 同步传入滤镜</text>
+  <text x="792" y="169" class="mono-green">bus.onPercept (&lt; 1 ms)</text>
+  <text x="538" y="189" class="desc">• 屏幕帧、语音分片、扩展异步反馈持续汇入，无需外层 Input/Output 切换循环</text>
+  <text x="538" y="207" class="desc">• 滤镜原地完成：密码库屏蔽、FNV-1a 静态帧去重、同音词纠偏、「停一下」0ms 反射打断</text>
+
+  <line x1="680" y1="222" x2="680" y2="244" stroke="#3fb950" stroke-width="1.4" marker-end="url(#arrow-green)" />
+  <text x="690" y="237" class="desc">双工模型（边听边看 · 主动输出 idle 保持静默）</text>
+
+  <!-- Efferent Stream S_out(t) + O(1) DSL Parser -->
+  <rect x="522" y="246" width="474" height="82" rx="6" class="box-out" />
+  <text x="538" y="267" class="label">2. 前缀流式动词 DSL + O(1) 增量解析器</text>
+  <text x="786" y="267" class="mono">1.80 µs/行 (55.6万行/秒)</text>
+  <text x="538" y="287" class="mono">pin 320,480 : MacBook Air  |  click 820,740  |  text 算力租赁</text>
+  <text x="538" y="305" class="desc">• 零 JSON 括号：4–6 Token 一行；换行符 \n 到达前即发出 begin 光标预飞与 delta 键入</text>
+  <text x="538" y="320" class="desc">• bus.registerVerb 仅用 1 行语法（~8 Token）同时扩展解析器、提示词与 EBNF 约束</text>
+
+  <line x1="759" y1="328" x2="759" y2="348" stroke="#58a6ff" stroke-width="1.4" marker-end="url(#arrow-blue)" />
+
+  <!-- Non-blocking Valve + Detached Tap -->
+  <rect x="522" y="350" width="292" height="76" rx="6" class="box-out" />
+  <text x="536" y="371" class="label">3. 零等待传出阀门</text>
+  <text x="656" y="371" class="mono">bus.onImpulse (&lt;0.1ms)</text>
+  <text x="536" y="390" class="desc">运行时严禁返回 Promise；遇结账/高危操作做</text>
+  <text x="536" y="407" class="desc">「动作嬗变」：click → confirm 4000 倒计时环</text>
+
+  <line x1="814" y1="388" x2="834" y2="388" stroke="#a371f7" stroke-width="1.3" stroke-dasharray="3 2" marker-end="url(#arrow-purple)" />
+
+  <rect x="836" y="350" width="160" height="76" rx="6" class="box-tap" />
+  <text x="850" y="371" class="label">旁路探针 bus.tap()</text>
+  <text x="850" y="390" class="desc">微任务隔离订阅全流</text>
+  <text x="850" y="407" class="desc">慢 IO / 抛错 0ms 影响</text>
+
+  <!-- Causal Epoch Fence -->
+  <rect x="522" y="438" width="474" height="44" rx="6" class="box-neutral" />
+  <text x="538" y="458" class="label">4. 单调因果纪元围栏（Monotonic Causal Epoch + DisplayFrameFence）</text>
+  <text x="538" y="474" class="desc">取代离散回合号：插话或物理挪鼠原子递增 epoch++，O(1) 丢弃旧纪元残余 Token 与慢异步结果</text>
+</svg>
