@@ -71,7 +71,7 @@ cd OpenWebSkydive
 
 [`pi` (`badlogic/pi-mono`)](https://github.com/badlogic/pi-mono) showed how clean a half-duplex ReAct coding agent becomes when distilled to minimal primitives and single-file extensions. Full-duplex Omni models invert four physical assumptions of that loop: the model already internalizes turn-taking and silence (`idle`), JSON tool calls stall actuation waiting for `}`, `await`-based tool hooks create stream backpressure, and discrete turn IDs break under continuous co-speech.
 
-OpenWebSkydive introduces **`DuplexAgent`** + **`defineDuplexExtension`** ([full design essay](./docs/DUPLEX_AGENT_PARADIGM.md)):
+Mirroring `pi-mono`'s split between `@mariozechner/pi-agent-core` and `@mariozechner/pi-coding-agent`, OpenWebSkydive provides both a standalone zero-dependency domain-agnostic **`@openskydive/duplex-core`** kernel (`DuplexBus` + `PrefixVerbStreamParser` + `defineCoreExtension`) and the browser-specialized **`DuplexAgent`** + **`defineDuplexExtension`** ([full design essay](./docs/DUPLEX_AGENT_PARADIGM.md)):
 
 - **Concurrent Sensory-Motor Bus (`S_in(t) ∥ S_out(t)`)**: Replaces the outer `while (hasToolCalls)` turn switcher.
 - **Prefix-Streaming Verb DSL, 1-Token Harmonic Short-Verbs & `O(1)` Parser**: 3–6 token single-line verbs (`click 420,310`, harmonic `m`/`c`/`t`/`s`/`.`) parsed at **`1.74 µs/line` (`575k+ lines/s`)** mixed and **`0.67 µs/line` (`1.49M+ lines/s`)** on hot harmonic verbs via zero-regex ASCII coordinate scanning, dispatching speculative cursor `begin` targets and `LiveTyping` `delta` chunks *before* `\n` arrives.

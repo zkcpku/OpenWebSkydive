@@ -124,7 +124,7 @@ vllm serve Qwen/Qwen3-VL-4B-Instruct --port 8099
   <img src="./docs/assets/duplex-paradigm-zh.svg" width="100%" alt="半双工 ReAct 循环与全双工神经总线工程范式对比" />
 </div>
 
-围绕这一思想，本项目在 `@openskydive/protocol` 与 `@openskydive/omni-gateway` 中实现了全双工内核 **`DuplexAgent`** 与单文件扩展体系 **`defineDuplexExtension`**（详见设计文档 **[docs/DUPLEX_AGENT_PARADIGM.md](./docs/DUPLEX_AGENT_PARADIGM.md)**）：
+围绕这一思想，本项目参照 `pi-mono`（`pi-agent-core` 与 `pi-coding-agent` 解耦）的分层结构，沉淀出零依赖领域无关双工微内核 **`@openskydive/duplex-core`**（`DuplexBus` + `PrefixVerbStreamParser` + `defineCoreExtension`）以及面向浏览器的 **`DuplexAgent`** 与 **`defineDuplexExtension`**（详见设计文档 **[docs/DUPLEX_AGENT_PARADIGM.md](./docs/DUPLEX_AGENT_PARADIGM.md)**）：
 
 | 工程维度 | 半双工 ReAct 范式（如 `pi` Agent） | 全双工神经总线范式（`OpenWebSkydive DuplexAgent`） |
 | :--- | :--- | :--- |
@@ -211,9 +211,10 @@ OpenWebSkydive/
 │   └── DUPLEX_AGENT_PARADIGM.md         # 全双工 Agent 第一性原理与扩展机制设计规范
 ├── examples/
 │   ├── duplex-paradigm-demo.mjs         # 全双工内核与插件机制可运行演示 (pnpm demo:duplex)
-│   └── extensions/pin-compare-extension.mjs # 单文件 DuplexExtension 示例
+│   └── extensions/                      # 单文件 DuplexExtension 示例（pin 比价锚点、本地反射弧、旁路黑匣子）
 ├── packages/
-│   ├── protocol/            # @openskydive/protocol：DuplexAgent 内核、O(1) 流式 DSL、提示词、EBNF、VFS
+│   ├── duplex-core/         # @openskydive/duplex-core：零依赖领域无关全双工微内核（DuplexBus + O(1) 前缀解析器）
+│   ├── protocol/            # @openskydive/protocol：浏览器 DuplexAgent、谐波流式 DSL、提示词、EBNF、VFS
 │   ├── omni-gateway/        # @openskydive/omni-gateway：双工网关、扩展热加载器、SDK、YAML、MCP
 │   └── chrome-extension/    # @openskydive/chrome-extension：Chrome MV3 插件、共览标注层、CDP 控制器
 ├── scripts/
@@ -222,6 +223,7 @@ OpenWebSkydive/
 │   └── benchmark-act-while-speaking.mjs # 真实语音流端到端基准测试
 └── benchmarks/
     ├── run-eval.mjs                     # 6 项 Chromium MV3 基础评测 (pnpm eval)
+    ├── duplex-extension-live-eval.mjs   # 本地 4B 零样本驱动自定义 pin 动词与阀门嬗变评测 (pnpm eval:duplex-live)
     └── hupu-explore-eval.mjs            # 12 项门户浏览与视觉标注评测 (pnpm eval:hupu)
 ```
 

@@ -40,6 +40,8 @@ importers:
         specifier: workspace:*
         version: link:../omni-gateway
 
+  packages/duplex-core: {}
+
   packages/omni-gateway:
     dependencies:
       '@openskydive/protocol':
@@ -49,7 +51,11 @@ importers:
         specifier: ^8.18.0
         version: 8.23.2
 
-  packages/protocol: {}
+  packages/protocol:
+    dependencies:
+      '@openskydive/duplex-core':
+        specifier: workspace:*
+        version: link:../duplex-core
 
 packages:
 

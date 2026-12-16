@@ -1,0 +1,45 @@
+{
+  "name": "@openskydive/duplex-core",
+  "version": "0.1.0",
+  "description": "Minimal, zero-dependency, domain-agnostic Full-Duplex Agent Kernel (Sensory-Motor Bus, O(1) Prefix-Verb Stream Parser, Zero-Await Impulse Valves, Microtask Taps, and Monotonic Causal Epoch Fencing).",
+  "license": "MIT",
+  "author": "zkcpku",
+  "homepage": "https://github.com/zkcpku/OpenWebSkydive#readme",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/zkcpku/OpenWebSkydive.git",
+    "directory": "packages/duplex-core"
+  },
+  "bugs": {
+    "url": "https://github.com/zkcpku/OpenWebSkydive/issues"
+  },
+  "type": "module",
+  "sideEffects": false,
+  "engines": {
+    "node": ">=20.0.0"
+  },
+  "files": [
+    "dist/src"
+  ],
+  "main": "./dist/src/index.js",
+  "types": "./dist/src/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/src/index.d.ts",
+      "import": "./dist/src/index.js"
+    }
+  },
+  "keywords": [
+    "full-duplex",
+    "agent-core",
+    "omni-model",
+    "streaming-dsl",
+    "pi-agent",
+    "sensory-motor-bus"
+  ],
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "test": "pnpm build && node --test dist/test/*.test.js"
+  }
+}

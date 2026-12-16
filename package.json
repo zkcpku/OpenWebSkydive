@@ -42,7 +42,7 @@
     "eval:hupu": "pnpm build && node benchmarks/hupu-explore-eval.mjs",
     "eval:duplex-live": "pnpm build && node benchmarks/duplex-extension-live-eval.mjs",
     "bench:co-speech": "node scripts/benchmark-act-while-speaking.mjs",
-    "typecheck": "pnpm --filter @openskydive/protocol build && pnpm -r typecheck",
+    "typecheck": "pnpm --filter @openskydive/duplex-core build && pnpm --filter @openskydive/protocol build && pnpm -r typecheck",
     "test": "pnpm -r test"
   },
   "devDependencies": {

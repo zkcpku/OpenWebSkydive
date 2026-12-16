@@ -1,3 +1,4 @@
+export * from "@openskydive/duplex-core";
 export * from "./events.js";
 export * from "./dsl.js";
 export * from "./fence.js";

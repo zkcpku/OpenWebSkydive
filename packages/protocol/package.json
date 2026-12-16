@@ -15,6 +15,9 @@
   },
   "type": "module",
   "sideEffects": false,
+  "dependencies": {
+    "@openskydive/duplex-core": "workspace:*"
+  },
   "engines": {
     "node": ">=20.0.0"
   },
