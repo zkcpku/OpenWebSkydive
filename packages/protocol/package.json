@@ -1,0 +1,47 @@
+{
+  "name": "@openskydive/protocol",
+  "version": "0.1.0",
+  "description": "Zero-dependency streaming browser DSL parser, Omni behavioral prompt, EBNF grammar, DisplayFrameFence, sleepCredit, 9-step AXTree pruner, VFS Begin-Patch, and 12-stage AVASTiming profiler.",
+  "license": "MIT",
+  "author": "zkcpku",
+  "homepage": "https://github.com/zkcpku/OpenWebSkydive#readme",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/zkcpku/OpenWebSkydive.git",
+    "directory": "packages/protocol"
+  },
+  "bugs": {
+    "url": "https://github.com/zkcpku/OpenWebSkydive/issues"
+  },
+  "type": "module",
+  "sideEffects": false,
+  "engines": {
+    "node": ">=20.0.0"
+  },
+  "files": [
+    "dist/src"
+  ],
+  "main": "./dist/src/index.js",
+  "types": "./dist/src/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/src/index.d.ts",
+      "import": "./dist/src/index.js"
+    }
+  },
+  "keywords": [
+    "skydive",
+    "midscene",
+    "browser-agent",
+    "computer-use",
+    "omni-model",
+    "minicpm-o",
+    "qwen-omni",
+    "full-duplex"
+  ],
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "test": "pnpm build && node --test dist/test/*.test.js"
+  }
+}

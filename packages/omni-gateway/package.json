@@ -1,0 +1,44 @@
+{
+  "name": "@openskydive/omni-gateway",
+  "version": "0.1.0",
+  "description": "Stateful full-duplex /realtime/sd coordinator, Midscene-compatible AgentOverChromeBridge SDK, YAML runner, and MCP server for OpenWebSkydive.",
+  "license": "MIT",
+  "author": "zkcpku",
+  "homepage": "https://github.com/zkcpku/OpenWebSkydive#readme",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/zkcpku/OpenWebSkydive.git",
+    "directory": "packages/omni-gateway"
+  },
+  "bugs": {
+    "url": "https://github.com/zkcpku/OpenWebSkydive/issues"
+  },
+  "type": "module",
+  "engines": {
+    "node": ">=20.0.0"
+  },
+  "files": [
+    "dist/src"
+  ],
+  "main": "./dist/src/index.js",
+  "types": "./dist/src/index.d.ts",
+  "bin": {
+    "openskydive-gateway": "./dist/src/cli.js"
+  },
+  "exports": {
+    ".": {
+      "types": "./dist/src/index.d.ts",
+      "import": "./dist/src/index.js"
+    }
+  },
+  "dependencies": {
+    "@openskydive/protocol": "workspace:*",
+    "ws": "^8.18.0"
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "start": "pnpm build && node dist/src/cli.js",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "test": "pnpm build && node --test dist/test/*.test.js"
+  }
+}

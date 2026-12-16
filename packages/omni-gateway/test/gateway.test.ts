@@ -1,0 +1,433 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import WebSocket, { WebSocketServer } from "ws";
+import type { GatewayToClientEvent } from "@openskydive/protocol";
+import {
+  AgentOverChromeBridge,
+  handleMcpJsonRpcRequest,
+  parseMidsceneWorkflowYaml,
+  startOmniGatewayServer,
+} from "../src/index.js";
+
+test("OmniGateway E2E: bridges Chrome client <-> vLLM-Omni (MiniCPM-o 4.5 duplex) with interleaved video_frames, LiveTyping delta, and NACK cancel", async () => {
+  const vllmReceived: any[] = [];
+  const fakeVllmServer = new WebSocketServer({ port: 0 });
+  const vllmAddr = fakeVllmServer.address();
+  const vllmPort = typeof vllmAddr === "object" && vllmAddr ? vllmAddr.port : 0;
+
+  fakeVllmServer.on("connection", (sock) => {
+    sock.send(
+      JSON.stringify({
+        type: "session.created",
+        session: {
+          model: "openbmb/MiniCPM-o-4_5",
+          capabilities: {
+            implementation_level: "model_native_duplex",
+            chunk_period_ms: 500,
+            supports_barge_in: true,
+            optional_input_modalities: ["text"],
+          },
+        },
+      })
+    );
+
+    sock.on("message", (raw) => {
+      const msg = JSON.parse(raw.toString());
+      vllmReceived.push(msg);
+
+      if (msg.type === "input_audio_buffer.append" && Array.isArray(msg.video_frames)) {
+        // Stream MiniCPM-o 4.5 token deltas + spoken PCM16 audio chunk back while audio/video arrives!
+        sock.send(
+          JSON.stringify({
+            type: "response.audio.delta",
+            delta: Buffer.alloc(480, 7).toString("base64"),
+            sample_rate_hz: 24000,
+          })
+        );
+        const chunks = [
+          "task v1 : 打开搜索并实时键入关键词\n",
+          "click 320,180\n",
+          "text OpenSky",
+          "dive Omni\n",
+        ];
+        chunks.forEach((delta, i) => {
+          setTimeout(() => {
+            if (sock.readyState === WebSocket.OPEN) {
+              sock.send(JSON.stringify({ type: "response.output_text.delta", delta }));
+              if (i === chunks.length - 1) {
+                sock.send(JSON.stringify({ type: "response.done" }));
+              }
+            }
+          }, i * 15);
+        });
+      }
+    });
+  });
+
+  const gateway = await startOmniGatewayServer(0, "127.0.0.1");
+  const client = new WebSocket(gateway.url);
+  const clientEvents: GatewayToClientEvent[] = [];
+
+  try {
+    await new Promise<void>((resolve, reject) => {
+      client.once("open", () => resolve());
+      client.once("error", reject);
+    });
+
+    client.on("message", (raw) => {
+      clientEvents.push(JSON.parse(raw.toString()));
+    });
+
+    client.send(
+      JSON.stringify({
+        type: "session.bootstrap",
+        config: {
+          provider: "vllm-omni-duplex",
+          endpoint: `ws://127.0.0.1:${vllmPort}/v1/realtime?duplex=1`,
+          model: "openbmb/MiniCPM-o-4_5",
+          viewportWidth: 1280,
+          viewportHeight: 800,
+          audioOutput: true,
+          instantTyping: true,
+        },
+      })
+    );
+
+    await new Promise((r) => setTimeout(r, 80));
+    const created = clientEvents.find((e) => e.type === "session.created");
+    assert.ok(created && created.type === "session.created");
+    assert.equal(created.capabilities.nativeFullDuplex, true);
+
+    // Push a browser screencast frame + an audio chunk -> triggers interleaved video_frames append
+    client.send(
+      JSON.stringify({
+        type: "media.video.frame",
+        frameSeq: 1,
+        captureTs: 88800,
+        tabGeneration: 1,
+        width: 1280,
+        height: 800,
+        jpegBase64: "ZmFrZV9qcGVn",
+        url: "https://example.com",
+      })
+    );
+
+    client.send(
+      JSON.stringify({
+        type: "media.audio.append",
+        seq: 1,
+        sampleRate: 16000,
+        pcm16Base64: Buffer.alloc(640).toString("base64"),
+        durationMs: 20,
+        rms: 0.08,
+      })
+    );
+
+    await new Promise((r) => setTimeout(r, 150));
+
+    // Verify SpokenTaskAlias v1 label event
+    const labelEvt = clientEvents.find((e) => e.type === "computer.label.updated");
+    assert.ok(labelEvt && labelEvt.type === "computer.label.updated");
+    assert.equal(labelEvt.task.alias, "v1");
+
+    // Verify LiveTyping `delta` updates carry causal `inputFrameCaptureTs: 88800`
+    const allUpdates = clientEvents
+      .filter((e): e is Extract<GatewayToClientEvent, { type: "computer.commands" }> => e.type === "computer.commands")
+      .flatMap((e) => e.updates);
+
+    const deltas = allUpdates.filter((u) => u.op === "delta" && u.typingDelta);
+    assert.ok(deltas.length >= 2);
+    assert.equal(deltas[0].typingDelta, "OpenSky");
+    assert.equal(deltas[0].inputFrameCaptureTs, 88800);
+
+    // Verify full-duplex spoken PCM16 audio output delta was streamed to client
+    const audioOut = clientEvents.find((e) => e.type === "audio.output.delta");
+    assert.ok(audioOut && audioOut.type === "audio.output.delta");
+    assert.equal(audioOut.sampleRate, 24000);
+
+    // Verify Midscene-style HTTP REST Bridge (`/api/sessions` + `/api/dsl`)
+    const sessionsRes = await fetch(`http://127.0.0.1:${gateway.port}/api/sessions`).then((r) =>
+      r.json() as Promise<any>
+    );
+    assert.equal(sessionsRes.ok, true);
+    assert.equal(sessionsRes.sessions.length, 1);
+    assert.equal(sessionsRes.sessions[0].url, "https://example.com");
+
+    const bridgeDslRes = await fetch(`http://127.0.0.1:${gateway.port}/api/dsl`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ dsl: "box 100,100,260,180 #38bdf8 id bridge-box\n" }),
+    }).then((r) => r.json() as Promise<any>);
+    assert.equal(bridgeDslRes.ok, true);
+    assert.equal(bridgeDslRes.readyCount, 1);
+
+    // Simulate human physical mouse conflict NACK -> verify vLLM-Omni receives `response.cancel` + client gets `audio.output.clear`
+    client.send(
+      JSON.stringify({
+        type: "computer.input.nack",
+        scope: "pointer",
+        retiredFrameTs: 88950,
+        tabGeneration: 1,
+        reason: "Human moved mouse during AI action",
+      })
+    );
+
+    await new Promise((r) => setTimeout(r, 60));
+    assert.ok(vllmReceived.some((m) => m.type === "response.cancel"));
+    assert.ok(vllmReceived.some((m) => m.type === "input_audio_buffer.clear"));
+    assert.ok(clientEvents.some((e) => e.type === "audio.output.clear"));
+  } finally {
+    client.close();
+    await gateway.close();
+    await new Promise<void>((resolve) => fakeVllmServer.close(() => resolve()));
+  }
+});
+
+test("OmniGateway E2E: GeminiLiveAdapter speaks exact BidiGenerateContent protocol with MEDIA_RESOLUTION_LOW Turbo & native barge-in", async () => {
+  const geminiReceived: any[] = [];
+  const fakeGeminiServer = new WebSocketServer({ port: 0 });
+  const gAddr = fakeGeminiServer.address();
+  const gPort = typeof gAddr === "object" && gAddr ? gAddr.port : 0;
+
+  fakeGeminiServer.on("connection", (sock) => {
+    sock.on("message", (raw) => {
+      const msg = JSON.parse(raw.toString());
+      geminiReceived.push(msg);
+
+      if (msg.setup) {
+        sock.send(JSON.stringify({ setupComplete: {} }));
+        return;
+      }
+
+      if (msg.realtimeInput?.audio) {
+        sock.send(
+          JSON.stringify({
+            serverContent: {
+              inputTranscription: { text: "点击登录按钮" },
+              modelTurn: {
+                parts: [
+                  { text: "move420,260\nclick\n" },
+                  {
+                    inlineData: {
+                      mimeType: "audio/pcm;rate=24000",
+                      data: Buffer.alloc(480, 9).toString("base64"),
+                    },
+                  },
+                ],
+              },
+              turnComplete: true,
+            },
+          })
+        );
+      }
+    });
+  });
+
+  const gateway = await startOmniGatewayServer(0, "127.0.0.1");
+  const client = new WebSocket(gateway.url);
+  const clientEvents: GatewayToClientEvent[] = [];
+
+  try {
+    await new Promise<void>((resolve, reject) => {
+      client.once("open", () => resolve());
+      client.once("error", reject);
+    });
+    client.on("message", (raw) => clientEvents.push(JSON.parse(raw.toString())));
+
+    client.send(
+      JSON.stringify({
+        type: "session.bootstrap",
+        config: {
+          provider: "gemini-live",
+          endpoint: `ws://127.0.0.1:${gPort}/ws/BidiGenerateContent`,
+          apiKey: "test_gemini_key",
+          model: "gemini-2.5-flash-native-audio-preview-12-2025",
+          visionScale: "turbo",
+          audioOutput: true,
+          viewportWidth: 960,
+          viewportHeight: 600,
+        },
+      })
+    );
+
+    await new Promise((r) => setTimeout(r, 80));
+    const setupFrame = geminiReceived.find((m) => m.setup);
+    assert.ok(setupFrame, "Gemini Live received setup frame");
+    assert.equal(
+      setupFrame.setup.generationConfig.mediaResolution,
+      "MEDIA_RESOLUTION_LOW",
+      "Turbo vision scale configured 64-token MEDIA_RESOLUTION_LOW"
+    );
+
+    client.send(
+      JSON.stringify({
+        type: "media.video.frame",
+        frameSeq: 1,
+        captureTs: 91000,
+        tabGeneration: 1,
+        width: 960,
+        height: 600,
+        jpegBase64: "ZmFrZV9qcGVnX2dlbWluaQ==",
+        url: "https://example.org",
+        uiGrounding: '- [button] "登录" @(420,260)',
+      })
+    );
+    client.send(
+      JSON.stringify({
+        type: "media.audio.append",
+        seq: 1,
+        sampleRate: 16000,
+        pcm16Base64: Buffer.alloc(320).toString("base64"),
+        durationMs: 10,
+        rms: 0.09,
+      })
+    );
+
+    await new Promise((r) => setTimeout(r, 100));
+    assert.ok(geminiReceived.some((m) => m.realtimeInput?.video?.mimeType === "image/jpeg"));
+    assert.ok(
+      geminiReceived.some(
+        (m) =>
+          m.clientContent?.turnComplete === false &&
+          m.clientContent?.turns?.[0]?.parts?.[0]?.text?.includes('[Live UI Grounding @(x,y)]')
+      ),
+      "Gemini Live received non-blocking turnComplete=false UI Grounding update"
+    );
+    assert.ok(geminiReceived.some((m) => m.realtimeInput?.audio?.mimeType === "audio/pcm;rate=16000"));
+
+    const cmds = clientEvents
+      .filter((e): e is Extract<GatewayToClientEvent, { type: "computer.commands" }> => e.type === "computer.commands")
+      .flatMap((e) => e.updates)
+      .filter((u) => u.op === "ready");
+    assert.equal(cmds.length, 2);
+    assert.equal(cmds[0].command?.kind, "move");
+    assert.equal(cmds[1].command?.kind, "click");
+    assert.ok(clientEvents.some((e) => e.type === "audio.output.delta"));
+  } finally {
+    client.close();
+    await gateway.close();
+    await new Promise<void>((resolve) => fakeGeminiServer.close(() => resolve()));
+  }
+});
+
+test("parseMidsceneWorkflowYaml parses Midscene web/tasks/flow YAML + multi-line Skydive DSL blocks", () => {
+  const wf = parseMidsceneWorkflowYaml(`
+# Midscene-compatible YAML workflow
+web:
+  url: "https://example.org/expense"
+  bridgeMode: currentTab
+
+tasks:
+  - name: Reimbursement Flow
+    flow:
+      - aiInput: "算力租赁 Q4 集群"
+        locate: "报销项目名称"
+        clearFirst: true
+      - aiTap: "提交报销单"
+      - aiAssert: "已提交"
+      - dsl: |
+          platter 80,80,460,240 tint #38bdf8 radius 16
+          circle 200,200,40 #10b981
+`);
+
+  assert.equal(wf.web?.url, "https://example.org/expense");
+  assert.equal(wf.web?.bridgeMode, "currentTab");
+  assert.equal(wf.tasks.length, 1);
+  assert.equal(wf.tasks[0].name, "Reimbursement Flow");
+  assert.equal(wf.tasks[0].flow.length, 4);
+  assert.equal(wf.tasks[0].flow[0].aiInput, "算力租赁 Q4 集群");
+  assert.equal(wf.tasks[0].flow[0].locate, "报销项目名称");
+  assert.equal(wf.tasks[0].flow[0].clearFirst, true);
+  assert.equal(wf.tasks[0].flow[1].aiTap, "提交报销单");
+  assert.equal(wf.tasks[0].flow[2].aiAssert, "已提交");
+  assert.match(wf.tasks[0].flow[3].dsl ?? "", /platter 80,80,460,240/);
+  assert.match(wf.tasks[0].flow[3].dsl ?? "", /circle 200,200,40/);
+});
+
+test("MCP JSON-RPC 2.0 Server handles initialize, notifications, tools/list, and openskydive_preempt", async () => {
+  const agent = new AgentOverChromeBridge({ port: 0, host: "127.0.0.1" });
+  try {
+    const initResp = await handleMcpJsonRpcRequest(agent, {
+      jsonrpc: "2.0",
+      id: 1,
+      method: "initialize",
+      params: { protocolVersion: "2024-11-05" },
+    });
+    assert.equal(initResp?.id, 1);
+    assert.equal((initResp?.result as any)?.serverInfo?.name, "openskydive-browser-mcp");
+
+    const notifResp = await handleMcpJsonRpcRequest(agent, {
+      jsonrpc: "2.0",
+      method: "notifications/initialized",
+    });
+    assert.equal(notifResp, null, "JSON-RPC notifications produce no response");
+
+    const listResp = await handleMcpJsonRpcRequest(agent, {
+      jsonrpc: "2.0",
+      id: 2,
+      method: "tools/list",
+    });
+    const tools = (listResp?.result as any)?.tools ?? [];
+    assert.ok(tools.some((t: any) => t.name === "openskydive_tap"));
+    assert.ok(tools.some((t: any) => t.name === "openskydive_select"));
+
+    const preemptResp = await handleMcpJsonRpcRequest(agent, {
+      jsonrpc: "2.0",
+      id: 3,
+      method: "tools/call",
+      params: { name: "openskydive_preempt", arguments: { reason: "unit_test" } },
+    });
+    assert.match((preemptResp?.result as any)?.content?.[0]?.text ?? "", /"ok"/);
+  } finally {
+    await agent.destroy();
+  }
+});
+
+test("CLI `openskydive-gateway mcp --port 0` speaks clean newline-delimited JSON-RPC 2.0 over stdio", async () => {
+  const __dirname = path.dirname(fileURLToPath(import.meta.url));
+  const cliPath = path.resolve(__dirname, "../src/cli.js");
+  const child = spawn(process.execPath, [cliPath, "mcp", "--port", "0"], {
+    stdio: ["pipe", "pipe", "pipe"],
+  });
+
+  const stdoutLines: string[] = [];
+  let buf = "";
+  child.stdout.on("data", (chunk) => {
+    buf += chunk.toString("utf8");
+    const parts = buf.split("\n");
+    buf = parts.pop() ?? "";
+    for (const p of parts) {
+      if (p.trim()) stdoutLines.push(p.trim());
+    }
+  });
+
+  try {
+    child.stdin.write(
+      `${JSON.stringify({ jsonrpc: "2.0", id: 10, method: "initialize", params: { protocolVersion: "2024-11-05" } })}\n`
+    );
+    child.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", method: "notifications/initialized" })}\n`);
+    child.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", id: 11, method: "tools/list" })}\n`);
+
+    const deadline = Date.now() + 4000;
+    while (stdoutLines.length < 2 && Date.now() < deadline) {
+      await new Promise((r) => setTimeout(r, 30));
+    }
+
+    assert.equal(stdoutLines.length, 2, "Every stdout line is pure JSON-RPC with zero banner pollution");
+    const r1 = JSON.parse(stdoutLines[0]);
+    const r2 = JSON.parse(stdoutLines[1]);
+    assert.equal(r1.id, 10);
+    assert.equal(r1.result?.serverInfo?.name, "openskydive-browser-mcp");
+    assert.equal(r2.id, 11);
+    assert.equal(r2.result?.tools?.length, 8);
+  } finally {
+    child.stdin.end();
+    child.kill("SIGTERM");
+  }
+});
+
+
+

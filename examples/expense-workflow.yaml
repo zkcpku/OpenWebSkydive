@@ -1,0 +1,20 @@
+# Midscene-compatible declarative browser workflow powered by OpenSkydive (<35ms AXTree fast-path + Skydive DSL)
+web:
+  bridgeMode: currentTab
+
+tasks:
+  - name: Fill & Submit Q4 GPU Compute Reimbursement
+    flow:
+      - aiInput: "算力租赁 Q4 集群"
+        locate: "报销项目名称"
+        clearFirst: true
+      - aiInput: "2560"
+        locate: "报销金额"
+        clearFirst: true
+      - aiTap: "提交报销单"
+      - aiWaitFor: "已提交：算力租赁 Q4 集群"
+      - aiAssert: "$2560"
+        errorMessage: "Expected reimbursement summary banner to confirm $2560"
+      - dsl: |
+          platter 80,80,460,240 tint #38bdf8 radius 16 id yaml-platter
+          label 96,96 style headline color #f8fafc id yaml-label : [[sf:checkmark.seal.fill]] YAML Workflow Verified

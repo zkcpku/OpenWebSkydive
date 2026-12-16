@@ -1,0 +1,50 @@
+{
+  "name": "openwebskydive",
+  "version": "0.1.0",
+  "private": true,
+  "description": "OpenWebSkydive: Full-duplex co-speech voice & visual browser control agent (Chrome MV3 Extension + SDK + YAML + MCP), powered by open-source Omni models",
+  "license": "MIT",
+  "author": "zkcpku",
+  "homepage": "https://github.com/zkcpku/OpenWebSkydive#readme",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/zkcpku/OpenWebSkydive.git"
+  },
+  "bugs": {
+    "url": "https://github.com/zkcpku/OpenWebSkydive/issues"
+  },
+  "keywords": [
+    "browser-agent",
+    "computer-use",
+    "chrome-extension",
+    "full-duplex",
+    "co-speech",
+    "omni-model",
+    "minicpm-o",
+    "qwen-omni",
+    "midscene",
+    "mcp"
+  ],
+  "packageManager": "pnpm@11.7.0",
+  "scripts": {
+    "build": "pnpm -r build",
+    "dev:gateway": "pnpm --filter @openskydive/omni-gateway start",
+    "dev:extension": "pnpm --filter @openskydive/chrome-extension watch",
+    "setup:mlx-omni": "uv venv .venv-mlx && uv pip install --python .venv-mlx/bin/python -r requirements-mlx.txt",
+    "dev:mlx-omni": ".venv-mlx/bin/python scripts/mlx-omni-realtime-server.py",
+    "demo:bridge": "pnpm build && node examples/bridge-quickstart.mjs",
+    "demo:yaml": "pnpm build && node packages/omni-gateway/dist/src/cli.js run examples/expense-workflow.yaml",
+    "bench:co-speech": "node scripts/benchmark-act-while-speaking.mjs",
+    "typecheck": "pnpm --filter @openskydive/protocol build && pnpm -r typecheck",
+    "test": "pnpm -r test"
+  },
+  "devDependencies": {
+    "@types/chrome": "^0.0.287",
+    "@types/node": "^22.10.2",
+    "@types/ws": "^8.5.13",
+    "esbuild": "^0.24.2",
+    "playwright-core": "^1.66.0",
+    "typescript": "^5.7.2",
+    "ws": "^8.18.0"
+  }
+}

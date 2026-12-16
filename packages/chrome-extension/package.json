@@ -1,0 +1,26 @@
+{
+  "name": "@openskydive/chrome-extension",
+  "version": "0.1.0",
+  "description": "Manifest V3 Chrome Extension for OpenWebSkydive full-duplex co-speech voice & visual browser control.",
+  "license": "MIT",
+  "author": "zkcpku",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/zkcpku/OpenWebSkydive.git",
+    "directory": "packages/chrome-extension"
+  },
+  "type": "module",
+  "private": true,
+  "dependencies": {
+    "@openskydive/protocol": "workspace:*"
+  },
+  "devDependencies": {
+    "@openskydive/omni-gateway": "workspace:*"
+  },
+  "scripts": {
+    "build": "node build.mjs",
+    "watch": "node build.mjs --watch",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "test": "pnpm build && node --test test/*.test.mjs"
+  }
+}

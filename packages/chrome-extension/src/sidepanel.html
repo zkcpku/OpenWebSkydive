@@ -1,0 +1,181 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>OpenSkydive Browser Agent</title>
+    <link rel="stylesheet" href="sidepanel.css" />
+  </head>
+  <body>
+    <div class="app">
+      <header class="topbar">
+        <div class="brand">
+          <span class="brand-dot" id="statusDot"></span>
+          <div>
+            <div class="brand-title">OpenSkydive</div>
+            <div class="brand-sub" id="statusText">Idle · Click Connect</div>
+          </div>
+        </div>
+        <div class="top-actions">
+          <button class="icon-btn" id="exportHtmlBtn" title="Export Interactive HTML Visual Report">📊</button>
+          <button class="icon-btn" id="exportTraceBtn" title="Export Session Trace Report (JSON)">⬇</button>
+          <button class="icon-btn" id="toggleConfigBtn" title="Model & Protocol Settings">⚙</button>
+          <button class="primary-btn small" id="connectBtn">Connect</button>
+        </div>
+      </header>
+
+      <!-- Active SpokenTaskAlias (v1/v2) Capsule -->
+      <div class="task-pill hidden" id="taskPill">
+        <span class="task-alias" id="taskAlias">v1</span>
+        <span class="task-summary" id="taskSummary">Waiting for command…</span>
+        <button class="stop-mini" id="preemptBtn" title="Preempt & Release Holds (NACK)">⏹</button>
+      </div>
+
+      <!-- Collapsible Omni Model & Skydive Protocol Settings -->
+      <section class="config-panel hidden" id="configPanel">
+        <div class="field">
+          <label>Quick Model Preset (1-Click)</label>
+          <select id="presetSelect">
+            <option value="custom">— Custom / Current —</option>
+            <option value="demo">✨ Zero-Server Showcase Demo</option>
+            <option value="mlx-qwen3vl">⚡ Local Apple Silicon · Qwen3-VL-4B (146ms TTFT)</option>
+            <option value="mlx-minicpmo">🎙 Local Apple Silicon · MiniCPM-o 4.5 (8.7B Native Omni)</option>
+            <option value="dashscope-qwen">☁️ DashScope · Qwen3-Omni-Flash-Realtime</option>
+            <option value="gemini-live">🌐 Google · Gemini 2.5 Flash Live</option>
+            <option value="vllm-sse">🧩 vLLM / SGLang · OpenAI-Compat SSE + EBNF</option>
+          </select>
+        </div>
+        <div class="field">
+          <label>Runtime Mode</label>
+          <select id="modeSelect">
+            <option value="direct-mock">Direct Demo (Zero-Server Showcase)</option>
+            <option value="direct-vllm-omni">Direct vLLM-Omni Duplex (MiniCPM-o 4.5 / Qwen3-Omni)</option>
+            <option value="direct-gemini-live">Direct Gemini Live API (BidiGenerateContent)</option>
+            <option value="direct-openai-sse">Direct OpenAI-Compat SSE (vLLM / SGLang / Ollama)</option>
+            <option value="gateway-bridge">Gateway Bridge (/realtime/sd · DashScope / CLI)</option>
+          </select>
+        </div>
+        <div class="field" id="gatewayField">
+          <label>Gateway WS (/realtime/sd)</label>
+          <input id="gatewayInput" type="text" value="ws://127.0.0.1:8787/realtime/sd?protocol=openskydive-v1" />
+        </div>
+        <div class="field">
+          <label>Omni Model Endpoint</label>
+          <input id="endpointInput" type="text" placeholder="ws://127.0.0.1:8099/v1/realtime?duplex=1" />
+        </div>
+        <div class="field-row">
+          <div class="field">
+            <label>Model ID</label>
+            <input id="modelInput" type="text" value="openbmb/MiniCPM-o-4_5" />
+          </div>
+          <div class="field">
+            <label>Coord Space</label>
+            <select id="coordSelect">
+              <option value="pixel">Frame Pixels</option>
+              <option value="norm1000">0..1000 Norm</option>
+            </select>
+          </div>
+        </div>
+        <div class="field-row">
+          <div class="field">
+            <label>API Key (Optional)</label>
+            <input id="apiKeyInput" type="password" placeholder="EMPTY / sk-..." />
+          </div>
+          <div class="field">
+            <label>Cursor Physics</label>
+            <select id="cursorPresetSelect">
+              <option value="balanced">Balanced (5200 pt/s)</option>
+              <option value="fast">Fast (0ms Teleport)</option>
+              <option value="deliberate">Deliberate (2600 pt/s)</option>
+            </select>
+          </div>
+        </div>
+        <div class="field-row">
+          <div class="field">
+            <label>Vision Scale (ViT)</label>
+            <select id="visionScaleSelect">
+              <option value="hd">HD (1280px)</option>
+              <option value="turbo">Turbo (960px · 2× TTFT)</option>
+            </select>
+          </div>
+          <div class="field">
+            <label>Speech Slicing</label>
+            <select id="speechStrategySelect">
+              <option value="co-speech">Co-Speech (200ms 边说边干)</option>
+              <option value="turn-eos">Turn-EOS (720ms 句末执行)</option>
+            </select>
+          </div>
+        </div>
+        <div class="checks-row">
+          <label><input type="checkbox" id="instantTypingChk" checked /> LiveTyping</label>
+          <label><input type="checkbox" id="collapseSleepChk" checked /> sleepCredit</label>
+          <label><input type="checkbox" id="followTabChk" checked /> Follow Tab</label>
+          <label><input type="checkbox" id="zeroThinkChk" /> Zero-Think</label>
+          <label><input type="checkbox" id="audioOutputChk" /> Voice Out</label>
+          <label><input type="checkbox" id="strictGrammarChk" /> EBNF</label>
+        </div>
+      </section>
+
+      <!-- Live Screencast Monitor + Optical Voice Orb -->
+      <section class="monitor-card">
+        <div class="preview-wrap">
+          <img id="framePreview" alt="Live CDP Screencast" />
+          <div class="preview-placeholder" id="previewPlaceholder">CDP Screencast Standby</div>
+          <div class="frame-badge" id="frameBadge">Frame #0</div>
+        </div>
+        <div class="orb-column">
+          <button class="voice-orb" id="micBtn" title="Toggle Full-Duplex Streaming Microphone">
+            <div class="orb-core" id="orbCore"></div>
+            <span class="orb-label" id="micLabel">🎙 Mic Off</span>
+          </button>
+        </div>
+      </section>
+
+      <!-- Real-Time Skydive Telemetry Bar -->
+      <section class="telemetry-strip">
+        <div class="metric"><span>TTFT</span><strong id="ttftVal">—</strong></div>
+        <div class="metric"><span>sleepCredit</span><strong id="creditVal">0 ms</strong></div>
+        <div class="metric"><span>Window</span><strong id="windowVal">#1 · 0%</strong></div>
+        <div class="metric"><span>Preempts</span><strong id="preemptVal">0</strong></div>
+      </section>
+
+      <!-- Quick Prompt Chips -->
+      <section class="chips">
+        <button class="chip" data-prompt="自动填写页面里的报销表单并画圈标注提交按钮">✦ 流式填表+批注</button>
+        <button class="chip" data-prompt="inspect 抓取当前页面无障碍树结构">🌲 9步AXTree</button>
+        <button class="chip" data-prompt="删除右侧危险区域的重复记录">⚠ 预审环门控</button>
+        <button class="chip" data-prompt="清除屏幕批注">✕ 清空画笔</button>
+      </section>
+
+      <!-- Tabbed Inspector: 4-Stage DSL Stream | Transcript & Think | VFS Notes | 12-Stage AVASTiming -->
+      <nav class="tabs">
+        <button class="tab active" data-tab="dsl">DSL Stream</button>
+        <button class="tab" data-tab="chat">Transcript &amp; AX</button>
+        <button class="tab" data-tab="vfs">VFS Memory</button>
+        <button class="tab" data-tab="timing">AVASTiming</button>
+      </nav>
+
+      <main class="log-container">
+        <div class="tab-pane active" id="pane-dsl"></div>
+        <div class="tab-pane" id="pane-chat"></div>
+        <div class="tab-pane" id="pane-vfs"></div>
+        <div class="tab-pane" id="pane-timing">
+          <div class="timing-empty">Waiting for first streaming turn…</div>
+        </div>
+      </main>
+
+      <!-- Mid-Flight Steering Composer -->
+      <footer class="composer">
+        <button class="icon-btn" id="pickElementBtn" title="Inspect &amp; Pick Element Coordinate">🎯</button>
+        <input
+          id="steeringInput"
+          type="text"
+          placeholder="边说边干，或随时输入指令插话转向 (Steering)…"
+          autocomplete="off"
+        />
+        <button class="primary-btn" id="sendBtn">Send</button>
+      </footer>
+    </div>
+    <script src="sidepanel.js" type="module"></script>
+  </body>
+</html>

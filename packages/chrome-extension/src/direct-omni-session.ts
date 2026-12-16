@@ -1,0 +1,1548 @@
+import {
+  AVASTimingProfiler,
+  CoSpeechClauseDetector,
+  ContextWindowLedger,
+  SKYDIVE_DSL_EBNF_GRAMMAR,
+  StreamingDslParser,
+  VirtualFileSystem,
+  auditCommandForGuardian,
+  buildNackRecoveryPrompt,
+  buildSkydiveBrowserSystemPrompt,
+  checkForbiddenTarget,
+  formatPromptMetadata,
+  isSemanticAbortUtterance,
+  scaleUiGroundingCoords,
+  type AVASTimingSnapshot,
+  type ClientToGatewayEvent,
+  type CommandStreamUpdate,
+  type GatewayToClientEvent,
+  type OmniSessionConfig,
+  type ReasoningEffort,
+  type SpeechCommitStrategy,
+  type SpokenTaskState,
+  type VisionScalePreset,
+} from "@openskydive/protocol";
+import type { BgToPanelEvent } from "./messages.js";
+
+export type ExtensionConnectionMode =
+  | "direct-mock"
+  | "direct-vllm-omni"
+  | "direct-gemini-live"
+  | "direct-openai-sse"
+  | "gateway-bridge";
+
+export interface ExtensionSessionOptions {
+  mode: ExtensionConnectionMode;
+  gatewayUrl: string;
+  omniEndpoint: string;
+  apiKey: string;
+  model: string;
+  coordSpace: "pixel" | "norm1000";
+  cursorPreset: "deliberate" | "balanced" | "fast";
+  visionScale: VisionScalePreset;
+  speechStrategy?: SpeechCommitStrategy;
+  reasoningEffort: ReasoningEffort;
+  audioOutput?: boolean;
+  instantTyping: boolean;
+  collapseSleep: boolean;
+  strictGrammar: boolean;
+  followActiveTab?: boolean;
+  customInstructions: string;
+}
+
+function arrayBufferToBase64(buf: ArrayBuffer): string {
+  const bytes = new Uint8Array(buf);
+  let bin = "";
+  for (let i = 0; i < bytes.byteLength; i++) {
+    bin += String.fromCharCode(bytes[i]);
+  }
+  return btoa(bin);
+}
+
+function encodeBrowserPcmChunksToWavBase64(chunks: Uint8Array[], sampleRate: number): string {
+  const totalBytes = chunks.reduce((acc, c) => acc + c.byteLength, 0);
+  const wav = new Uint8Array(44 + totalBytes);
+  const view = new DataView(wav.buffer);
+  const writeAscii = (off: number, str: string) => {
+    for (let i = 0; i < str.length; i++) wav[off + i] = str.charCodeAt(i);
+  };
+  writeAscii(0, "RIFF");
+  view.setUint32(4, 36 + totalBytes, true);
+  writeAscii(8, "WAVE");
+  writeAscii(12, "fmt ");
+  view.setUint32(16, 16, true);
+  view.setUint16(20, 1, true);
+  view.setUint16(22, 1, true);
+  view.setUint32(24, sampleRate, true);
+  view.setUint32(28, sampleRate * 2, true);
+  view.setUint16(32, 2, true);
+  view.setUint16(34, 16, true);
+  writeAscii(36, "data");
+  view.setUint32(40, totalBytes, true);
+
+  let offset = 44;
+  for (const c of chunks) {
+    wav.set(c, offset);
+    offset += c.byteLength;
+  }
+  return arrayBufferToBase64(wav.buffer);
+}
+
+type FrameEvt = Extract<BgToPanelEvent, { type: "panel.screencastFrame" }>;
+
+/**
+ * Unified Client Runtime running inside the Chrome Extension Side Panel:
+ * - Supports **Pure Standalone Extension Mode** (zero Node.js backend! Connects straight to
+ *   `vllm-omni` `ws://127.0.0.1:8099/v1/realtime?duplex=1` for `openbmb/MiniCPM-o-4_5` & `Qwen3-Omni`,
+ *   or local `vLLM/Ollama` `/v1/chat/completions`, or local showcase demo)
+ * - AND **Gateway Bridge Mode** (`ws://127.0.0.1:8787/realtime/sd` for DashScope `Qwen-Omni-Realtime`
+ *   and remote CLI control).
+ */
+export class BrowserOmniRuntime {
+  private opts: ExtensionSessionOptions;
+  private onEvent: (evt: GatewayToClientEvent) => void;
+
+  // Gateway Bridge WS
+  private gatewayWs: WebSocket | null = null;
+
+  // Direct Mode state (runs full Skydive coordinator inside Chrome Extension!)
+  private directVllmWs: WebSocket | null = null;
+  private directGeminiWs: WebSocket | null = null;
+  private geminiSetupDone = false;
+  private directFetchAbort: AbortController | null = null;
+  private parser: StreamingDslParser | null = null;
+  private vfs = new VirtualFileSystem();
+  private ledger = new ContextWindowLedger({ maxWindowTokens: 16_384, contextResetPercent: 0.8 });
+  private timing = new AVASTimingProfiler();
+  private latestFrame: FrameEvt | null = null;
+  private lastUnconsumedAudioSince = 0;
+  private lastInjectedFrameSeq = -1;
+  private lastVideoInjectWallMs = 0;
+  private lastGeminiGrounding = "";
+  private vllmChunkPeriodMs = 1000;
+  private vllmSupportsTextAppend = false;
+  private vllmSupportsIdleImagePrewarm = false;
+  private sessionStartWallMs = Date.now();
+  private turnStartWallMs = 0;
+  private reportedTurnTtft = false;
+  private batchSeq = 0;
+  private preemptSeq = 0;
+  private tokenOffset = 0;
+  private activeTasks = new Map<string, SpokenTaskState>();
+  private recentConfirmedLines: string[] = [];
+  private heldModifiers: string[] = [];
+  private sseHistory: Array<{ role: "user" | "assistant"; text: string; frame?: FrameEvt }> = [];
+  private clauseDetector = new CoSpeechClauseDetector({ strategy: "co-speech" });
+  private pendingAudioClauses: string[] = [];
+  private audioSampleRate = 16000;
+  private mockTimers = new Set<number>();
+  private mockVoiceTicks = 0;
+  private mockVoiceFired = false;
+  private pendingMockIntent: "fill" | "delete" | "inspect_only" | null = null;
+  private cachedMockCoords: {
+    title?: { x: number; y: number };
+    amount?: { x: number; y: number };
+    submit?: { x: number; y: number };
+    delete?: { x: number; y: number };
+  } = {};
+  private currentTurnText = "";
+
+  constructor(opts: ExtensionSessionOptions, onEvent: (evt: GatewayToClientEvent) => void) {
+    this.opts = opts;
+    this.onEvent = onEvent;
+  }
+
+  async start(viewportWidth = 1280, viewportHeight = 800): Promise<void> {
+    this.sessionStartWallMs = Date.now();
+    this.clauseDetector.setStrategy(this.opts.speechStrategy ?? "co-speech");
+
+    if (this.opts.mode === "gateway-bridge") {
+      await this.startGatewayBridge(viewportWidth, viewportHeight);
+      return;
+    }
+
+    const vpW = this.latestFrame?.width ?? viewportWidth;
+    const vpH = this.latestFrame?.height ?? viewportHeight;
+
+    // Initialize local Skydive DSL parser & system prompt for Direct Browser Mode
+    this.parser = new StreamingDslParser({
+      idPrefix: "act",
+      coordSpace: this.opts.coordSpace,
+      viewportWidth: vpW,
+      viewportHeight: vpH,
+      enableLiveTyping: this.opts.instantTyping,
+      onThinkingDelta: (delta) => this.onEvent({ type: "transcript.delta", role: "thinking", delta }),
+    });
+
+    const systemPrompt = buildSkydiveBrowserSystemPrompt({
+      viewportWidth: vpW,
+      viewportHeight: vpH,
+      coordSpace: this.opts.coordSpace,
+      cursorPreset: this.opts.cursorPreset,
+      reasoningEffort: this.opts.reasoningEffort,
+      vfsMemoryDigest: this.vfs.snapshotDigest(),
+      customInstructions: this.opts.customInstructions,
+    });
+
+    if (this.opts.mode === "direct-vllm-omni") {
+      await this.startDirectVllmOmni(systemPrompt);
+    } else if (this.opts.mode === "direct-gemini-live") {
+      await this.startDirectGeminiLive(systemPrompt);
+    } else if (this.opts.mode === "direct-openai-sse") {
+      this.onEvent({
+        type: "session.created",
+        sessionId: "direct_sse",
+        provider: "openai-compat-sse",
+        model: this.opts.model || "Qwen/Qwen3-Omni-30B-A3B-Instruct",
+        capabilities: {
+          nativeFullDuplex: false,
+          liveTyping: this.opts.instantTyping,
+          videoInterleaved: true,
+          guidedGrammar: this.opts.strictGrammar,
+        },
+      });
+      this.emitVfsUpdate();
+    } else {
+      this.onEvent({
+        type: "session.created",
+        sessionId: "direct_mock",
+        provider: "mock",
+        model: "direct/openskydive-demo",
+        capabilities: {
+          nativeFullDuplex: true,
+          liveTyping: this.opts.instantTyping,
+          videoInterleaved: true,
+          guidedGrammar: true,
+        },
+      });
+      this.emitVfsUpdate();
+    }
+  }
+
+  private async startGatewayBridge(viewportWidth: number, viewportHeight: number): Promise<void> {
+    const url = this.opts.gatewayUrl.trim() || "ws://127.0.0.1:8787/realtime/sd?protocol=openskydive-v1";
+    await new Promise<void>((resolve, reject) => {
+      const ws = new WebSocket(url);
+      this.gatewayWs = ws;
+      let opened = false;
+
+      ws.onopen = () => {
+        opened = true;
+        const provider: OmniSessionConfig["provider"] =
+          this.opts.omniEndpoint.includes("dashscope") || this.opts.model.includes("qwen3-omni-flash") || this.opts.model.includes("qwen3.5-omni")
+            ? "dashscope-omni"
+            : this.opts.omniEndpoint.includes("googleapis.com") || this.opts.model.includes("gemini")
+            ? "gemini-live"
+            : this.opts.omniEndpoint.startsWith("ws")
+            ? "vllm-omni-duplex"
+            : this.opts.omniEndpoint.startsWith("http")
+            ? "openai-compat-sse"
+            : "mock";
+
+        const boot: ClientToGatewayEvent = {
+          type: "session.bootstrap",
+          config: {
+            provider,
+            endpoint: this.opts.omniEndpoint || undefined,
+            apiKey: this.opts.apiKey || undefined,
+            model: this.opts.model || undefined,
+            coordSpace: this.opts.coordSpace,
+            viewportWidth,
+            viewportHeight,
+            instantTyping: this.opts.instantTyping,
+            collapseSleep: this.opts.collapseSleep,
+            cursorPreset: this.opts.cursorPreset,
+            reasoningEffort: this.opts.reasoningEffort,
+            visionScale: this.opts.visionScale,
+            speechStrategy: this.opts.speechStrategy ?? "co-speech",
+            audioOutput: this.opts.audioOutput,
+            strictGrammar: this.opts.strictGrammar,
+            customInstructions: this.opts.customInstructions || undefined,
+          },
+        };
+        ws.send(JSON.stringify(boot));
+        if (this.latestFrame) {
+          const f = this.latestFrame;
+          const initialFrameEvt: ClientToGatewayEvent = {
+            type: "media.video.frame",
+            frameSeq: f.frameSeq,
+            captureTs: f.captureTs,
+            tabGeneration: f.tabGeneration,
+            width: f.width,
+            height: f.height,
+            jpegBase64: f.jpegBase64,
+            url: f.url,
+            title: f.title,
+            incognito: f.incognito,
+            openTabs: f.openTabs,
+            uiGrounding: f.uiGrounding,
+          };
+          ws.send(JSON.stringify(initialFrameEvt));
+        }
+        resolve();
+      };
+
+      ws.onmessage = (ev) => {
+        try {
+          const parsed = JSON.parse(String(ev.data)) as GatewayToClientEvent;
+          this.onEvent(parsed);
+        } catch {
+          // ignore
+        }
+      };
+
+      ws.onerror = () => {
+        if (!opened) reject(new Error(`Cannot connect to Gateway Bridge at ${url}`));
+      };
+    });
+  }
+
+  private async startDirectVllmOmni(systemPrompt: string): Promise<void> {
+    const endpoint =
+      this.opts.omniEndpoint.trim() || "ws://127.0.0.1:8099/v1/realtime?duplex=1";
+    const model = this.opts.model.trim() || "openbmb/MiniCPM-o-4_5";
+
+    await new Promise<void>((resolve, reject) => {
+      const ws = new WebSocket(endpoint);
+      this.directVllmWs = ws;
+      let settled = false;
+
+      ws.onopen = () => {
+        const modalities = this.opts.audioOutput ? ["text", "audio"] : ["text"];
+        ws.send(
+          JSON.stringify({
+            type: "session.update",
+            session: {
+              model,
+              instructions: systemPrompt,
+              modalities,
+              output_modalities: modalities,
+              input_audio_format: "pcm16",
+              output_audio_format: "pcm16",
+              speech_strategy: this.opts.speechStrategy ?? "co-speech",
+              extra_body: {
+                silence_continuation: false,
+                auto_response: true,
+              },
+            },
+          })
+        );
+      };
+
+      ws.onmessage = (ev) => {
+        let msg: any;
+        try {
+          msg = JSON.parse(String(ev.data));
+        } catch {
+          return;
+        }
+        const t = msg.type as string;
+        if (t === "session.created" || t === "session.updated") {
+          const caps = msg.session?.capabilities;
+          if (caps?.chunk_period_ms) this.vllmChunkPeriodMs = caps.chunk_period_ms;
+          const optMod = caps?.optional_input_modalities as string[] | undefined;
+          this.vllmSupportsTextAppend = Array.isArray(optMod)
+            ? optMod.includes("text")
+            : model.toLowerCase().includes("minicpm");
+          this.vllmSupportsIdleImagePrewarm = Array.isArray(optMod) && optMod.includes("image");
+
+          if (!settled) {
+            settled = true;
+            if (this.vllmSupportsIdleImagePrewarm && this.latestFrame && ws.readyState === WebSocket.OPEN) {
+              this.lastInjectedFrameSeq = this.latestFrame.frameSeq;
+              this.lastVideoInjectWallMs = Date.now();
+              ws.send(
+                JSON.stringify({
+                  type: "input_audio_buffer.append",
+                  audio: "",
+                  video_frames: [this.latestFrame.jpegBase64],
+                  ui_grounding: this.latestFrame.uiGrounding,
+                })
+              );
+            }
+            this.onEvent({
+              type: "session.created",
+              sessionId: msg.session?.id || "vllm_omni_direct",
+              provider: "vllm-omni-duplex",
+              model: msg.session?.model || model,
+              capabilities: {
+                nativeFullDuplex: Boolean(caps),
+                liveTyping: this.opts.instantTyping,
+                videoInterleaved: true,
+                guidedGrammar: false,
+              },
+            });
+            this.emitVfsUpdate();
+            resolve();
+          }
+          return;
+        }
+
+        if (t === "response.audio.delta" || t === "response.output_audio.delta") {
+          const audioB64 = msg.delta ?? msg.audio;
+          if (audioB64) {
+            this.onEvent({
+              type: "audio.output.delta",
+              pcm16Base64: String(audioB64),
+              sampleRate: Number(msg.sample_rate_hz) || 24000,
+            });
+          }
+        } else if (
+          t === "response.output_text.delta" ||
+          t === "response.text.delta" ||
+          t === "response.output_audio_transcript.delta" ||
+          t === "response.audio_transcript.delta"
+        ) {
+          if (msg.delta) this.handleDirectTokenDelta(msg.delta);
+        } else if (
+          t === "conversation.item.input_audio_transcription.delta" ||
+          t === "conversation.item.input_audio_transcription.completed"
+        ) {
+          const tr = msg.transcript ?? msg.delta ?? msg.text;
+          if (tr) {
+            this.onEvent({ type: "transcript.delta", role: "user", delta: tr });
+            if (isSemanticAbortUtterance(String(tr))) {
+              this.preemptDirect("semantic_abort_barge_in");
+            }
+          }
+        } else if (t === "input_audio_buffer.speech_started") {
+          if (!msg.co_speech_continuation) {
+            this.preemptDirect("vllm_vad_barge_in");
+          }
+        } else if (t === "response.done") {
+          this.handleDirectTurnDone();
+        } else if (t === "error") {
+          this.onEvent({
+            type: "error",
+            code: msg.code ?? "vllm_error",
+            message: String(msg.error?.message ?? msg.message ?? msg.error),
+          });
+        }
+      };
+
+      ws.onerror = () => {
+        if (!settled) {
+          settled = true;
+          reject(new Error(`Failed to connect directly to vLLM-Omni at ${endpoint}`));
+        }
+      };
+    });
+  }
+
+  private async startDirectGeminiLive(systemPrompt: string): Promise<void> {
+    const rawModel = this.opts.model.trim() || "models/gemini-2.5-flash-native-audio-preview-12-2025";
+    const normalizedModel =
+      rawModel.startsWith("models/") || rawModel.startsWith("projects/")
+        ? rawModel
+        : `models/${rawModel}`;
+    let endpoint =
+      this.opts.omniEndpoint.trim() ||
+      "wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent";
+    const key = this.opts.apiKey.trim();
+    if (key && !endpoint.includes("key=")) {
+      endpoint += `${endpoint.includes("?") ? "&" : "?"}key=${encodeURIComponent(key)}`;
+    }
+
+    await new Promise<void>((resolve, reject) => {
+      const ws = new WebSocket(endpoint);
+      this.directGeminiWs = ws;
+      this.geminiSetupDone = false;
+      let settled = false;
+
+      ws.onopen = () => {
+        ws.send(
+          JSON.stringify({
+            setup: {
+              model: normalizedModel,
+              systemInstruction: { parts: [{ text: systemPrompt }] },
+              generationConfig: {
+                responseModalities: [this.opts.audioOutput ? "AUDIO" : "TEXT"],
+                temperature: 0.1,
+                mediaResolution:
+                  this.opts.visionScale === "turbo" ? "MEDIA_RESOLUTION_LOW" : "MEDIA_RESOLUTION_MEDIUM",
+              },
+              inputAudioTranscription: {},
+              ...(this.opts.audioOutput ? { outputAudioTranscription: {} } : {}),
+            },
+          })
+        );
+      };
+
+      ws.onmessage = (ev) => {
+        let msg: any;
+        try {
+          msg = JSON.parse(String(ev.data));
+        } catch {
+          return;
+        }
+        if (msg.setupComplete !== undefined) {
+          this.geminiSetupDone = true;
+          if (!settled) {
+            settled = true;
+            this.onEvent({
+              type: "session.created",
+              sessionId: "gemini_live_direct",
+              provider: "gemini-live",
+              model: normalizedModel,
+              capabilities: {
+                nativeFullDuplex: true,
+                liveTyping: this.opts.instantTyping,
+                videoInterleaved: true,
+                guidedGrammar: false,
+              },
+            });
+            this.emitVfsUpdate();
+            resolve();
+          }
+          return;
+        }
+        const sc = msg.serverContent;
+        if (sc) {
+          if (sc.interrupted) {
+            if ((this.opts.speechStrategy ?? "co-speech") === "co-speech") {
+              this.onEvent({ type: "audio.output.clear" });
+            } else {
+              this.preemptDirect("gemini_vad_interrupted");
+            }
+          }
+          if (sc.inputTranscription?.text) {
+            const tr = String(sc.inputTranscription.text);
+            this.onEvent({ type: "transcript.delta", role: "user", delta: tr });
+            if (isSemanticAbortUtterance(tr)) {
+              this.preemptDirect("semantic_abort_barge_in");
+            }
+          }
+          if (sc.outputTranscription?.text) {
+            this.handleDirectTokenDelta(String(sc.outputTranscription.text));
+          }
+          if (Array.isArray(sc.modelTurn?.parts)) {
+            for (const p of sc.modelTurn.parts) {
+              if (typeof p.text === "string" && p.text && !sc.outputTranscription?.text) {
+                this.handleDirectTokenDelta(p.text);
+              }
+              if (p.inlineData?.data && String(p.inlineData.mimeType || "").startsWith("audio/pcm")) {
+                const m = String(p.inlineData.mimeType).match(/rate=(\d+)/);
+                this.onEvent({
+                  type: "audio.output.delta",
+                  pcm16Base64: String(p.inlineData.data),
+                  sampleRate: m ? Number(m[1]) : 24000,
+                });
+              }
+            }
+          }
+          if (sc.turnComplete) {
+            this.handleDirectTurnDone();
+          }
+        }
+      };
+
+      ws.onerror = () => {
+        if (!settled) {
+          settled = true;
+          reject(new Error(`Failed to connect directly to Gemini Live API`));
+        }
+      };
+    });
+  }
+
+  onScreencastFrame(frame: FrameEvt): void {
+    const deduped = Boolean(frame.unchanged);
+    this.timing.onFrameCaptured(deduped, Date.now() - frame.captureTs);
+
+    if (this.opts.mode === "gateway-bridge") {
+      this.latestFrame = frame;
+      // Skip transmitting static duplicate JPEG frames over WS to save bandwidth & ViT prefill!
+      if (!deduped) {
+        this.sendGateway({
+          type: "media.video.frame",
+          frameSeq: frame.frameSeq,
+          captureTs: frame.captureTs,
+          tabGeneration: frame.tabGeneration,
+          width: frame.width,
+          height: frame.height,
+          jpegBase64: frame.jpegBase64,
+          url: frame.url,
+          title: frame.title,
+          incognito: frame.incognito,
+          openTabs: frame.openTabs,
+          uiGrounding: frame.uiGrounding,
+        });
+      }
+      return;
+    }
+
+    const shield = checkForbiddenTarget({
+      url: frame.url,
+      title: frame.title,
+      incognito: frame.incognito,
+    });
+    if (shield.forbidden) {
+      this.preemptDirect("forbidden_target_shield");
+      this.onEvent({
+        type: "error",
+        code: "forbidden_target_shielded",
+        message: shield.reason ?? "Sensitive page shielded",
+      });
+      return;
+    }
+
+    this.parser?.updateContext({
+      viewportWidth: frame.width,
+      viewportHeight: frame.height,
+    });
+
+    if (
+      deduped &&
+      this.latestFrame &&
+      this.latestFrame.width === frame.width &&
+      this.latestFrame.height === frame.height
+    ) {
+      // Refresh causal capture timestamp while keeping frameSeq stable so vllm-omni skips duplicate ViT prefill!
+      this.latestFrame = { ...this.latestFrame, captureTs: frame.captureTs };
+      return;
+    }
+
+    this.latestFrame = frame;
+
+    // Skydive `LauncherVideo` / `warmupPicture` idle prewarm: stream changed frames while silent
+    // so local MLX-Omni pre-warms ViT + System-Prompt KV BEFORE the user speaks a single word!
+    if (
+      this.opts.mode === "direct-vllm-omni" &&
+      this.vllmSupportsIdleImagePrewarm &&
+      this.directVllmWs?.readyState === WebSocket.OPEN &&
+      this.turnStartWallMs === 0 &&
+      Date.now() - this.lastVideoInjectWallMs >= 200
+    ) {
+      this.lastInjectedFrameSeq = frame.frameSeq;
+      this.lastVideoInjectWallMs = Date.now();
+      this.directVllmWs.send(
+        JSON.stringify({
+          type: "input_audio_buffer.append",
+          audio: "",
+          video_frames: [frame.jpegBase64],
+          ui_grounding: frame.uiGrounding,
+        })
+      );
+    }
+  }
+
+  onMicAudioPacket(pcm16Buffer: ArrayBuffer, sampleRate: number, durationMs: number, rms: number, seq: number): void {
+    const b64 = arrayBufferToBase64(pcm16Buffer);
+    if (this.opts.mode === "gateway-bridge") {
+      this.sendGateway({
+        type: "media.audio.append",
+        seq,
+        sampleRate,
+        pcm16Base64: b64,
+        durationMs,
+        rms,
+      });
+      return;
+    }
+
+    if (this.turnStartWallMs === 0 && rms > 0.02) {
+      this.turnStartWallMs = Date.now();
+      this.reportedTurnTtft = false;
+      this.timing.onUserSubmit(this.turnStartWallMs);
+    }
+
+    // 30s unconsumed microphone audio watchdog
+    const nowWall = Date.now();
+    if (this.lastUnconsumedAudioSince === 0) {
+      this.lastUnconsumedAudioSince = nowWall;
+    } else if (nowWall - this.lastUnconsumedAudioSince > 30_000) {
+      this.lastUnconsumedAudioSince = nowWall;
+      this.onEvent({
+        type: "error",
+        code: "audio_watchdog_timeout",
+        message: "TC has not consumed 30 seconds of microphone audio. Clear buffer or reconnect.",
+      });
+    }
+
+    if (this.opts.mode === "direct-vllm-omni") {
+      if (!this.directVllmWs || this.directVllmWs.readyState !== WebSocket.OPEN) return;
+      const now = Date.now();
+      const socketClear = this.directVllmWs.bufferedAmount < 512 * 1024;
+      const isQwen = (this.opts.model || "").toLowerCase().includes("qwen");
+      const attachVideo =
+        socketClear &&
+        this.latestFrame !== null &&
+        this.latestFrame.frameSeq !== this.lastInjectedFrameSeq &&
+        now - this.lastVideoInjectWallMs >= Math.max(400, this.vllmChunkPeriodMs * 0.8);
+
+      const payload: Record<string, any> = {
+        type: "input_audio_buffer.append",
+        audio: b64,
+        input_audio_format: "pcm16",
+        sample_rate_hz: sampleRate,
+        duration_ms: durationMs,
+        is_speech: rms > 0.018,
+      };
+      if (attachVideo && this.latestFrame) {
+        this.lastInjectedFrameSeq = this.latestFrame.frameSeq;
+        this.lastVideoInjectWallMs = now;
+        if (this.latestFrame.uiGrounding) {
+          payload.ui_grounding = this.latestFrame.uiGrounding;
+        }
+        if (!isQwen) {
+          payload.video_frames = [this.latestFrame.jpegBase64];
+        } else {
+          this.directVllmWs.send(
+            JSON.stringify({
+              type: "conversation.item.create",
+              item: {
+                type: "message",
+                role: "user",
+                content: [
+                  {
+                    type: "input_image",
+                    image_url: `data:image/jpeg;base64,${this.latestFrame.jpegBase64}`,
+                  },
+                ],
+              },
+            })
+          );
+        }
+      }
+      this.directVllmWs.send(JSON.stringify(payload));
+      return;
+    }
+
+    if (this.opts.mode === "direct-gemini-live") {
+      if (!this.directGeminiWs || this.directGeminiWs.readyState !== WebSocket.OPEN || !this.geminiSetupDone) return;
+      this.directGeminiWs.send(
+        JSON.stringify({
+          realtimeInput: {
+            audio: { mimeType: `audio/pcm;rate=${sampleRate || 16000}`, data: b64 },
+          },
+        })
+      );
+      const now = Date.now();
+      if (
+        this.latestFrame &&
+        this.latestFrame.frameSeq !== this.lastInjectedFrameSeq &&
+        now - this.lastVideoInjectWallMs >= 950 &&
+        this.directGeminiWs.bufferedAmount < 512 * 1024
+      ) {
+        this.lastInjectedFrameSeq = this.latestFrame.frameSeq;
+        this.lastVideoInjectWallMs = now;
+        this.directGeminiWs.send(
+          JSON.stringify({
+            realtimeInput: {
+              video: { mimeType: "image/jpeg", data: this.latestFrame.jpegBase64 },
+            },
+          })
+        );
+        if (this.latestFrame.uiGrounding && this.latestFrame.uiGrounding !== this.lastGeminiGrounding) {
+          this.lastGeminiGrounding = this.latestFrame.uiGrounding;
+          const scaled = scaleUiGroundingCoords(
+            this.latestFrame.uiGrounding,
+            this.opts.coordSpace,
+            this.latestFrame.width,
+            this.latestFrame.height
+          );
+          this.directGeminiWs.send(
+            JSON.stringify({
+              clientContent: {
+                turns: [
+                  {
+                    role: "user",
+                    parts: [{ text: `[Live UI Grounding @(x,y)]:\n${scaled}` }],
+                  },
+                ],
+                turnComplete: false,
+              },
+            })
+          );
+        }
+      }
+      return;
+    }
+
+    if (this.opts.mode === "direct-openai-sse") {
+      this.audioSampleRate = sampleRate;
+      const slice = this.clauseDetector.pushFrame(
+        new Uint8Array(pcm16Buffer),
+        durationMs,
+        rms
+      );
+      if (slice) {
+        const wavB64 = encodeBrowserPcmChunksToWavBase64(slice.pcmFrames, this.audioSampleRate);
+        this.enqueueOrDispatchDirectAudioClause(wavB64);
+      }
+      return;
+    }
+
+    // Direct Mock mode: act while user is still speaking after ~160ms of voice energy!
+    if (rms > 0.025) {
+      this.mockVoiceTicks += 1;
+      if (this.mockVoiceTicks === 8 && !this.mockVoiceFired) {
+        this.mockVoiceFired = true;
+        this.onEvent({
+          type: "transcript.delta",
+          role: "user",
+          delta: "帮我自动填写报销单并圈出重点…",
+        });
+        this.runDirectMockTurn("语音抢跑：自动填写报销单并圈出重点");
+      }
+    } else if (this.mockVoiceTicks > 0) {
+      this.mockVoiceTicks = Math.max(0, this.mockVoiceTicks - 1);
+      if (this.mockVoiceTicks === 0) this.mockVoiceFired = false;
+    }
+  }
+
+  commitAudio(): void {
+    if (this.opts.mode === "gateway-bridge") {
+      this.sendGateway({ type: "media.audio.commit" });
+      return;
+    }
+    this.turnStartWallMs = Date.now();
+    this.reportedTurnTtft = false;
+
+    if (this.opts.mode === "direct-vllm-omni") {
+      if (this.directVllmWs?.readyState === WebSocket.OPEN) {
+        this.directVllmWs.send(JSON.stringify({ type: "input_audio_buffer.commit", response_create: true }));
+      }
+    } else if (this.opts.mode === "direct-gemini-live") {
+      if (this.directGeminiWs?.readyState === WebSocket.OPEN && this.geminiSetupDone) {
+        this.directGeminiWs.send(JSON.stringify({ realtimeInput: { audioStreamEnd: true } }));
+      }
+    } else if (this.opts.mode === "direct-openai-sse") {
+      const slice = this.clauseDetector.flush();
+      if (!slice) return;
+      const wavB64 = encodeBrowserPcmChunksToWavBase64(slice.pcmFrames, this.audioSampleRate);
+      this.enqueueOrDispatchDirectAudioClause(wavB64);
+    } else if (!this.mockVoiceFired) {
+      this.runDirectMockTurn("语音指令：自动填写报销单");
+    }
+  }
+
+  private enqueueOrDispatchDirectAudioClause(wavB64: string): void {
+    if (this.directFetchAbort) {
+      this.pendingAudioClauses.push(wavB64);
+      return;
+    }
+    void this.streamDirectOpenAISse({ wavBase64: wavB64 });
+  }
+
+  submitSteeringText(text: string): void {
+    if (this.opts.mode === "gateway-bridge") {
+      this.sendGateway({
+        type: "input.text.steering",
+        submissionId: `sub_${Date.now()}`,
+        text,
+      });
+      return;
+    }
+
+    this.preemptDirect("user_steering");
+    this.turnStartWallMs = Date.now();
+    this.reportedTurnTtft = false;
+    this.timing.onUserSubmit(this.turnStartWallMs);
+    this.timing.onInputAccepted();
+    this.onEvent({ type: "transcript.delta", role: "user", delta: text });
+    this.ledger.appendText("user_text", text);
+
+    const enriched = `${this.buildMetadataHeader()}\n\nUser request:\n${text}`;
+    this.dispatchTextToDirectBackend(enriched, text);
+  }
+
+  onCommandResults(res: Extract<BgToPanelEvent, { type: "panel.commandResults" }>): void {
+    this.timing.onBatchExecuted({
+      actionCount: res.completedLines.length,
+      readyToStartMs: res.readyToStartMs,
+      executionMs: res.executionMs,
+      sleepCreditSavedMs: res.sleepCreditSavedMs,
+    });
+    if (this.opts.mode === "gateway-bridge") {
+      this.sendGateway({
+        type: "computer.command.results",
+        batchSeq: res.batchSeq,
+        completedLines: res.completedLines,
+        heldModifiers: res.heldModifiers,
+        cursor: res.cursor,
+        executionMs: res.executionMs,
+        sleepCreditSavedMs: res.sleepCreditSavedMs,
+      });
+      return;
+    }
+    this.heldModifiers = res.heldModifiers;
+    this.recentConfirmedLines.push(...res.completedLines);
+    if (this.recentConfirmedLines.length > 16) {
+      this.recentConfirmedLines.splice(0, this.recentConfirmedLines.length - 16);
+    }
+    this.onEvent({
+      type: "frame.telemetry",
+      captureTs: this.latestFrame?.captureTs ?? Date.now(),
+      preemptSequence: this.preemptSeq,
+      tokenOffset: this.tokenOffset,
+      windowId: this.ledger.windowId,
+      windowUsedPercent: this.ledger.usedPercent,
+      providerMode: this.opts.mode,
+      timing: this.timing.snapshot(),
+    });
+  }
+
+  getTimingSnapshot(): AVASTimingSnapshot {
+    return this.timing.snapshot();
+  }
+
+  onHumanNack(nack: Extract<BgToPanelEvent, { type: "panel.humanNack" }>): void {
+    if (this.opts.mode === "gateway-bridge") {
+      this.sendGateway({
+        type: "computer.input.nack",
+        scope: nack.scope,
+        retiredFrameTs: nack.retiredFrameTs,
+        tabGeneration: nack.tabGeneration,
+        reason: nack.reason,
+      });
+      return;
+    }
+
+    this.preemptDirect(`nack_${nack.scope}`);
+    this.heldModifiers = [];
+    this.ledger.truncateLatestAssistantTail(this.recentConfirmedLines.slice(-4).join("\n"));
+    const recovery = buildNackRecoveryPrompt(nack.scope, nack.retiredFrameTs, nack.reason);
+    this.ledger.appendText("nack_receipt", recovery);
+    if (this.opts.mode !== "direct-mock") {
+      this.dispatchTextToDirectBackend(`${this.buildMetadataHeader()}\n\n${recovery}`, recovery, "feedback");
+    }
+  }
+
+  onInspectResult(diffMarkdown: string, nodeCount: number): void {
+    if (this.opts.mode === "gateway-bridge") {
+      this.sendGateway({ type: "tool.inspect.result", diffMarkdown, nodeCount });
+      return;
+    }
+    this.ledger.appendText("ax_inspect", diffMarkdown);
+    this.dispatchTextToDirectBackend(
+      `${this.buildMetadataHeader(false)}\n\n[inspect AXTree (${nodeCount} nodes)]:\n${diffMarkdown}`,
+      diffMarkdown,
+      "feedback"
+    );
+  }
+
+  onUserClearedAnnotations(): void {
+    if (this.opts.mode === "gateway-bridge") {
+      this.sendGateway({ type: "annotations.clear" });
+      return;
+    }
+    if (this.opts.mode !== "direct-mock") {
+      this.dispatchTextToDirectBackend(
+        "User cleared desktop shapes, labels and ink. Tools reset. Start with absolute coordinates.",
+        "",
+        "feedback"
+      );
+    }
+  }
+
+  private dispatchTextToDirectBackend(
+    enrichedPrompt: string,
+    rawUserText: string,
+    role: "user" | "feedback" = "user"
+  ): void {
+    if (this.opts.mode === "direct-vllm-omni") {
+      if (!this.directVllmWs || this.directVllmWs.readyState !== WebSocket.OPEN) return;
+      if (this.vllmSupportsTextAppend && role === "user") {
+        if (this.latestFrame && this.latestFrame.frameSeq !== this.lastInjectedFrameSeq) {
+          const silent = arrayBufferToBase64(new ArrayBuffer(320));
+          this.directVllmWs.send(
+            JSON.stringify({
+              type: "input_audio_buffer.append",
+              audio: silent,
+              sample_rate_hz: 16000,
+              format: "pcm16",
+              video_frames: [this.latestFrame.jpegBase64],
+              ui_grounding: this.latestFrame.uiGrounding,
+            })
+          );
+          this.lastInjectedFrameSeq = this.latestFrame.frameSeq;
+        }
+        this.directVllmWs.send(JSON.stringify({ type: "input.text.append", text: enrichedPrompt }));
+      } else {
+        const content: any[] = [{ type: "input_text", text: enrichedPrompt }];
+        if (this.latestFrame) {
+          content.push({
+            type: "input_image",
+            image_url: `data:image/jpeg;base64,${this.latestFrame.jpegBase64}`,
+          });
+          this.lastInjectedFrameSeq = this.latestFrame.frameSeq;
+        }
+        this.directVllmWs.send(
+          JSON.stringify({
+            type: "conversation.item.create",
+            item: { type: "message", role: "user", content },
+          })
+        );
+        this.directVllmWs.send(JSON.stringify({ type: "response.create" }));
+      }
+      return;
+    }
+
+    if (this.opts.mode === "direct-gemini-live") {
+      if (!this.directGeminiWs || this.directGeminiWs.readyState !== WebSocket.OPEN || !this.geminiSetupDone) return;
+      const parts: any[] = [{ text: enrichedPrompt }];
+      if (this.latestFrame) {
+        parts.push({
+          inlineData: { mimeType: "image/jpeg", data: this.latestFrame.jpegBase64 },
+        });
+        this.lastInjectedFrameSeq = this.latestFrame.frameSeq;
+      }
+      this.directGeminiWs.send(
+        JSON.stringify({
+          clientContent: { turns: [{ role: "user", parts }], turnComplete: true },
+        })
+      );
+      return;
+    }
+
+    if (this.opts.mode === "direct-openai-sse") {
+      void this.streamDirectOpenAISse({ text: enrichedPrompt });
+      return;
+    }
+
+    if (role === "feedback") {
+      if (enrichedPrompt.includes("[inspect AXTree")) {
+        const findPt = (re: RegExp) => {
+          const line = enrichedPrompt.split("\n").find((l) => re.test(l));
+          const m = line?.match(/@\((\d+),(\d+)\)/);
+          return m ? { x: Number(m[1]), y: Number(m[2]) } : undefined;
+        };
+        this.cachedMockCoords = {
+          title: findPt(/报销项目名称|Expense Item/i) ?? this.cachedMockCoords.title,
+          amount: findPt(/报销金额|Amount/i) ?? this.cachedMockCoords.amount,
+          submit: findPt(/提交报销单|Submit/i) ?? this.cachedMockCoords.submit,
+          delete: findPt(/永久删除重复账单|Delete/i) ?? this.cachedMockCoords.delete,
+        };
+        const intent = this.pendingMockIntent;
+        this.pendingMockIntent = null;
+        if (intent === "fill") {
+          this.emitMockFillChunks("自动填报 Q4 算力账单 ($2560)");
+          return;
+        }
+        if (intent === "delete") {
+          this.emitMockDeleteChunks();
+          return;
+        }
+        this.streamMockChunks(["say : 已收到 9 步剪枝增量无障碍树快照\n", "stop\n"]);
+      }
+      return;
+    }
+    this.runDirectMockTurn(rawUserText);
+  }
+
+  private async streamDirectOpenAISse(input: { text?: string; wavBase64?: string }): Promise<void> {
+    const endpoint =
+      this.opts.omniEndpoint.trim() || "http://127.0.0.1:8000/v1/chat/completions";
+    const model = this.opts.model.trim() || "Qwen/Qwen3-Omni-30B-A3B-Instruct";
+    const frame = this.latestFrame ?? undefined;
+
+      const sys = buildSkydiveBrowserSystemPrompt({
+        viewportWidth: frame?.width ?? 1280,
+        viewportHeight: frame?.height ?? 800,
+        coordSpace: this.opts.coordSpace,
+        cursorPreset: this.opts.cursorPreset,
+        reasoningEffort: this.opts.reasoningEffort,
+        vfsMemoryDigest: this.vfs.snapshotDigest(),
+        customInstructions: this.opts.customInstructions,
+      });
+
+    const messages: any[] = [{ role: "system", content: sys }];
+    const visualCutoff = Math.max(0, this.sseHistory.length - 2);
+    this.sseHistory.forEach((h, i) => {
+      if (h.role === "assistant") {
+        messages.push({ role: "assistant", content: h.text });
+      } else {
+        const parts: any[] = [{ type: "text", text: h.text }];
+        if (h.frame && i >= visualCutoff) {
+          parts.push({
+            type: "image_url",
+            image_url: { url: `data:image/jpeg;base64,${h.frame.jpegBase64}` },
+          });
+        }
+        messages.push({ role: "user", content: parts });
+      }
+    });
+
+    const curParts: any[] = [
+      { type: "text", text: input.text ?? `${this.buildMetadataHeader()}\n(Voice audio attached)` },
+    ];
+    if (frame) {
+      curParts.push({
+        type: "image_url",
+        image_url: { url: `data:image/jpeg;base64,${frame.jpegBase64}` },
+      });
+    }
+    if (input.wavBase64) {
+      curParts.push({
+        type: "input_audio",
+        input_audio: { data: input.wavBase64, format: "wav" },
+      });
+    }
+    messages.push({ role: "user", content: curParts });
+
+    const ac = new AbortController();
+    this.directFetchAbort = ac;
+    let reply = "";
+
+    try {
+      const headers: Record<string, string> = { "Content-Type": "application/json" };
+      if (this.opts.apiKey.trim()) {
+        headers.Authorization = `Bearer ${this.opts.apiKey.trim()}`;
+      }
+      const res = await fetch(endpoint, {
+        method: "POST",
+        headers,
+        body: JSON.stringify({
+          model,
+          messages,
+          stream: true,
+          temperature: 0.1,
+          max_tokens: 256,
+          ...(this.opts.reasoningEffort === "none"
+            ? { chat_template_kwargs: { enable_thinking: false } }
+            : {}),
+          ...(this.opts.strictGrammar ? { guided_grammar: SKYDIVE_DSL_EBNF_GRAMMAR } : {}),
+        }),
+        signal: ac.signal,
+      });
+
+      if (!res.ok || !res.body) {
+        const txt = await res.text().catch(() => res.statusText);
+        this.onEvent({ type: "error", code: "sse_http_error", message: `HTTP ${res.status}: ${txt}` });
+        return;
+      }
+
+      const reader = res.body.getReader();
+      const dec = new TextDecoder();
+      let buf = "";
+
+      while (true) {
+        const { value, done } = await reader.read();
+        if (done) break;
+        buf += dec.decode(value, { stream: true });
+        const lines = buf.split("\n");
+        buf = lines.pop() ?? "";
+        for (const l of lines) {
+          const t = l.trim();
+          if (!t.startsWith("data:")) continue;
+          const data = t.slice(5).trim();
+          if (data === "[DONE]") break;
+          try {
+            const parsed = JSON.parse(data);
+            const delta = parsed.choices?.[0]?.delta?.content as string | undefined;
+            if (delta) {
+              reply += delta;
+              this.handleDirectTokenDelta(delta, frame?.captureTs);
+            }
+          } catch {
+            // partial
+          }
+        }
+      }
+
+      if (reply.trim()) {
+        this.sseHistory.push({ role: "user", text: input.text ?? "(voice)", frame });
+        this.sseHistory.push({ role: "assistant", text: reply });
+        if (this.sseHistory.length > 16) this.sseHistory.splice(0, this.sseHistory.length - 16);
+      }
+      this.handleDirectTurnDone();
+    } catch (err: any) {
+      if (err?.name !== "AbortError") {
+        this.onEvent({ type: "error", code: "sse_failed", message: String(err?.message ?? err) });
+      }
+    } finally {
+      if (this.directFetchAbort === ac) {
+        this.directFetchAbort = null;
+        const nextWav = this.pendingAudioClauses.shift();
+        if (nextWav) {
+          this.turnStartWallMs = Date.now();
+          this.reportedTurnTtft = false;
+          void this.streamDirectOpenAISse({ wavBase64: nextWav });
+        }
+      }
+    }
+  }
+
+  private runDirectMockTurn(userText: string): void {
+    const lower = userText.toLowerCase();
+
+    if (lower.includes("inspect") || lower.includes("树") || lower.includes("结构")) {
+      this.pendingMockIntent = "inspect_only";
+      this.streamMockChunks(["task v1 : 抓取 9 步剪枝无障碍树增量快照\n", "inspect\n"]);
+      return;
+    }
+    if (lower.includes("clear") || lower.includes("清除")) {
+      this.streamMockChunks(["clear\n", "say : 已清空屏幕毛玻璃与画笔批注\n", "stop\n"]);
+      return;
+    }
+    if (lower.includes("闲聊") || lower.includes("天气")) {
+      this.streamMockChunks(["<think>Background small talk; learned silence.</think>idle\n"]);
+      return;
+    }
+    if (lower.includes("delete") || lower.includes("删除") || lower.includes("confirm")) {
+      this.pendingMockIntent = "delete";
+      this.streamMockChunks(["task v1 : 敏感删除门控预审\n", "inspect\n"]);
+      return;
+    }
+
+    this.pendingMockIntent = "fill";
+    this.streamMockChunks([`task v1 : ${userText.slice(0, 34)}\n`, "inspect\n"]);
+  }
+
+  private emitMockDeleteChunks(): void {
+    const w = this.latestFrame?.width ?? 1280;
+    const h = this.latestFrame?.height ?? 774;
+    const x = this.cachedMockCoords.delete?.x ?? Math.round(w * 0.74);
+    const y = this.cachedMockCoords.delete?.y ?? Math.round(h * 0.64);
+    this.streamMockChunks([
+      "<think>Destructive action requested; require ClickPausePill confirm ring.</think>",
+      `box ${x - 105},${y - 24},${x + 105},${y + 24} #f43f5e id danger-zone\n`,
+      `label ${x - 100},${y - 52} #f43f5e style callout emphasized : [[sf:exclamationmark.triangle]] 高危操作预审\n`,
+      `confirm 3500 ${x},${y} : 即将永久删除账单记录（按 Tab 立即放行 / Esc 取消）\n`,
+      "stop\n",
+    ]);
+  }
+
+  private emitMockFillChunks(refinedTitle: string): void {
+    const w = this.latestFrame?.width ?? 1280;
+    const h = this.latestFrame?.height ?? 774;
+    const titleInputX = this.cachedMockCoords.title?.x ?? Math.round(w * 0.28);
+    const titleInputY = this.cachedMockCoords.title?.y ?? Math.round(h * 0.44);
+    const amountInputX = this.cachedMockCoords.amount?.x ?? Math.round(w * 0.28);
+    const amountInputY = this.cachedMockCoords.amount?.y ?? Math.round(h * 0.55);
+    const submitBtnX = this.cachedMockCoords.submit?.x ?? Math.round(w * 0.14);
+    const submitBtnY = this.cachedMockCoords.submit?.y ?? Math.round(h * 0.67);
+
+    this.streamMockChunks([
+      `<think>Refine v1 title, render Liquid Glass platter, stream LiveTyping, and patch VFS notes.</think>`,
+      `task.title v1 : ${refinedTitle}\n`,
+      `platter ${Math.round(w * 0.03)},${Math.round(h * 0.15)},${Math.round(w * 0.5)},${Math.round(h * 0.72)} tint #38bdf8 radius 18 id form-platter\n`,
+      `label ${Math.round(w * 0.045)},${Math.round(h * 0.12)} #38bdf8 style headline emphasized : [[sf:waveform]] 双光标后台流式操作中\n`,
+      `angle -15\n`,
+      `move${titleInputX},${titleInputY}\n`,
+      `click ${titleInputX},${titleInputY}\n`,
+      `text Q4 MiniCPM-o `,
+      `& Qwen3-Omni `,
+      `GPU Cluster\n`,
+      `sleep 180\n`,
+      `move ${amountInputX},${amountInputY} 5200\n`,
+      `click ${amountInputX},${amountInputY}\n`,
+      `text 2560.00\n`,
+      `bg ${submitBtnX - 70},${submitBtnY} ${submitBtnX + 70},${submitBtnY} #facc15\n`,
+      `pen3 @4 ${submitBtnX - 78},${submitBtnY - 24} `,
+      `${submitBtnX + 78},${submitBtnY - 24} `,
+      `${submitBtnX + 78},${submitBtnY + 24} `,
+      `${submitBtnX - 78},${submitBtnY + 24} `,
+      `${submitBtnX - 78},${submitBtnY - 24} #10b981\n`,
+      `click ${submitBtnX},${submitBtnY}\n`,
+      `*** Begin Patch\n*** Add File: v1/notes.md\n+# Reimbursement v1\n+Item: Q4 MiniCPM-o & Qwen3-Omni GPU Cluster\n+Amount: $2,560.00\n*** End Patch\n`,
+      `task.finish v1\n`,
+      `angle 0\n`,
+      `say : 已完成流式填表、荧光笔圈阅与 VFS 笔记归档\n`,
+      `stop\n`,
+    ]);
+  }
+
+  private streamMockChunks(chunks: string[]): void {
+    const ts = this.latestFrame?.captureTs ?? Date.now();
+    chunks.forEach((c, idx) => {
+      const t = window.setTimeout(() => {
+        this.mockTimers.delete(t);
+        this.handleDirectTokenDelta(c, ts);
+        if (idx === chunks.length - 1) this.handleDirectTurnDone();
+      }, idx * 38);
+      this.mockTimers.add(t);
+    });
+  }
+
+  private handleDirectTokenDelta(delta: string, explicitCaptureTs?: number): void {
+    if (!this.parser) return;
+    this.lastUnconsumedAudioSince = Date.now();
+    this.tokenOffset += new TextEncoder().encode(delta).byteLength;
+    this.currentTurnText += delta;
+    this.timing.onTokenDelta();
+
+    const captureTs = explicitCaptureTs ?? this.latestFrame?.captureTs ?? Date.now();
+    const tabGen = this.latestFrame?.tabGeneration ?? 1;
+
+    if (!this.reportedTurnTtft && this.turnStartWallMs > 0) {
+      this.reportedTurnTtft = true;
+      this.onEvent({
+        type: "frame.telemetry",
+        captureTs,
+        ttftMs: Date.now() - this.turnStartWallMs,
+        preemptSequence: this.preemptSeq,
+        tokenOffset: this.tokenOffset,
+        windowId: this.ledger.windowId,
+        windowUsedPercent: this.ledger.usedPercent,
+        providerMode: this.opts.mode,
+        timing: this.timing.snapshot(),
+      });
+    }
+
+    const updates = this.parser.feed(delta, captureTs, tabGen);
+    for (const u of updates) {
+      if (u.op === "begin") this.timing.onSpeculativeBegin();
+      if (u.op === "ready") this.timing.onCommandReady(captureTs);
+    }
+    if (updates.length > 0) this.dispatchDirectUpdates(updates);
+  }
+
+  private handleDirectTurnDone(): void {
+    if (!this.parser) return;
+    const captureTs = this.latestFrame?.captureTs ?? Date.now();
+    const tabGen = this.latestFrame?.tabGeneration ?? 1;
+    const tail = this.parser.flush(captureTs, tabGen);
+    if (tail.length > 0) this.dispatchDirectUpdates(tail);
+
+    if (this.currentTurnText.trim()) {
+      this.ledger.appendText("assistant_dsl", this.currentTurnText);
+      this.currentTurnText = "";
+      if (this.ledger.shouldAutoReset()) {
+        const r = this.ledger.resetWindow();
+        this.onEvent({
+          type: "context.window.updated",
+          windowId: r.newWindowId,
+          usedPercent: this.ledger.usedPercent,
+          tokenPosition: this.ledger.tokenPosition,
+          resetTriggered: true,
+        });
+      } else {
+        this.onEvent({
+          type: "context.window.updated",
+          windowId: this.ledger.windowId,
+          usedPercent: this.ledger.usedPercent,
+          tokenPosition: this.ledger.tokenPosition,
+        });
+      }
+    }
+    this.turnStartWallMs = 0;
+  }
+
+  private dispatchDirectUpdates(updates: CommandStreamUpdate[]): void {
+    const out: CommandStreamUpdate[] = [];
+    for (const u of updates) {
+      if (u.op === "ready" && u.command) {
+        const cmd = u.command;
+        if (cmd.kind === "idle") continue;
+        if (cmd.kind === "task") {
+          const prev = this.activeTasks.get(cmd.alias);
+          const status: SpokenTaskState["status"] =
+            cmd.op === "finish"
+              ? "completed"
+              : cmd.op === "dismiss"
+              ? "cancelled"
+              : cmd.op === "queue"
+              ? "queued"
+              : cmd.op === "title"
+              ? prev?.status ?? "active"
+              : "active";
+          const task: SpokenTaskState = {
+            alias: cmd.alias,
+            summary: cmd.summary ?? prev?.summary ?? cmd.alias,
+            status,
+            createdAt: prev?.createdAt ?? Date.now(),
+          };
+          this.activeTasks.set(cmd.alias, task);
+          this.onEvent({ type: "computer.label.updated", task });
+          continue;
+        }
+        const guardianProbe = auditCommandForGuardian(cmd);
+        if (!guardianProbe.allowed) {
+          const checkId = `chk_${u.id}`;
+          this.onEvent({
+            type: "computer.safety.started",
+            checkId,
+            commandId: u.id,
+            reason: guardianProbe.reason ?? "Guardian safety check",
+          });
+          this.onEvent({
+            type: "computer.safety.finished",
+            checkId,
+            commandId: u.id,
+            outcome: "blocked",
+            explanation: guardianProbe.reason,
+          });
+          continue;
+        }
+        if (cmd.kind === "vfs") {
+          if (cmd.op === "write" && cmd.path && cmd.content !== undefined) {
+            this.vfs.write(cmd.path, cmd.content);
+            this.emitVfsUpdate();
+          } else if (cmd.op === "append" && cmd.path && cmd.content !== undefined) {
+            this.vfs.append(cmd.path, cmd.content);
+            this.emitVfsUpdate();
+          } else if (cmd.op === "read" && cmd.path) {
+            const content = this.vfs.read(cmd.path, cmd.offset, cmd.limit);
+            this.dispatchTextToDirectBackend(`[vfs.read ${cmd.path}]:\n${content}`, "", "feedback");
+          } else if (cmd.op === "search" && cmd.content) {
+            const hits = this.vfs.search(cmd.content);
+            this.dispatchTextToDirectBackend(`[vfs.search "${cmd.content}"]:\n${hits}`, "", "feedback");
+          } else if (cmd.op === "list") {
+            const list = this.vfs.list(cmd.path).map((f) => `${f.path} (rev ${f.revision})`).join("\n");
+            this.dispatchTextToDirectBackend(`[vfs.list]:\n${list}`, "", "feedback");
+          }
+          continue;
+        }
+        if (cmd.kind === "vfs_patch") {
+          this.vfs.applyPatch(cmd.patchText);
+          this.emitVfsUpdate();
+          continue;
+        }
+        if (cmd.kind === "context") {
+          if (cmd.op === "remaining") {
+            this.dispatchTextToDirectBackend(
+              `[context.remaining]: window=#${this.ledger.windowId}, used=${this.ledger.usedPercent}%, remainingTokens=${this.ledger.remainingTokens}`,
+              "",
+              "feedback"
+            );
+          } else {
+            const r = this.ledger.resetWindow(cmd.summary);
+            this.onEvent({
+              type: "context.window.updated",
+              windowId: r.newWindowId,
+              usedPercent: this.ledger.usedPercent,
+              tokenPosition: this.ledger.tokenPosition,
+              resetTriggered: true,
+            });
+          }
+          continue;
+        }
+        if (cmd.kind === "history") {
+          const digest =
+            cmd.op === "windows"
+              ? this.ledger.formatWindowsDigest()
+              : this.ledger.formatWindowItems(cmd.windowId);
+          this.dispatchTextToDirectBackend(`[history.${cmd.op}]:\n${digest}`, "", "feedback");
+          continue;
+        }
+        if (cmd.kind === "say") {
+          this.onEvent({ type: "transcript.delta", role: "assistant", delta: `${cmd.text}\n` });
+          continue;
+        }
+        if (cmd.kind === "stop") {
+          for (const t of this.activeTasks.values()) {
+            if (t.status === "active") {
+              t.status = "completed";
+              this.onEvent({ type: "computer.label.updated", task: t });
+            }
+          }
+        }
+      }
+      out.push(u);
+    }
+
+    if (out.length > 0) {
+      this.batchSeq += 1;
+      this.onEvent({
+        type: "computer.commands",
+        batchSeq: this.batchSeq,
+        preemptSequence: this.preemptSeq,
+        updates: out,
+      });
+    }
+  }
+
+  private preemptDirect(reason: string): void {
+    this.preemptSeq += 1;
+    this.pendingAudioClauses = [];
+    this.clauseDetector.reset();
+    this.onEvent({ type: "audio.output.clear" });
+    for (const t of this.mockTimers) window.clearTimeout(t);
+    this.mockTimers.clear();
+    if (this.directFetchAbort) {
+      this.directFetchAbort.abort();
+      this.directFetchAbort = null;
+    }
+    if (this.directVllmWs?.readyState === WebSocket.OPEN) {
+      this.directVllmWs.send(JSON.stringify({ type: "response.cancel" }));
+      this.directVllmWs.send(JSON.stringify({ type: "input_audio_buffer.clear" }));
+    }
+    const frameTs = this.latestFrame?.captureTs ?? Date.now();
+    const tabGen = this.latestFrame?.tabGeneration ?? 1;
+    const cancelled = this.parser?.cancelInFlight(reason, frameTs, tabGen) ?? [];
+    // Immediately dismiss any active ClickPausePill `confirm` countdown ring on the webpage!
+    cancelled.push({
+      id: `preempt_confirm_${this.preemptSeq}`,
+      op: "ready",
+      rawLine: "confirm.cancel",
+      command: { kind: "confirm_cancel", scope: "passive" },
+      inputFrameCaptureTs: frameTs,
+      tabGeneration: tabGen,
+    });
+    this.batchSeq += 1;
+    this.onEvent({
+      type: "computer.commands",
+      batchSeq: this.batchSeq,
+      preemptSequence: this.preemptSeq,
+      updates: cancelled,
+    });
+    this.onEvent({
+      type: "frame.telemetry",
+      captureTs: frameTs,
+      preemptSequence: this.preemptSeq,
+      tokenOffset: this.tokenOffset,
+      windowId: this.ledger.windowId,
+      windowUsedPercent: this.ledger.usedPercent,
+      providerMode: this.opts.mode,
+      timing: this.timing.snapshot(),
+    });
+  }
+
+  private emitVfsUpdate(): void {
+    this.onEvent({
+      type: "vfs.updated",
+      files: this.vfs.list().map((f) => ({
+        path: f.path,
+        revision: f.revision,
+        preview: f.content.slice(0, 260),
+      })),
+    });
+  }
+
+  private buildMetadataHeader(includeUiGrounding = true): string {
+    const header = formatPromptMetadata({
+      sessionStartWallMs: this.sessionStartWallMs,
+      frameCaptureTs: this.latestFrame?.captureTs ?? Date.now(),
+      tabGeneration: this.latestFrame?.tabGeneration ?? 1,
+      heldModifiers: this.heldModifiers,
+      recentConfirmedCommands: this.recentConfirmedLines,
+      activeTasks: Array.from(this.activeTasks.values()),
+      openTabs: this.latestFrame?.openTabs,
+      windowId: this.ledger.windowId,
+      windowUsedPercent: this.ledger.usedPercent,
+    });
+    if (includeUiGrounding && this.latestFrame?.uiGrounding) {
+      const scaled = scaleUiGroundingCoords(
+        this.latestFrame.uiGrounding,
+        this.opts.coordSpace,
+        this.latestFrame.width,
+        this.latestFrame.height
+      );
+      return `${header}\n[UI Grounding — exact interactive element centers @(x,y)]:\n${scaled}`;
+    }
+    return header;
+  }
+
+  private sendGateway(evt: ClientToGatewayEvent): void {
+    if (this.gatewayWs?.readyState === WebSocket.OPEN) {
+      this.gatewayWs.send(JSON.stringify(evt));
+    }
+  }
+
+  stop(): void {
+    if (this.opts.mode === "gateway-bridge") {
+      this.sendGateway({ type: "session.stop" });
+      this.gatewayWs?.close();
+      this.gatewayWs = null;
+      return;
+    }
+    this.preemptDirect("stopped");
+    this.directVllmWs?.close();
+    this.directVllmWs = null;
+    this.directGeminiWs?.close();
+    this.directGeminiWs = null;
+    this.geminiSetupDone = false;
+  }
+}

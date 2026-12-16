@@ -1,0 +1,31 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 11
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+      - name: Install Chromium for MV3 Extension E2E
+        run: pnpm exec playwright-core install --with-deps chromium
+      - name: Verify Python MLX server syntax
+        run: python3 -m py_compile scripts/mlx-omni-realtime-server.py
+      - name: Typecheck
+        run: pnpm typecheck
+      - name: Build all packages & MV3 extension
+        run: pnpm build
+      - name: Run Protocol, Gateway, and Real-Chromium Extension E2E + Latency Benchmarks
+        run: pnpm test

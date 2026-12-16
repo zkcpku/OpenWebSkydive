@@ -1,0 +1,7 @@
+# Local macOS Apple Silicon (M1/M2/M3/M4 Metal GPU) Full-Duplex Omni Server dependencies
+# Setup: `pnpm setup:mlx-omni` (or `uv venv .venv-mlx && uv pip install --python .venv-mlx/bin/python -r requirements-mlx.txt`)
+mlx-vlm>=0.8.5
+mlx-audio>=0.4.0
+websockets>=13.0
+Pillow>=10.0.0
+numpy>=1.26.0

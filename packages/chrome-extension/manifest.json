@@ -1,0 +1,67 @@
+{
+  "manifest_version": 3,
+  "name": "OpenWebSkydive Browser Agent",
+  "version": "0.1.0",
+  "description": "Full-duplex co-speech voice & visual browser control agent powered by open-source Omni models.",
+  "homepage_url": "https://github.com/zkcpku/OpenWebSkydive",
+  "permissions": [
+    "debugger",
+    "sidePanel",
+    "activeTab",
+    "tabs",
+    "scripting",
+    "storage"
+  ],
+  "host_permissions": [
+    "<all_urls>"
+  ],
+  "background": {
+    "service_worker": "background.js",
+    "type": "module"
+  },
+  "side_panel": {
+    "default_path": "sidepanel.html"
+  },
+  "action": {
+    "default_title": "Open OpenSkydive Side Panel",
+    "default_icon": {
+      "16": "icons/icon16.png",
+      "48": "icons/icon48.png",
+      "128": "icons/icon128.png"
+    }
+  },
+  "icons": {
+    "16": "icons/icon16.png",
+    "48": "icons/icon48.png",
+    "128": "icons/icon128.png"
+  },
+  "content_scripts": [
+    {
+      "matches": ["<all_urls>"],
+      "js": ["content-overlay.js"],
+      "run_at": "document_end"
+    }
+  ],
+  "web_accessible_resources": [
+    {
+      "resources": ["audio-worklet.js", "mic-permission.html"],
+      "matches": ["<all_urls>"]
+    }
+  ],
+  "commands": {
+    "_execute_action": {
+      "suggested_key": {
+        "default": "Alt+Shift+S",
+        "mac": "Command+Shift+Y"
+      },
+      "description": "Toggle OpenSkydive Side Panel"
+    },
+    "preempt-ai": {
+      "suggested_key": {
+        "default": "Alt+Shift+X",
+        "mac": "Command+Shift+X"
+      },
+      "description": "Emergency Preempt / Stop AI Actions (NACK)"
+    }
+  }
+}

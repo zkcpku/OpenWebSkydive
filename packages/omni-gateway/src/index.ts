@@ -1,0 +1,266 @@
+import http from "node:http";
+import { WebSocketServer } from "ws";
+import type { AVASTimingSnapshot, ClientToGatewayEvent } from "@openskydive/protocol";
+import { SkydiveGatewaySession } from "./session.js";
+
+export interface BridgeSessionSummary {
+  sessionId: string;
+  provider: string;
+  url: string;
+  title: string;
+  viewport: { width: number; height: number };
+  windowId: number;
+  windowUsedPercent: number;
+  timing: AVASTimingSnapshot;
+}
+
+export interface GatewayServerHandle {
+  port: number;
+  url: string;
+  /** Lists live Chrome Extension sessions currently attached in Gateway Bridge Mode. */
+  listSessions: () => BridgeSessionSummary[];
+  /** Executes compact Skydive DSL directly on a live Chrome Extension tab (`AgentOverChromeBridge` style). */
+  dispatchDsl: (dslScript: string, sessionId?: string) => { sessionId: string; readyCount: number };
+  /** Executes compact Skydive DSL and awaits browser `computer.command.results` completion. */
+  dispatchDslAndWait: (
+    dslScript: string,
+    sessionId?: string,
+    timeoutMs?: number
+  ) => Promise<{ completedLines: string[]; executionMs: number; sleepCreditSavedMs: number }>;
+  /** Captures and returns the 9-step pruned Blink AXTree from the attached Chrome tab. */
+  inspectAXTree: (
+    sessionId?: string,
+    timeoutMs?: number
+  ) => Promise<{ diffMarkdown: string; nodeCount: number }>;
+  /** Sends a natural-language Omni steering prompt to a live Chrome Extension tab. */
+  submitPrompt: (text: string, sessionId?: string) => Promise<{ sessionId: string }>;
+  /** Immediately preempts in-flight actions and voice output on a live Chrome Extension tab. */
+  preempt: (reason?: string, sessionId?: string) => boolean;
+  close: () => Promise<void>;
+}
+
+async function readJsonBody(req: http.IncomingMessage): Promise<Record<string, any>> {
+  const chunks: Buffer[] = [];
+  let total = 0;
+  for await (const chunk of req) {
+    const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+    total += buf.byteLength;
+    if (total > 1024 * 1024) throw new Error("Payload too large");
+    chunks.push(buf);
+  }
+  const raw = Buffer.concat(chunks).toString("utf8").trim();
+  return raw ? JSON.parse(raw) : {};
+}
+
+function sendJson(res: http.ServerResponse, status: number, payload: unknown): void {
+  res.writeHead(status, {
+    "Content-Type": "application/json",
+    "Access-Control-Allow-Origin": "*",
+    "Access-Control-Allow-Headers": "Content-Type, Authorization",
+    "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
+  });
+  res.end(JSON.stringify(payload));
+}
+
+export async function startOmniGatewayServer(
+  port = 8787,
+  host = "127.0.0.1"
+): Promise<GatewayServerHandle> {
+  const sessions = new Map<string, SkydiveGatewaySession>();
+  const requiredToken = process.env.OPENSKYDIVE_BRIDGE_TOKEN?.trim();
+
+  const resolveSession = (explicitId?: string): SkydiveGatewaySession => {
+    if (explicitId) {
+      const found = sessions.get(explicitId);
+      if (!found) throw new Error(`Bridge session not found: ${explicitId}`);
+      return found;
+    }
+    const all = Array.from(sessions.values());
+    if (all.length === 0) {
+      throw new Error(
+        "No Chrome Extension tab connected to Gateway Bridge. Open SidePanel -> Gateway Bridge -> Connect."
+      );
+    }
+    return all[all.length - 1];
+  };
+
+  const httpServer = http.createServer(async (req, res) => {
+    if (req.method === "OPTIONS") {
+      sendJson(res, 204, {});
+      return;
+    }
+
+    const reqUrl = new URL(req.url ?? "/", `http://${req.headers.host ?? "127.0.0.1"}`);
+
+    if (reqUrl.pathname === "/health") {
+      sendJson(res, 200, {
+        ok: true,
+        service: "openskydive-omni-gateway",
+        protocol: "openskydive-v1",
+        connectedSessions: sessions.size,
+        providers: ["vllm-omni-duplex", "dashscope-omni", "gemini-live", "openai-compat-sse", "mock"],
+      });
+      return;
+    }
+
+    if (reqUrl.pathname.startsWith("/api/")) {
+      if (requiredToken) {
+        const auth = req.headers.authorization ?? "";
+        if (auth !== `Bearer ${requiredToken}`) {
+          sendJson(res, 401, { ok: false, error: "Unauthorized: invalid OPENSKYDIVE_BRIDGE_TOKEN" });
+          return;
+        }
+      }
+
+      try {
+        if (req.method === "GET" && reqUrl.pathname === "/api/sessions") {
+          sendJson(res, 200, {
+            ok: true,
+            sessions: Array.from(sessions.values()).map((s) => s.getSummary()),
+          });
+          return;
+        }
+
+        if (req.method === "POST" && reqUrl.pathname === "/api/dsl") {
+          const body = await readJsonBody(req);
+          if (typeof body.dsl !== "string" || !body.dsl.trim()) {
+            sendJson(res, 400, { ok: false, error: "Missing non-empty 'dsl' string" });
+            return;
+          }
+          const target = resolveSession(body.sessionId);
+          const readyCount = target.dispatchExternalDsl(body.dsl);
+          sendJson(res, 200, { ok: true, sessionId: target.id, readyCount });
+          return;
+        }
+
+        if (req.method === "POST" && reqUrl.pathname === "/api/prompt") {
+          const body = await readJsonBody(req);
+          if (typeof body.text !== "string" || !body.text.trim()) {
+            sendJson(res, 400, { ok: false, error: "Missing non-empty 'text' string" });
+            return;
+          }
+          const target = resolveSession(body.sessionId);
+          await target.submitExternalPrompt(body.text);
+          sendJson(res, 200, { ok: true, sessionId: target.id });
+          return;
+        }
+
+        if (req.method === "POST" && reqUrl.pathname === "/api/inspect") {
+          const body = await readJsonBody(req);
+          const target = resolveSession(body.sessionId);
+          const result = await target.inspectExternalAXTree(body.timeoutMs);
+          sendJson(res, 200, { ok: true, sessionId: target.id, ...result });
+          return;
+        }
+
+        if (req.method === "POST" && reqUrl.pathname === "/api/preempt") {
+          const body = await readJsonBody(req);
+          const target = resolveSession(body.sessionId);
+          target.preemptExternal(body.reason);
+          sendJson(res, 200, { ok: true, sessionId: target.id });
+          return;
+        }
+      } catch (err: any) {
+        sendJson(res, 400, { ok: false, error: String(err?.message ?? err) });
+        return;
+      }
+    }
+
+    res.writeHead(404);
+    res.end("OpenSkydive Gateway: connect via WebSocket at /realtime/sd or REST at /api/sessions");
+  });
+
+  const wss = new WebSocketServer({ server: httpServer });
+
+  wss.on("connection", (ws, req) => {
+    const url = req.url ?? "";
+    if (!url.startsWith("/realtime/sd")) {
+      ws.close(1008, "Invalid path; expected /realtime/sd");
+      return;
+    }
+
+    const session = new SkydiveGatewaySession(ws);
+    sessions.set(session.id, session);
+
+    ws.on("message", (raw) => {
+      try {
+        const evt = JSON.parse(raw.toString()) as ClientToGatewayEvent;
+        void session.handleClientEvent(evt);
+      } catch (err: any) {
+        ws.send(
+          JSON.stringify({
+            type: "error",
+            code: "invalid_json",
+            message: String(err?.message ?? err),
+          })
+        );
+      }
+    });
+
+    ws.on("close", () => {
+      sessions.delete(session.id);
+      void session.close();
+    });
+  });
+
+  await new Promise<void>((resolve, reject) => {
+    httpServer.once("error", reject);
+    httpServer.listen(port, host, () => resolve());
+  });
+
+  const addr = httpServer.address();
+  const actualPort = typeof addr === "object" && addr ? addr.port : port;
+
+  return {
+    port: actualPort,
+    url: `ws://${host}:${actualPort}/realtime/sd?protocol=openskydive-v1`,
+    listSessions: () => Array.from(sessions.values()).map((s) => s.getSummary()),
+    dispatchDsl: (dslScript: string, sessionId?: string) => {
+      const s = resolveSession(sessionId);
+      return { sessionId: s.id, readyCount: s.dispatchExternalDsl(dslScript) };
+    },
+    dispatchDslAndWait: async (dslScript: string, sessionId?: string, timeoutMs?: number) => {
+      const s = resolveSession(sessionId);
+      return s.dispatchExternalDslAndWait(dslScript, timeoutMs);
+    },
+    inspectAXTree: async (sessionId?: string, timeoutMs?: number) => {
+      const s = resolveSession(sessionId);
+      return s.inspectExternalAXTree(timeoutMs);
+    },
+    submitPrompt: async (text: string, sessionId?: string) => {
+      const s = resolveSession(sessionId);
+      await s.submitExternalPrompt(text);
+      return { sessionId: s.id };
+    },
+    preempt: (reason?: string, sessionId?: string) => {
+      try {
+        const s = resolveSession(sessionId);
+        s.preemptExternal(reason);
+        return true;
+      } catch {
+        return false;
+      }
+    },
+    close: () =>
+      new Promise<void>((resolve) => {
+        sessions.clear();
+        for (const client of wss.clients) {
+          client.terminate();
+        }
+        wss.close(() => {
+          httpServer.close(() => resolve());
+        });
+      }),
+  };
+}
+
+export * from "./session.js";
+export * from "./bridge-agent.js";
+export * from "./workflow-runner.js";
+export * from "./mcp-server.js";
+export * from "./providers/types.js";
+export * from "./providers/vllm-omni-duplex.js";
+export * from "./providers/dashscope-omni.js";
+export * from "./providers/gemini-live.js";
+export * from "./providers/openai-compat-sse.js";
+export * from "./providers/mock-omni.js";
