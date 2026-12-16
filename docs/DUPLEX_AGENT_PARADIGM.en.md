@@ -88,4 +88,4 @@ pnpm eval:duplex-live  # Live local Qwen3-VL-4B zero-shot custom `pin` verb + ch
 npx openskydive-gateway --port 8787 -e ./examples/extensions/pin-compare-extension.mjs
 ```
 
-Inside the Chrome MV3 SidePanel steering bar, type `/extensions` to inspect live `DuplexKernelEngine` diagnostics or `/reload` to hot-swap extensions while preserving `VirtualFileSystem` memory and `epoch`.
+Inside the Chrome MV3 SidePanel steering bar, type `/extensions` to inspect live `DuplexKernelEngine` diagnostics (`epoch`, `generation`, `activeVerbs`, valve latency, isolated fault counters), `/guide on | strict | off` to toggle built-in `core:co-pilot-guide` Co-Pilot Guide Mode out of the box, or `/reload` to hot-swap extensions while preserving `VirtualFileSystem` memory and `epoch`.

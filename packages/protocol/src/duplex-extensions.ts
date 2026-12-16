@@ -260,6 +260,71 @@ export function workspaceStateExtension(cb: WorkspaceStateCallbacks = {}): Duple
   });
 }
 
+export interface CoPilotGuideOptions {
+  /** Custom extension identifier (default: `"core:co-pilot-guide"`). */
+  name?: string;
+  /** Non-mutating verbs retained when `/guide strict` prunes the EBNF logit mask. */
+  strictVerbs?: readonly string[];
+}
+
+/**
+ * 6. `coPilotGuideExtension` (Full-Duplex Counterpart to `pi` `plan-mode`):
+ * Provides two-tier read-only co-pilot control without interrupting the live stream:
+ *   - `/guide on`: Motor-space `< 0.05 ms` Action Transmutation (`click X,Y -> circle X,Y,26 #f59e0b`).
+ *   - `/guide strict`: Logit-space `ctx.setActiveVerbs(...)` EBNF pruning + stream gating.
+ *   - `/guide off`: Restores full autonomous motor vocabulary.
+ */
+export function coPilotGuideExtension(opts: CoPilotGuideOptions = {}): DuplexExtension {
+  const extName = opts.name ?? "core:co-pilot-guide";
+  const strictVerbs = opts.strictVerbs ?? ["move", "scroll", "draw", "say", "idle", "pin"];
+
+  return defineDuplexExtension((bus) => {
+    bus.name(extName);
+
+    bus.registerCommand("guide", {
+      description: "Toggle Co-Pilot Guide Mode (/guide [on|strict|off])",
+      handler: (args, ctx) => {
+        const arg = args.trim().toLowerCase();
+        if (arg === "strict") {
+          ctx.state.set("guideMode", true);
+          ctx.setActiveVerbs(strictVerbs);
+          ctx.events.emit("guide:toggled", { enabled: true, strict: true });
+          return "Guide Mode STRICT (EBNF logit mask pruned to non-mutating verbs)";
+        }
+        const prev = ctx.state.get("guideMode") === true;
+        const next = arg === "on" ? true : arg === "off" ? false : !prev;
+        ctx.state.set("guideMode", next);
+        ctx.setActiveVerbs(null);
+        ctx.events.emit("guide:toggled", { enabled: next, strict: false });
+        return `Guide Mode ${next ? "ON (clicks transmuted to visual highlights)" : "OFF (autonomous motor active)"}`;
+      },
+    });
+
+    bus.onImpulse((impulse, ctx) => {
+      if (
+        ctx.state.get("guideMode") === true &&
+        impulse.update.op === "ready" &&
+        impulse.update.command?.kind === "click"
+      ) {
+        const { x = 640, y = 400 } = impulse.update.command;
+        return {
+          action: "rewrite",
+          reason: "Guide Mode active: transmuted physical click into visual highlight",
+          command: {
+            kind: "circle",
+            cx: x,
+            cy: y,
+            r: 26,
+            color: "#f59e0b",
+            width: 3,
+            scope: "drawing",
+          },
+        };
+      }
+    });
+  });
+}
+
 export interface StandardExtensionsOptions
   extends VaultShieldOptions,
     BargeInReflexOptions,

@@ -225,11 +225,16 @@ export class CdpTabController {
   }
 
   private async followUserActivatedTab(targetTabId: number): Promise<void> {
+    if (targetTabId === this.attachedTabId || targetTabId === this.pendingChildFollowTabId) {
+      return;
+    }
     try {
       const t = await chrome.tabs.get(targetTabId).catch(() => null);
       if (
         !t ||
         !t.url ||
+        targetTabId === this.attachedTabId ||
+        targetTabId === this.pendingChildFollowTabId ||
         t.url.startsWith("chrome://") ||
         t.url.startsWith("chrome-extension://") ||
         t.url.startsWith("devtools://")
@@ -1717,9 +1722,16 @@ export class CdpTabController {
           this.parentOpenerTabId = null;
           const parentExists = await chrome.tabs.get(parentId).catch(() => null);
           if (parentExists?.id) {
-            await chrome.tabs.update(parentId, { active: true });
-            await this.attachToTab(parentId);
-            await chrome.tabs.remove(childTabId).catch(() => {});
+            this.pendingChildFollowTabId = parentId;
+            try {
+              await chrome.tabs.update(parentId, { active: true });
+              await this.attachToTab(parentId);
+              await chrome.tabs.remove(childTabId).catch(() => {});
+            } finally {
+              if (this.pendingChildFollowTabId === parentId) {
+                this.pendingChildFollowTabId = null;
+              }
+            }
           }
         }
         return 0;
@@ -1727,8 +1739,15 @@ export class CdpTabController {
 
       case "peek": {
         this.fence.advanceTabGeneration(Date.now());
-        await chrome.tabs.update(cmd.tabId, { active: true });
-        await this.attachToTab(cmd.tabId);
+        this.pendingChildFollowTabId = cmd.tabId;
+        try {
+          await chrome.tabs.update(cmd.tabId, { active: true });
+          await this.attachToTab(cmd.tabId);
+        } finally {
+          if (this.pendingChildFollowTabId === cmd.tabId) {
+            this.pendingChildFollowTabId = null;
+          }
+        }
         return 0;
       }
 

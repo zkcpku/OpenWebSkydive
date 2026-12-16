@@ -999,17 +999,20 @@ test("Real Chromium MV3 Extension E2E: CDP Screencast, 9-step AXTree inspect, Du
       `Expected #timing-duplex-bus pane to render live DuplexAgent diagnostics, got: ${busDiag.busDomText}`
     );
 
-    // Verify `pi`-style interactive `/extensions`, custom `/pins`, & `/reload` slash commands in SidePanel (preserving VFS & causal epoch!)
+    // Verify `pi`-style interactive `/extensions`, built-in `/guide`, custom `/pins`, & `/reload` slash commands in SidePanel (preserving VFS & causal epoch!)
     await panelPage.evaluate(async () => {
       await window.__OPENSKYDIVE_PANEL_API__.submitPromptText("/extensions");
+      await window.__OPENSKYDIVE_PANEL_API__.submitPromptText("/guide strict");
+      await window.__OPENSKYDIVE_PANEL_API__.submitPromptText("/extensions");
+      await window.__OPENSKYDIVE_PANEL_API__.submitPromptText("/guide off");
       await window.__OPENSKYDIVE_PANEL_API__.submitPromptText("/pins");
       await window.__OPENSKYDIVE_PANEL_API__.submitPromptText("/reload");
     });
     const chatAfterSlash = await panelPage.locator("#pane-chat").textContent();
     assert.match(
       chatAfterSlash ?? "",
-      /\[DuplexBus epoch=#\d+ gen=#1\].*activeVerbs=\[all\].*commands=\[\/pins\].*\[\/pins\].*MV3 Duplex Pin.*\[DuplexBus \/reload\] Hot-reloaded.*gen=#2 fenced & VFS preserved/s,
-      `Expected /extensions, /pins, and /reload slash commands to execute cleanly in #pane-chat, got: ${chatAfterSlash}`
+      /\[DuplexBus epoch=#\d+ gen=#1\].*activeVerbs=\[all\].*commands=\[\/guide, \/pins\].*\[\/guide\] Guide Mode STRICT.*activeVerbs=\[move,scroll,draw,say,idle,pin\].*\[\/guide\] Guide Mode OFF.*\[\/pins\].*MV3 Duplex Pin.*\[DuplexBus \/reload\] Hot-reloaded.*gen=#2 fenced & VFS preserved/s,
+      `Expected /extensions, /guide, /pins, and /reload slash commands to execute cleanly in #pane-chat, got: ${chatAfterSlash}`
     );
     assert.match(
       (await panelPage.locator("#pane-vfs").textContent()) ?? "",

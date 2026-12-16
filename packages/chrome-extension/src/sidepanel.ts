@@ -625,11 +625,12 @@ function renderTimingPane(t: AVASTimingSnapshot): void {
     ? `
     <div class="timing-group" id="timing-duplex-bus">
       <div class="timing-group-title">④ Duplex Kernel Bus (S_in ∥ S_out)</div>
-      <div class="timing-row"><span>Causal Epoch / Batch</span><strong>#${diag.epoch} · b${diag.batchSeq}</strong></div>
+      <div class="timing-row"><span>Epoch / Gen / Batch</span><strong>#${diag.epoch} · g${diag.generation} · b${diag.batchSeq}</strong></div>
       <div class="timing-row"><span>Active Extensions</span><strong>${diag.extensions.length}</strong></div>
       <div class="timing-row"><span>Custom DSL Verbs</span><strong>${diag.customVerbs.length > 0 ? diag.customVerbs.join(", ") : "—"}</strong></div>
+      <div class="timing-row"><span>Active Verb Mask</span><strong>${diag.activeVerbs ? diag.activeVerbs.join(", ") : "all"}</strong></div>
       <div class="timing-row"><span>Impulse Valve (mean / max)</span><strong>${diag.meanValveUs.toFixed(1)} / ${diag.maxValveUs.toFixed(1)} µs</strong></div>
-      <div class="timing-row"><span>Isolated Tap Faults</span><strong>${diag.tapErrors}</strong></div>
+      <div class="timing-row"><span>Isolated Faults (Tap / Hook)</span><strong>${diag.tapErrors} / ${diag.extensionErrors}</strong></div>
     </div>`
     : "";
   paneTiming.innerHTML = `
@@ -1073,6 +1074,7 @@ async function handleSlashCommand(cmdLine: string): Promise<boolean> {
   if (runtime) {
     const localRes = await runtime.executeCommand(cmdLine);
     if (localRes.handled) {
+      if (latestTiming) renderTimingPane(latestTiming);
       const text = `[/${localRes.name}] ${localRes.output ?? "OK"}`;
       appendChatLog("system", text);
       appendDslLog(text, "ready");

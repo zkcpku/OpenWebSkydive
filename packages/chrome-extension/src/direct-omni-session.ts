@@ -3,6 +3,7 @@ import {
   DuplexAgent,
   SKYDIVE_DSL_EBNF_GRAMMAR,
   buildNackRecoveryPrompt,
+  coPilotGuideExtension,
   defineDuplexExtension,
   formatPromptMetadata,
   guardianValveExtension,
@@ -277,6 +278,7 @@ export class BrowserOmniRuntime {
             resetTriggered: true,
           }),
       }),
+      coPilotGuideExtension(),
       feedbackRelay,
       ...(this.opts.extensions ?? []),
     ];
