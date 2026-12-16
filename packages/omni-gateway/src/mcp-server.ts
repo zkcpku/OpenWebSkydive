@@ -120,8 +120,13 @@ export const OPENSKYDIVE_MCP_TOOLS = [
       properties: {
         action: {
           type: "string",
-          enum: ["status", "reload"],
-          description: "Inspect mounted extensions & kernel diagnostics ('status') or hot-reload ('reload')",
+          enum: ["status", "reload", "command"],
+          description:
+            "Inspect mounted extensions ('status'), hot-reload ('reload'), or execute a slash command ('command')",
+        },
+        command: {
+          type: "string",
+          description: "Slash command to execute when action='command' (e.g. '/guide on' or '/pins')",
         },
       },
     },
@@ -236,6 +241,10 @@ export async function handleMcpJsonRpcRequest(
                 ...reloaded,
                 duplexKernel: agent.getDuplexDiagnostics(),
               });
+            } else if (args.action === "command") {
+              await agent.connectCurrentTab({ timeout: connectTimeoutMs });
+              const cmdRes = await agent.executeCommand(String(args.command ?? ""));
+              textResult = JSON.stringify({ ok: cmdRes.handled, ...cmdRes });
             } else {
               textResult = JSON.stringify({
                 ok: true,

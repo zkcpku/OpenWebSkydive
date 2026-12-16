@@ -127,6 +127,16 @@ export class AgentOverChromeBridge {
   }
 
   /**
+   * Executes an extension-registered slash command (`bus.registerCommand`) against the active session.
+   */
+  async executeCommand(
+    command: string
+  ): Promise<{ sessionId: string; handled: boolean; name: string; output?: string }> {
+    const srv = await this.ensureServer();
+    return srv.executeCommand(command, this.boundSessionId ?? undefined);
+  }
+
+  /**
    * Returns `DuplexAgent` kernel diagnostics for the bound (or latest) browser session.
    */
   getDuplexDiagnostics(): DuplexDiagnostics | null {

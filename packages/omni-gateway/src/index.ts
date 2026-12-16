@@ -52,6 +52,10 @@ export interface GatewayServerHandle {
     timeoutMs?: number
   ) => Promise<{ diffMarkdown: string; nodeCount: number }>;
   submitPrompt: (text: string, sessionId?: string) => Promise<{ sessionId: string }>;
+  executeCommand: (
+    command: string,
+    sessionId?: string
+  ) => Promise<{ sessionId: string; handled: boolean; name: string; output?: string }>;
   preempt: (reason?: string, sessionId?: string) => boolean;
   close: () => Promise<void>;
 }
@@ -168,6 +172,19 @@ export async function startOmniGatewayServer(
           sendJson(res, 200, {
             ok: true,
             sessions: Array.from(sessions.values()).map((s) => s.getSummary()),
+          });
+          return;
+        }
+
+        if (req.method === "GET" && reqUrl.pathname === "/api/extensions") {
+          sendJson(res, 200, {
+            ok: true,
+            loadedPaths: [...activeLoadedPaths],
+            loadedExtensions:
+              sessions.size > 0
+                ? Array.from(sessions.values())[sessions.size - 1].getDiagnostics().extensions
+                : [...activeLoadedPaths],
+            activeSessions: sessions.size,
           });
           return;
         }
@@ -302,6 +319,11 @@ export async function startOmniGatewayServer(
       const s = resolveSession(sessionId);
       await s.submitExternalPrompt(text);
       return { sessionId: s.id };
+    },
+    executeCommand: async (command: string, sessionId?: string) => {
+      const s = resolveSession(sessionId);
+      const out = await s.executeCommand(command);
+      return { sessionId: s.id, ...out };
     },
     preempt: (reason?: string, sessionId?: string) => {
       try {
