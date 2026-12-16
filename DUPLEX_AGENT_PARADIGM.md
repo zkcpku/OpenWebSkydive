@@ -1,6 +1,6 @@
 # 从半双工 ReAct 循环到全双工神经总线：受 `pi` 启发的全双工 Agent 第一性原理设计
 
-> 本文档阐述 OpenWebSkydive 中 `DuplexAgent` 内核与 `DuplexExtension` 插件体系的工程哲学与实现细节。代码位于 [`packages/protocol/src/duplex-agent.ts`](../packages/protocol/src/duplex-agent.ts)、[`packages/protocol/src/duplex-extensions.ts`](../packages/protocol/src/duplex-extensions.ts) 及 [`packages/omni-gateway/src/extension-loader.ts`](../packages/omni-gateway/src/extension-loader.ts)。
+> 本文档阐述 OpenWebSkydive 中全双工 Agent 内核与单文件扩展体系的工程哲学与分层实现：遵循 `pi-mono` 将通用内核（`pi-agent-core`）与领域实现（`pi-coding-agent`）解耦的设计，仓库同时提供零依赖、与领域无关的纯双工微内核 [`@openskydive/duplex-core`](../packages/duplex-core/src/index.ts)（`DuplexBus<TPercept, TAction>` + `PrefixVerbStreamParser` + `defineCoreExtension`，可用于机械臂、语音终端或桌面控制），以及面向浏览器的 [`DuplexAgent`](../packages/protocol/src/duplex-agent.ts)、内置标准扩展 [`duplex-extensions.ts`](../packages/protocol/src/duplex-extensions.ts) 与热加载器 [`extension-loader.ts`](../packages/omni-gateway/src/extension-loader.ts)。
 
 <div align="center">
   <img src="./assets/duplex-paradigm-zh.svg" width="100%" alt="半双工 ReAct 循环与全双工神经总线工程范式对比" />
@@ -173,9 +173,10 @@ export default defineDuplexExtension((bus) => {
 4. `core:guardian-valve`（`onImpulse`）：同步拦截 `javascript:` 注入与敏感凭据外泄链接，并在高风险意图下自动将裸 `click` 嬗变为 `confirm`。
 5. `core:workspace-state`（`onImpulse`）：处理 `task.*` 语音任务别名、`vfs.*` / `*** Begin Patch` 虚拟文件系统与 `context.new` 窗口压缩。
 
-可通过以下命令在本地直接运行演示与全套单元/端到端测试：
+可通过以下命令在本地直接运行演示与全套单元/端到端测试（单文件扩展样例见 [`examples/extensions/`](../examples/extensions/) 下的 `pin-compare-extension.mjs`、`domain-reflex-extension.mjs`、`flight-recorder-extension.mjs`）：
 
 ```bash
-pnpm demo:duplex     # 运行全双工解析吞吐、换行前光标预飞、阀门嬗变与探针故障隔离演示
-pnpm test            # 运行协议内核 + 网关扩展挂载 + 热重载端到端测试套件
+pnpm demo:duplex       # 运行全双工解析吞吐、换行前光标预飞、阀门嬗变与探针故障隔离演示
+pnpm test              # 运行 @openskydive/duplex-core + 协议内核 + 网关热重载 + Chromium MV3 全套测试
+pnpm eval:duplex-live  # 驱动本地 Qwen3-VL-4B 零样本触发自定义 pin 动词与结账阀门嬗变端到端验证
 ```
