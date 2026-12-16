@@ -271,11 +271,13 @@ export class AgentOverChromeBridge {
       sessions[sessions.length - 1];
     const vpW = cur?.viewport?.width ?? 1280;
     const vpH = cur?.viewport?.height ?? 800;
+    const cssH = cur?.cssViewport?.height ?? vpH;
+    const cssScaleY = cssH / Math.max(1, vpH);
 
-    for (let step = 0; step < 3; step++) {
+    for (let step = 0; step < 4; step++) {
       if (!located.found || !located.point) break;
       if (located.point.y >= 24 && located.point.y <= vpH - 24) break;
-      const dy = Math.round((located.point.y - vpH / 2) * 1.15);
+      const dy = Math.round((located.point.y - vpH / 2) * cssScaleY);
       await this.execDsl(
         `move ${Math.round(vpW / 2)},${Math.round(vpH / 2)}\nscroll ${dy}\nsleep 45\n`
       );

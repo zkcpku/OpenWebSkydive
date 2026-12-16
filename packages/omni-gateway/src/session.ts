@@ -38,6 +38,8 @@ export class SkydiveGatewaySession {
   private userExtensions: DuplexExtension[];
   private config: OmniSessionConfig | null = null;
   private latestFrame: (VideoFramePacket & { incognito?: boolean; openTabs?: any[] }) | null = null;
+  private latestInspectViewport?: { width: number; height: number };
+  private latestCssViewport?: { width: number; height: number };
   private sessionStartWallMs = Date.now();
   private batchSeq = 0;
   private preemptSequence = 0;
@@ -146,12 +148,14 @@ export class SkydiveGatewaySession {
         this.routeKernelUpdatesToClient(updates);
       },
     });
-    kernel.events.on("verbs:active_changed", () => {
+    const syncSessionGrammar = () => {
       this.adapter?.updateSessionInstructions?.(
         kernel.buildSystemPrompt(),
         kernel.buildEbnfGrammar()
       );
-    });
+    };
+    kernel.events.on("verbs:active_changed", syncSessionGrammar);
+    kernel.events.on("verbs:registered", syncSessionGrammar);
     return kernel;
   }
 
@@ -458,6 +462,8 @@ export class SkydiveGatewaySession {
       }
 
       case "tool.inspect.result": {
+        if (evt.viewport) this.latestInspectViewport = evt.viewport;
+        if (evt.cssViewport) this.latestCssViewport = evt.cssViewport;
         if (this.pendingInspectWaiters.length > 0) {
           const waiter = this.pendingInspectWaiters.shift()!;
           waiter({ diffMarkdown: evt.diffMarkdown, nodeCount: evt.nodeCount });
@@ -465,8 +471,14 @@ export class SkydiveGatewaySession {
         }
         this.turnStartWallMs = Date.now();
         this.reportedTurnTtft = false;
-        const vpW = Math.max(1, this.latestFrame?.width ?? this.config?.viewportWidth ?? 1280);
-        const vpH = Math.max(1, this.latestFrame?.height ?? this.config?.viewportHeight ?? 800);
+        const vpW = Math.max(
+          1,
+          evt.viewport?.width ?? this.latestFrame?.width ?? this.config?.viewportWidth ?? 1280
+        );
+        const vpH = Math.max(
+          1,
+          evt.viewport?.height ?? this.latestFrame?.height ?? this.config?.viewportHeight ?? 800
+        );
         const formattedDiff =
           (this.config?.coordSpace ?? "pixel") === "norm1000"
             ? evt.diffMarkdown.replace(/@\((\d+),(\d+)\)/g, (_m, rx, ry) => {
@@ -698,9 +710,18 @@ export class SkydiveGatewaySession {
       url: this.latestFrame?.url ?? "",
       title: this.latestFrame?.title ?? "",
       viewport: {
-        width: this.latestFrame?.width ?? this.config?.viewportWidth ?? 1280,
-        height: this.latestFrame?.height ?? this.config?.viewportHeight ?? 800,
+        width:
+          this.latestFrame?.width ??
+          this.latestInspectViewport?.width ??
+          this.config?.viewportWidth ??
+          1280,
+        height:
+          this.latestFrame?.height ??
+          this.latestInspectViewport?.height ??
+          this.config?.viewportHeight ??
+          800,
       },
+      cssViewport: this.latestCssViewport,
       windowId: this.kernel.ledger.windowId,
       windowUsedPercent: this.kernel.ledger.usedPercent,
       timing: this.kernel.timing.snapshot(),

@@ -340,6 +340,7 @@ async function main() {
       "--headless=new",
       `--disable-extensions-except=${EXT_DIST}`,
       `--load-extension=${EXT_DIST}`,
+      "--silent-debugger-extension-api",
       "--window-size=1280,860",
     ],
     viewport: { width: 1280, height: 820 },

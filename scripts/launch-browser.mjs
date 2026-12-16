@@ -68,6 +68,7 @@ async function main() {
     args: [
       `--disable-extensions-except=${EXT_DIST}`,
       `--load-extension=${EXT_DIST}`,
+      "--silent-debugger-extension-api",
       "--use-fake-ui-for-media-stream",
     ],
   });

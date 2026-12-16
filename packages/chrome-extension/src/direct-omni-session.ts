@@ -106,6 +106,7 @@ export class BrowserOmniRuntime {
 
   // Gateway Bridge WS
   private gatewayWs: WebSocket | null = null;
+  private sentGatewayFrame = false;
 
   // Direct Mode state (powered by zero-Node-dep DuplexAgent sensory-motor kernel!)
   private directVllmWs: WebSocket | null = null;
@@ -298,9 +299,11 @@ export class BrowserOmniRuntime {
       onThinkingDelta: (delta) => this.onEvent({ type: "transcript.delta", role: "thinking", delta }),
       onMotorUpdates: (updates) => this.dispatchDirectUpdates(updates),
     });
-    kernel.events.on("verbs:active_changed", () => {
+    const syncUpstream = () => {
       this.syncDirectUpstreamPrompt();
-    });
+    };
+    kernel.events.on("verbs:active_changed", syncUpstream);
+    kernel.events.on("verbs:registered", syncUpstream);
     return kernel;
   }
 
@@ -405,6 +408,7 @@ export class BrowserOmniRuntime {
           },
         };
         ws.send(JSON.stringify(boot));
+        this.sentGatewayFrame = false;
         if (this.latestFrame) {
           const f = this.latestFrame;
           const initialFrameEvt: ClientToGatewayEvent = {
@@ -422,6 +426,7 @@ export class BrowserOmniRuntime {
             uiGrounding: f.uiGrounding,
           };
           ws.send(JSON.stringify(initialFrameEvt));
+          this.sentGatewayFrame = true;
         }
         resolve();
       };
@@ -803,8 +808,9 @@ export class BrowserOmniRuntime {
 
     if (this.opts.mode === "gateway-bridge") {
       this.latestFrame = frame;
-      // Skip transmitting static duplicate JPEG frames over WS to save bandwidth & ViT prefill!
-      if (!deduped) {
+      // Skip transmitting static duplicate JPEG frames over WS to save bandwidth & ViT prefill,
+      // while always guaranteeing the initial frame reaches the Gateway after WS open.
+      if ((!deduped || !this.sentGatewayFrame) && this.gatewayWs?.readyState === WebSocket.OPEN) {
         this.sendGateway({
           type: "media.video.frame",
           frameSeq: frame.frameSeq,
@@ -819,6 +825,7 @@ export class BrowserOmniRuntime {
           openTabs: frame.openTabs,
           uiGrounding: frame.uiGrounding,
         });
+        this.sentGatewayFrame = true;
       }
       return;
     }
@@ -1210,13 +1217,24 @@ export class BrowserOmniRuntime {
     }
   }
 
-  onInspectResult(diffMarkdown: string, nodeCount: number): void {
+  onInspectResult(
+    diffMarkdown: string,
+    nodeCount: number,
+    viewport?: { width: number; height: number },
+    cssViewport?: { width: number; height: number }
+  ): void {
     if (this.opts.mode === "gateway-bridge") {
-      this.sendGateway({ type: "tool.inspect.result", diffMarkdown, nodeCount });
+      this.sendGateway({
+        type: "tool.inspect.result",
+        diffMarkdown,
+        nodeCount,
+        viewport,
+        cssViewport,
+      });
       return;
     }
-    const vpW = Math.max(1, this.latestFrame?.width ?? 1280);
-    const vpH = Math.max(1, this.latestFrame?.height ?? 800);
+    const vpW = Math.max(1, viewport?.width ?? this.latestFrame?.width ?? 1280);
+    const vpH = Math.max(1, viewport?.height ?? this.latestFrame?.height ?? 800);
     const formattedDiff =
       this.opts.mode !== "direct-mock" && this.opts.coordSpace === "norm1000"
         ? diffMarkdown.replace(/@\((\d+),(\d+)\)/g, (_m, rx, ry) => {

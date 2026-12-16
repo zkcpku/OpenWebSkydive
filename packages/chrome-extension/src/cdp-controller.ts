@@ -1451,20 +1451,24 @@ export class CdpTabController {
           durationMs: 260,
         });
 
-        const beforeRes = await this.sendCdp<{ result?: { value?: number } }>("Runtime.evaluate", {
+        const beforeRes = await this.sendCdp<{
+          result?: { value?: { docTop: number; docLeft: number; innerSum: number } };
+        }>("Runtime.evaluate", {
           returnByValue: true,
           expression: `(() => {
             const se = document.scrollingElement || document.documentElement;
-            let sum = (se ? se.scrollTop + se.scrollLeft : 0) + window.scrollY + window.scrollX;
+            const docTop = se ? se.scrollTop : window.scrollY;
+            const docLeft = se ? se.scrollLeft : window.scrollX;
+            let innerSum = 0;
             let el = document.elementFromPoint(${target.x}, ${target.y});
             while (el && el !== document.body && el !== document.documentElement) {
-              sum += el.scrollTop + el.scrollLeft;
+              innerSum += el.scrollTop + el.scrollLeft;
               el = el.parentElement;
             }
-            return sum;
+            return { docTop, docLeft, innerSum };
           })()`,
         }).catch(() => null);
-        const beforeSum = beforeRes?.result?.value ?? 0;
+        const beforeScroll = beforeRes?.result?.value ?? { docTop: 0, docLeft: 0, innerSum: 0 };
 
         await this.sendCdp("Input.dispatchMouseEvent", {
           type: "mouseWheel",
@@ -1474,17 +1478,18 @@ export class CdpTabController {
           deltaY: effDy,
         });
 
-        // Verify wheel took effect; if swallowed by a sticky overlay or inner SPA scroll container, scroll DOM directly
+        // Verify wheel took effect in full; if clamped/lagging in compositor smooth-scroll or swallowed by a sticky overlay, snap deterministically
         await this.sendCdp("Runtime.evaluate", {
           returnByValue: true,
           expression: `(() => {
             const se = document.scrollingElement || document.documentElement;
-            let afterSum = (se ? se.scrollTop + se.scrollLeft : 0) + window.scrollY + window.scrollX;
-            let hit = document.elementFromPoint(${target.x}, ${target.y});
-            let cur = hit;
+            const afterDocTop = se ? se.scrollTop : window.scrollY;
+            const afterDocLeft = se ? se.scrollLeft : window.scrollX;
+            let afterInnerSum = 0;
+            let cur = document.elementFromPoint(${target.x}, ${target.y});
             let innerScrollable = null;
             while (cur && cur !== document.body && cur !== document.documentElement) {
-              afterSum += cur.scrollTop + cur.scrollLeft;
+              afterInnerSum += cur.scrollTop + cur.scrollLeft;
               if (!innerScrollable) {
                 const st = window.getComputedStyle(cur);
                 const canY = /(auto|scroll|overlay)/.test(st.overflowY) && cur.scrollHeight > cur.clientHeight + 8;
@@ -1498,7 +1503,22 @@ export class CdpTabController {
               }
               cur = cur.parentElement;
             }
-            if (Math.abs(afterSum - (${beforeSum})) >= 2) return true;
+            const docDeltaY = afterDocTop - (${beforeScroll.docTop});
+            const docDeltaX = afterDocLeft - (${beforeScroll.docLeft});
+            const innerDelta = afterInnerSum - (${beforeScroll.innerSum});
+            if (Math.abs(innerDelta) >= 2) return true;
+            if (Math.abs(docDeltaY) >= 1 || Math.abs(docDeltaX) >= 1) {
+              if (se) {
+                const maxTop = Math.max(0, se.scrollHeight - se.clientHeight);
+                const maxLeft = Math.max(0, se.scrollWidth - se.clientWidth);
+                const wantTop = Math.max(0, Math.min(maxTop, (${beforeScroll.docTop}) + (${effDy})));
+                const wantLeft = Math.max(0, Math.min(maxLeft, (${beforeScroll.docLeft}) + (${effDx})));
+                if (Math.abs(se.scrollTop - wantTop) > 4 || Math.abs(se.scrollLeft - wantLeft) > 4) {
+                  se.scrollTo({ left: wantLeft, top: wantTop, behavior: "instant" });
+                }
+              }
+              return true;
+            }
             if (innerScrollable) {
               innerScrollable.scrollBy({ left: ${effDx}, top: ${effDy}, behavior: "instant" });
               return true;
@@ -2148,6 +2168,8 @@ export class CdpTabController {
       type: "panel.inspectResult",
       diffMarkdown: diff.markdown,
       nodeCount: diff.nodeCount,
+      viewport: { ...this.latestFrameImageSize },
+      cssViewport: { ...this.latestCssViewport },
     });
   }
 

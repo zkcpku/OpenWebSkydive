@@ -741,6 +741,96 @@ test("Self-preempting `onPercept` reflex updates `ctx.epoch` for immediate `ctx.
   assert.equal(agent.epoch, 2, "Unloaded extension generation cannot preempt active session");
 });
 
+test("DuplexAgent progressive `ctx.registerVerb`, `executionMode: sequential`, and 0ms `ctx.signal` cancellation", async () => {
+  const eventsSeen: string[] = [];
+  const seqTrace: string[] = [];
+
+  const githubProgressiveExt = defineDuplexExtension((bus) => {
+    bus.name("test:github-progressive");
+
+    bus.registerVerb<{ item: number }>({
+      verb: "serial_audit",
+      syntax: "serial_audit <n>",
+      executionMode: "sequential",
+      parse: (rawArgs) => ({ params: { item: Number(rawArgs) } }),
+      async execute(params, ctx) {
+        seqTrace.push(`begin:${params.item}`);
+        await new Promise<void>((resolve) => {
+          const timer = setTimeout(resolve, params.item === 1 ? 25 : 2);
+          ctx.signal.addEventListener(
+            "abort",
+            () => {
+              seqTrace.push(`abort:${params.item}:${String(ctx.signal.reason)}`);
+              clearTimeout(timer);
+              resolve();
+            },
+            { once: true }
+          );
+        });
+        if (!ctx.isStale()) seqTrace.push(`done:${params.item}`);
+      },
+    });
+
+    bus.onPercept((p, ctx) => {
+      if (p.kind === "frame" && p.url?.includes("github.com") && !ctx.state.get("prVerbLoaded")) {
+        ctx.state.set("prVerbLoaded", true);
+        ctx.registerVerb<{ tag: string }>({
+          verb: "label_pr",
+          aliases: ["lpr"],
+          syntax: "label_pr <tag>",
+          ebnfRule: '("label_pr " | "lpr ") [^\\n]+',
+          parse: (rawArgs) => (rawArgs.trim() ? { params: { tag: rawArgs.trim() } } : null),
+        });
+      }
+      return p;
+    });
+  });
+
+  const agent = new DuplexAgent({
+    coordSpace: "pixel",
+    viewportWidth: 1280,
+    viewportHeight: 800,
+    extensions: [githubProgressiveExt],
+  });
+  agent.events.on<{ verb: string }>("verbs:registered", (e) => eventsSeen.push(e.verb));
+
+  // 1. Sequential verb ordering (`1 -> 2`)
+  agent.feedTokens("serial_audit 1\nserial_audit 2\n", { groundingCaptureTs: 1000 });
+  await new Promise((r) => setTimeout(r, 40));
+  assert.deepEqual(seqTrace, ["begin:1", "done:1", "begin:2", "done:2"]);
+
+  // 2. Mid-execution preempt triggers 0ms `ctx.signal` abort AND skips queued item 4
+  seqTrace.length = 0;
+  agent.feedTokens("serial_audit 1\nserial_audit 4\n", { groundingCaptureTs: 1000 });
+  await new Promise((r) => setTimeout(r, 5));
+  agent.preempt("barge_in_cancel", { retiredFrameTs: 1000 });
+  await new Promise((r) => setTimeout(r, 20));
+  assert.deepEqual(seqTrace, ["begin:1", "abort:1:barge_in_cancel"]);
+
+  // 3. Progressive `ctx.registerVerb` upon navigating to GitHub frame
+  assert.doesNotMatch(agent.buildEbnfGrammar(), /label_pr_ext_cmd/);
+  agent.ingestPercept({
+    kind: "frame",
+    frameSeq: 2,
+    captureTs: 2000,
+    tabGeneration: 1,
+    width: 1280,
+    height: 800,
+    jpegBase64: "AAA=",
+    url: "https://github.com/zkcpku/OpenWebSkydive/pulls",
+  });
+  assert.deepEqual(eventsSeen, ["label_pr"]);
+  assert.match(agent.buildEbnfGrammar(), /label_pr_ext_cmd/);
+  const lprRes = agent.feedTokens("lpr ship-ready\n", { groundingCaptureTs: 2000 });
+  const lprReady = lprRes.updates.find((u) => u.op === "ready");
+  assert.equal(lprReady?.command?.kind, "custom");
+  if (lprReady?.command?.kind === "custom") {
+    assert.equal(lprReady.command.verb, "label_pr");
+    assert.equal(lprReady.command.params.tag, "ship-ready");
+  }
+});
+
+
 
 
 

@@ -318,6 +318,8 @@ export type ClientToGatewayEvent =
       type: "tool.inspect.result";
       diffMarkdown: string;
       nodeCount: number;
+      viewport?: { width: number; height: number };
+      cssViewport?: { width: number; height: number };
     }
   | {
       type: "annotations.clear";

@@ -706,7 +706,7 @@ function handleBgEvent(evt: BgToPanelEvent): void {
     case "panel.inspectResult": {
       recordTrace("ax.inspect", { nodeCount: evt.nodeCount, preview: evt.diffMarkdown.slice(0, 240) });
       appendChatLog("inspect", `(${evt.nodeCount} nodes)\n${evt.diffMarkdown}`);
-      runtime?.onInspectResult(evt.diffMarkdown, evt.nodeCount);
+      runtime?.onInspectResult(evt.diffMarkdown, evt.nodeCount, evt.viewport, evt.cssViewport);
       break;
     }
     case "panel.humanNack": {

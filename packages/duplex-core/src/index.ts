@@ -22,6 +22,7 @@
  */
 
 export type StreamStageOp = "begin" | "delta" | "ready" | "cancelled";
+export type VerbExecutionMode = "parallel" | "sequential";
 
 export interface StreamActionUpdate<TAction, TPreview = unknown> {
   id: string;
@@ -56,7 +57,13 @@ export interface CoreVerbSpec<
   streamingDelta?: boolean;
   /** Synchronous `< 0.05 ms` line parser invoked on `\n`. */
   parse: (rawArgs: string, rawLine: string) => { action: TAction; params?: TParams; preview?: TPreview } | null;
-  /** Optional non-blocking side-effect / sensory feedback handler (automatically epoch-fenced). */
+  /**
+   * Concurrency mode for async `execute` (`pi` `AgentTool.executionMode` counterpart):
+   * - `"parallel"` (default): zero head-of-line blocking across consecutive verb lines.
+   * - `"sequential"`: queues async executions in strict arrival order and skips queued items in 0 ms on preempt/reload.
+   */
+  executionMode?: VerbExecutionMode;
+  /** Optional non-blocking side-effect / sensory feedback handler (automatically epoch-fenced & AbortSignal-linked). */
   execute?: (
     params: TParams,
     ctx: CoreEffectContext<TPercept, TAction, TPreview>
@@ -140,11 +147,17 @@ export interface CoreBusContext<TPercept, TAction, TPreview = unknown> {
   /** Restricts active verb vocabulary across EBNF logit grammar, prompt, & stream (`null` restores all). */
   setActiveVerbs: (verbs: readonly string[] | null) => void;
   getActiveVerbs: () => string[] | null;
+  /** Dynamically registers a new verb at runtime (`pi` `dynamic-tools.ts` counterpart), emitting `"verbs:registered"`. */
+  registerVerb: <TParams = Record<string, unknown>>(
+    spec: CoreVerbSpec<TAction, TPercept, TPreview, TParams>
+  ) => void;
 }
 
 export interface CoreEffectContext<TPercept, TAction, TPreview = unknown>
   extends CoreBusContext<TPercept, TAction, TPreview> {
   readonly actionId: string;
+  /** Zero-latency `AbortSignal` aborted immediately when `preempt()` (`epoch++`) or `/reload` (`generation++`) fires. */
+  readonly signal: AbortSignal;
   isStale: () => boolean;
 }
 
@@ -198,6 +211,23 @@ export function defineCoreExtension<TPercept, TAction, TPreview = unknown>(
   ext: CoreExtension<TPercept, TAction, TPreview>
 ): CoreExtension<TPercept, TAction, TPreview> {
   return ext;
+}
+
+export function createLinkedExecutionSignal(parentSignal: AbortSignal): {
+  signal: AbortSignal;
+  cleanup: () => void;
+} {
+  const ac = new AbortController();
+  if (parentSignal.aborted) {
+    ac.abort(parentSignal.reason);
+    return { signal: ac.signal, cleanup: () => {} };
+  }
+  const onAbort = () => ac.abort(parentSignal.reason);
+  parentSignal.addEventListener("abort", onAbort, { once: true });
+  return {
+    signal: ac.signal,
+    cleanup: () => parentSignal.removeEventListener("abort", onAbort),
+  };
 }
 
 function nowMicros(): number {
@@ -567,6 +597,7 @@ export class DuplexKernelEngine<
   private maxValveUs = 0;
   private tapErrors = 0;
   private extensionErrors = 0;
+  private scopeAbortController = new AbortController();
   private readonly opts: DuplexKernelEngineOptions;
 
   constructor(opts: DuplexKernelEngineOptions = {}) {
@@ -607,9 +638,16 @@ export class DuplexKernelEngine<
     return this.currentGeneration;
   }
 
-  advanceEpoch(): { previousEpoch: number; epoch: number } {
+  /** Live `AbortSignal` scoped to the current `(epoch, generation)` pair; aborts in 0 ms on `preempt()` or `/reload`. */
+  get scopeSignal(): AbortSignal {
+    return this.scopeAbortController.signal;
+  }
+
+  advanceEpoch(reason = "epoch_preempted"): { previousEpoch: number; epoch: number } {
     const previousEpoch = this.currentEpoch;
     this.currentEpoch += 1;
+    this.scopeAbortController.abort(reason);
+    this.scopeAbortController = new AbortController();
     return { previousEpoch, epoch: this.currentEpoch };
   }
 
@@ -695,6 +733,8 @@ export class DuplexKernelEngine<
 
   clearExtensions(): void {
     this.currentGeneration += 1;
+    this.scopeAbortController.abort("extension_reloaded");
+    this.scopeAbortController = new AbortController();
     for (const off of this.extensionEventCleanups) off();
     this.extensionEventCleanups = [];
     this.extensionNames = [];
@@ -881,6 +921,7 @@ export class DuplexBus<TPercept, TAction, TPreview = unknown> {
   readonly parser: PrefixVerbStreamParser<TAction, TPreview>;
   private readonly opts: DuplexBusOptions<TPercept, TAction, TPreview>;
   private verbSpecs = new Map<string, CoreVerbSpec<TAction, TPercept, TPreview, any>>();
+  private verbSequentialTails = new Map<string, Promise<void>>();
 
   constructor(opts: DuplexBusOptions<TPercept, TAction, TPreview> = {}) {
     this.opts = opts;
@@ -913,6 +954,18 @@ export class DuplexBus<TPercept, TAction, TPreview = unknown> {
     return this.kernel.getActiveVerbs();
   }
 
+  private mountVerbSpec(
+    spec: CoreVerbSpec<TAction, TPercept, TPreview, any>,
+    emitEvent: boolean
+  ): void {
+    const key = spec.verb.trim().toLowerCase();
+    this.verbSpecs.set(key, spec);
+    this.parser.registerVerb(spec);
+    if (emitEvent) {
+      this.events.emit("verbs:registered", { verb: key });
+    }
+  }
+
   use(ext: CoreExtension<TPercept, TAction, TPreview>, fallbackName?: string): this {
     this.kernel.mountExtension(fallbackName || ext.name, (reg) => {
       ext({
@@ -921,10 +974,7 @@ export class DuplexBus<TPercept, TAction, TPreview = unknown> {
         onPercept: reg.addFilter,
         onImpulse: reg.addValve,
         tap: reg.addTap,
-        registerVerb: (spec) => {
-          this.verbSpecs.set(spec.verb.trim().toLowerCase(), spec);
-          this.parser.registerVerb(spec);
-        },
+        registerVerb: (spec) => this.mountVerbSpec(spec, false),
         registerCommand: reg.addCommand,
         onPrompt: reg.addPromptMutator,
         onPreempt: reg.addPreemptListener,
@@ -944,6 +994,7 @@ export class DuplexBus<TPercept, TAction, TPreview = unknown> {
   reloadExtensions(extensions: CoreExtension<TPercept, TAction, TPreview>[]): this {
     this.kernel.clearExtensions();
     this.verbSpecs.clear();
+    this.verbSequentialTails.clear();
     this.parser.clearVerbs();
     for (const ext of extensions) this.use(ext);
     return this;
@@ -990,6 +1041,11 @@ export class DuplexBus<TPercept, TAction, TPreview = unknown> {
         if (!isGenerationStale()) this.kernel.setActiveVerbs(verbs);
       },
       getActiveVerbs: () => this.kernel.getActiveVerbs(),
+      registerVerb: (spec) => {
+        if (!isGenerationStale()) {
+          this.mountVerbSpec(spec, true);
+        }
+      },
     };
   }
 
@@ -1105,15 +1161,31 @@ export class DuplexBus<TPercept, TAction, TPreview = unknown> {
         const spec = item.spec;
         const boundEpoch = epoch;
         const boundGeneration = this.kernel.generation;
+        const parentSignal = this.kernel.scopeSignal;
+        const { signal, cleanup } = createLinkedExecutionSignal(parentSignal);
         const startMs = Date.now();
-        const effectCtx: CoreEffectContext<TPercept, TAction, TPreview> = {
-          ...this.createContext(boundEpoch, boundGeneration),
-          actionId: impulse.update.id,
-          isStale: () =>
-            boundEpoch !== this.kernel.epoch || boundGeneration !== this.kernel.generation,
-        };
-        queueMicrotask(async () => {
+        const effectCtx: CoreEffectContext<TPercept, TAction, TPreview> = Object.assign(
+          this.createContext(boundEpoch, boundGeneration),
+          {
+            actionId: impulse.update.id,
+            signal,
+            isStale: () =>
+              parentSignal.aborted ||
+              boundEpoch !== this.kernel.epoch ||
+              boundGeneration !== this.kernel.generation,
+          }
+        );
+        const runEffect = async () => {
           const tapCtx = this.createContext(boundEpoch, boundGeneration);
+          if (effectCtx.isStale()) {
+            cleanup();
+            this.kernel.emitTap(
+              "effect",
+              { verb: spec.verb, epoch: boundEpoch, fenced: true, durationMs: 0 },
+              tapCtx
+            );
+            return;
+          }
           try {
             const feedback = await spec.execute!(item.params ?? {}, effectCtx);
             const fenced = effectCtx.isStale();
@@ -1137,8 +1209,18 @@ export class DuplexBus<TPercept, TAction, TPreview = unknown> {
               },
               tapCtx
             );
+          } finally {
+            cleanup();
           }
-        });
+        };
+        if (spec.executionMode === "sequential") {
+          const verbKey = spec.verb.trim().toLowerCase();
+          const prev = this.verbSequentialTails.get(verbKey) ?? Promise.resolve();
+          const next = prev.then(runEffect, runEffect);
+          this.verbSequentialTails.set(verbKey, next);
+        } else {
+          queueMicrotask(runEffect);
+        }
       }
     }
 
@@ -1149,7 +1231,7 @@ export class DuplexBus<TPercept, TAction, TPreview = unknown> {
   }
 
   preempt(reason: string): CorePreemptEvent<TAction, TPreview> {
-    const { previousEpoch, epoch } = this.kernel.advanceEpoch();
+    const { previousEpoch, epoch } = this.kernel.advanceEpoch(reason);
     const cancelledUpdates = this.parser.cancelInFlight(reason, epoch);
     const evt: CorePreemptEvent<TAction, TPreview> = {
       epoch,

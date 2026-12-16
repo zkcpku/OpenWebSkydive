@@ -402,4 +402,109 @@ test("Domain 4 (pi Parity): Mount-Generation reload fencing, fault-isolated hook
   assert.deepEqual(okReady?.action, { kind: "read", path: "ok.txt" });
 });
 
+test("Domain 5 (pi AgentTool Parity): 0ms AbortSignal on preempt/reload, sequential executionMode queue, and runtime ctx.registerVerb", async () => {
+  type Percept = { kind: "url"; url: string } | { kind: "feedback"; text: string };
+  type Action =
+    | { kind: "fetch"; id: string }
+    | { kind: "gripper"; step: number }
+    | { kind: "approve"; note: string };
+
+  const abortEvents: string[] = [];
+  const gripperOrder: string[] = [];
+  const registeredEvents: string[] = [];
+
+  const ext = defineCoreExtension<Percept, Action>((bus) => {
+    bus.name("pi:signal-seq-dynamic");
+
+    // 1. Async I/O verb listening to `ctx.signal` (`AbortSignal` aborted in 0ms on preempt or reload!)
+    bus.registerVerb<{ id: string }>({
+      verb: "fetch_doc",
+      syntax: "fetch_doc <id>",
+      parse: (rawArgs) => (rawArgs ? { action: { kind: "fetch", id: rawArgs }, params: { id: rawArgs } } : null),
+      execute: (params, ctx) =>
+        new Promise<Percept>((_resolve, reject) => {
+          ctx.signal.addEventListener(
+            "abort",
+            () => {
+              abortEvents.push(`${params.id}:${String(ctx.signal.reason)}`);
+              reject(new Error("aborted"));
+            },
+            { once: true }
+          );
+        }),
+    });
+
+    // 2. Hardware/stateful verb with `executionMode: "sequential"` (`pi` `tic-tac-toe.ts` counterpart)
+    bus.registerVerb<{ step: number }>({
+      verb: "grip",
+      syntax: "grip <step>",
+      executionMode: "sequential",
+      parse: (rawArgs) => {
+        const step = Number(rawArgs);
+        return Number.isFinite(step) ? { action: { kind: "gripper", step }, params: { step } } : null;
+      },
+      async execute(params) {
+        gripperOrder.push(`start:${params.step}`);
+        // Step 1 takes longer (25ms) than Step 2 (2ms), proving sequential queue prevents out-of-order completion!
+        await new Promise((r) => setTimeout(r, params.step === 1 ? 25 : 2));
+        gripperOrder.push(`end:${params.step}`);
+      },
+    });
+
+    // 3. Progressive domain-scoped verb registration via `ctx.registerVerb` (`pi` `dynamic-tools.ts` counterpart)
+    bus.onPercept((p, ctx) => {
+      if (p.kind === "url" && p.url.includes("github.com") && !ctx.state.get("ghMounted")) {
+        ctx.state.set("ghMounted", true);
+        ctx.registerVerb<{ note: string }>({
+          verb: "approve_pr",
+          aliases: ["apr"],
+          syntax: "approve_pr <note>",
+          ebnfRule: '("approve_pr " | "apr ") [^\\n]+',
+          parse: (rawArgs) => (rawArgs ? { action: { kind: "approve", note: rawArgs }, params: { note: rawArgs } } : null),
+        });
+      }
+      return p;
+    });
+  });
+
+  const bus = new DuplexBus<Percept, Action>({ extensions: [ext] });
+  bus.events.on<{ verb: string }>("verbs:registered", (e) => registeredEvents.push(e.verb));
+
+  // Verify 0ms `ctx.signal` abort on `preempt("voice_barge_in")`
+  bus.feed("fetch_doc doc_A\n");
+  await new Promise((r) => setTimeout(r, 5));
+  bus.preempt("voice_barge_in");
+  assert.deepEqual(abortEvents, ["doc_A:voice_barge_in"]);
+
+  // Verify `executionMode: "sequential"` preserves strict `1 -> 2` ordering AND skips step 3 on mid-queue preempt!
+  bus.feed("grip 1\ngrip 2\n");
+  await new Promise((r) => setTimeout(r, 40));
+  assert.deepEqual(gripperOrder, ["start:1", "end:1", "start:2", "end:2"]);
+
+  gripperOrder.length = 0;
+  bus.feed("grip 1\ngrip 99\n");
+  await new Promise((r) => setTimeout(r, 5));
+  bus.preempt("abort_queued_step_99");
+  await new Promise((r) => setTimeout(r, 35));
+  assert.ok(!gripperOrder.includes("start:99"), "Queued sequential step 99 skipped in 0ms after preempt");
+
+  // Verify runtime `ctx.registerVerb` when navigating to github.com
+  assert.doesNotMatch(bus.buildEbnfGrammar(), /approve_pr_cmd/);
+  bus.ingest({ kind: "url", url: "https://github.com/zkcpku/OpenWebSkydive/pull/1" });
+  assert.deepEqual(registeredEvents, ["approve_pr"]);
+  assert.match(bus.buildEbnfGrammar(), /approve_pr_cmd/);
+  const aprUpdates = bus.feed("apr LGTM ship it\n");
+  assert.deepEqual(aprUpdates.find((u) => u.op === "ready")?.action, {
+    kind: "approve",
+    note: "LGTM ship it",
+  });
+
+  // Verify 0ms `ctx.signal` abort on `/reload` (`extension_reloaded`)
+  bus.feed("fetch_doc doc_B\n");
+  await new Promise((r) => setTimeout(r, 5));
+  bus.reloadExtensions([]);
+  assert.ok(abortEvents.includes("doc_B:extension_reloaded"));
+});
+
+
 

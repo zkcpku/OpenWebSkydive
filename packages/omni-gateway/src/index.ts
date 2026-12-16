@@ -16,6 +16,7 @@ export interface BridgeSessionSummary {
   url: string;
   title: string;
   viewport: { width: number; height: number };
+  cssViewport?: { width: number; height: number };
   windowId: number;
   windowUsedPercent: number;
   timing: AVASTimingSnapshot;

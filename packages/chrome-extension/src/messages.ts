@@ -168,6 +168,8 @@ export type BgToPanelEvent =
       type: "panel.inspectResult";
       diffMarkdown: string;
       nodeCount: number;
+      viewport?: { width: number; height: number };
+      cssViewport?: { width: number; height: number };
     }
   | {
       type: "panel.humanNack";

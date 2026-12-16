@@ -1,9 +1,11 @@
 import {
   DuplexKernelEngine,
+  createLinkedExecutionSignal,
   type DuplexCommandInfo,
   type DuplexCommandResult,
   type DuplexCommandSpec,
   type DuplexEventBus,
+  type VerbExecutionMode,
 } from "@openskydive/duplex-core";
 import {
   ContextWindowLedger,
@@ -200,21 +202,33 @@ export interface DuplexHookContext {
   /** Dynamically restricts active DSL verbs across EBNF logit mask & motor stream (`pi.setActiveTools` counterpart). */
   setActiveVerbs: (verbs: readonly string[] | null) => void;
   getActiveVerbs: () => string[] | null;
+  /** Dynamically registers a new DSL verb at runtime (`pi` `dynamic-tools.ts` counterpart), emitting `"verbs:registered"`. */
+  registerVerb: <TParams extends Record<string, unknown> = Record<string, unknown>>(
+    spec: DuplexVerbSpec<TParams>
+  ) => void;
 }
 
 export interface DuplexVerbExecutionContext extends DuplexHookContext {
   readonly commandId: string;
   readonly inputFrameCaptureTs: number;
   readonly tabGeneration: number;
+  /** Zero-latency `AbortSignal` aborted immediately when `preempt()` (`epoch++`) or `/reload` (`generation++`) fires. */
+  readonly signal: AbortSignal;
   isStale: () => boolean;
 }
 
 export interface DuplexVerbSpec<TParams extends Record<string, unknown> = Record<string, unknown>>
   extends CustomVerbDefinition<TParams> {
   /**
+   * Concurrency mode for async `execute` (`pi` `AgentTool.executionMode` counterpart):
+   * - `"parallel"` (default): zero head-of-line blocking across consecutive verb lines.
+   * - `"sequential"`: queues async executions in strict arrival order and skips queued items in 0 ms on preempt/reload.
+   */
+  executionMode?: VerbExecutionMode;
+  /**
    * Non-blocking execution handler invoked when the verb reaches `ready`.
    * May be synchronous or async; async side-effects via `ctx.injectPercept`
-   * are automatically fenced if `epoch` advances mid-execution.
+   * are automatically fenced and `ctx.signal` aborts immediately on preempt/reload.
    */
   execute?: (
     params: TParams,
@@ -372,6 +386,7 @@ export class DuplexAgent {
   private recentUserIntentText = "";
   private customVerbs = new Map<string, DuplexVerbSpec<any>>();
   private primaryCustomVerbs = new Map<string, DuplexVerbSpec<any>>();
+  private verbSequentialTails = new Map<string, Promise<void>>();
   private macroSeq = 0;
 
   constructor(opts: DuplexAgentOptions = {}) {
@@ -440,6 +455,27 @@ export class DuplexAgent {
     return this.recentUserIntentText;
   }
 
+  private mountVerbSpec(spec: DuplexVerbSpec<any>, emitEvent: boolean): void {
+    const key = spec.verb.trim().toLowerCase();
+    if (!key || /\s/.test(key)) {
+      throw new Error(`Invalid Duplex DSL verb "${spec.verb}": verb must be a single token.`);
+    }
+    this.primaryCustomVerbs.set(key, spec);
+    this.customVerbs.set(key, spec);
+    if (spec.aliases) {
+      for (const alias of spec.aliases) {
+        const cleanAlias = alias.trim().toLowerCase();
+        if (cleanAlias && !/\s/.test(cleanAlias)) {
+          this.customVerbs.set(cleanAlias, spec);
+        }
+      }
+    }
+    this.parser.registerVerb(spec);
+    if (emitEvent) {
+      this.events.emit("verbs:registered", { verb: key });
+    }
+  }
+
   /**
    * Mounts a `DuplexExtension` onto the live `@openskydive/duplex-core` sensory-motor bus.
    */
@@ -451,23 +487,7 @@ export class DuplexAgent {
         onPercept: reg.addFilter,
         onImpulse: reg.addValve,
         tap: reg.addTap,
-        registerVerb: (spec) => {
-          const key = spec.verb.trim().toLowerCase();
-          if (!key || /\s/.test(key)) {
-            throw new Error(`Invalid Duplex DSL verb "${spec.verb}": verb must be a single token.`);
-          }
-          this.primaryCustomVerbs.set(key, spec);
-          this.customVerbs.set(key, spec);
-          if (spec.aliases) {
-            for (const alias of spec.aliases) {
-              const cleanAlias = alias.trim().toLowerCase();
-              if (cleanAlias && !/\s/.test(cleanAlias)) {
-                this.customVerbs.set(cleanAlias, spec);
-              }
-            }
-          }
-          this.parser.registerVerb(spec);
-        },
+        registerVerb: (spec) => this.mountVerbSpec(spec, false),
         registerCommand: reg.addCommand,
         onPrompt: reg.addPromptMutator,
         onPreempt: reg.addPreemptListener,
@@ -492,6 +512,7 @@ export class DuplexAgent {
     this.kernel.clearExtensions();
     this.customVerbs.clear();
     this.primaryCustomVerbs.clear();
+    this.verbSequentialTails.clear();
     this.parser.updateContext({ customVerbs: this.customVerbs });
 
     for (const ext of extensions) {
@@ -572,6 +593,11 @@ export class DuplexAgent {
         if (!isGenStale()) this.kernel.setActiveVerbs(verbs);
       },
       getActiveVerbs: () => this.kernel.getActiveVerbs(),
+      registerVerb: (spec) => {
+        if (!isGenStale()) {
+          this.mountVerbSpec(spec, true);
+        }
+      },
     };
   }
 
@@ -908,21 +934,38 @@ export class DuplexAgent {
     if (!spec?.execute) return;
 
     const boundGeneration = this.kernel.generation;
+    const parentSignal = this.kernel.scopeSignal;
+    const { signal, cleanup } = createLinkedExecutionSignal(parentSignal);
     const startMs = Date.now();
     const hookCtx = this.createHookContext(boundEpoch, boundGeneration);
-    const execCtx: DuplexVerbExecutionContext = {
-      ...hookCtx,
+    const execCtx: DuplexVerbExecutionContext = Object.assign(hookCtx, {
       commandId: update.id,
       inputFrameCaptureTs: update.inputFrameCaptureTs,
       tabGeneration: update.tabGeneration,
+      signal,
       isStale: () =>
+        parentSignal.aborted ||
         boundEpoch !== this.kernel.epoch ||
         boundGeneration !== this.kernel.generation ||
         this.fence.check(update.inputFrameCaptureTs, update.tabGeneration).stale,
-    };
+    });
 
-    queueMicrotask(async () => {
+    const runVerb = async () => {
       const tapCtx = this.createHookContext(boundEpoch, boundGeneration);
+      if (execCtx.isStale()) {
+        cleanup();
+        this.kernel.emitTap(
+          "verb_result",
+          {
+            verb: spec.verb,
+            epoch: boundEpoch,
+            fenced: true,
+            durationMs: 0,
+          },
+          tapCtx
+        );
+        return;
+      }
       try {
         const out = await spec.execute!(cmd.params, execCtx);
         const fenced = execCtx.isStale();
@@ -956,8 +999,19 @@ export class DuplexAgent {
           },
           tapCtx
         );
+      } finally {
+        cleanup();
       }
-    });
+    };
+
+    if (spec.executionMode === "sequential") {
+      const verbKey = spec.verb.trim().toLowerCase();
+      const prev = this.verbSequentialTails.get(verbKey) ?? Promise.resolve();
+      const next = prev.then(runVerb, runVerb);
+      this.verbSequentialTails.set(verbKey, next);
+    } else {
+      queueMicrotask(runVerb);
+    }
   }
 
   /**
@@ -975,7 +1029,7 @@ export class DuplexAgent {
       invokeOnMotorUpdates?: boolean;
     }
   ): PreemptEvent {
-    const { previousEpoch, epoch } = this.kernel.advanceEpoch();
+    const { previousEpoch, epoch } = this.kernel.advanceEpoch(reason);
 
     const retireTs = opts?.retiredFrameTs ?? this.currentFrame?.captureTs;
     if (retireTs !== undefined) {

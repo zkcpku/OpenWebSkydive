@@ -193,6 +193,7 @@ test("Real Chromium MV3 Extension E2E: CDP Screencast, 9-step AXTree inspect, Du
       ...(process.platform === "linux" ? ["--no-sandbox", "--disable-dev-shm-usage"] : []),
       `--disable-extensions-except=${EXT_DIST}`,
       `--load-extension=${EXT_DIST}`,
+      "--silent-debugger-extension-api",
       "--window-size=1280,860",
     ],
     viewport: { width: 1280, height: 800 },
