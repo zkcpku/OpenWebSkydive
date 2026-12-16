@@ -36,6 +36,13 @@ export default defineDuplexExtension((bus) => {
     },
     async execute(params, ctx) {
       if (ctx.isStale()) return;
+      ctx.emitDsl(
+        [
+          `circle ${params.x},${params.y},22 #38bdf8`,
+          `label ${params.x + 18},${Math.max(18, params.y - 18)} #38bdf8 style caption1 emphasized : [[sf:pin.fill]] ${params.note}`,
+        ].join("\n"),
+        { coordSpace: "pixel" }
+      );
       ctx.vfs.append("pins.md", `- @(${params.x},${params.y}) ${params.note}`);
       return `Pinned "${params.note}" to pins.md`;
     },

@@ -172,7 +172,12 @@ export function workspaceStateExtension(cb: WorkspaceStateCallbacks = {}): Duple
 
   return defineDuplexExtension((bus) => {
     bus.name("core:workspace-state");
+    let lastSyncedMutations = -1;
+
     bus.onImpulse((impulse, ctx) => {
+      if (lastSyncedMutations === -1) {
+        lastSyncedMutations = ctx.vfs.mutationCount;
+      }
       if (impulse.update.op === "begin" && impulse.update.previewTarget) {
         ctx.timing.onSpeculativeBegin();
       }
@@ -201,9 +206,11 @@ export function workspaceStateExtension(cb: WorkspaceStateCallbacks = {}): Duple
       } else if (cmd.kind === "vfs") {
         if (cmd.op === "write" && cmd.path && cmd.content !== undefined) {
           ctx.vfs.write(cmd.path, cmd.content);
+          lastSyncedMutations = ctx.vfs.mutationCount;
           cb.onVfsUpdated?.(summarizeVfs(ctx.vfs));
         } else if (cmd.op === "append" && cmd.path && cmd.content !== undefined) {
           ctx.vfs.append(cmd.path, cmd.content);
+          lastSyncedMutations = ctx.vfs.mutationCount;
           cb.onVfsUpdated?.(summarizeVfs(ctx.vfs));
         } else if (cmd.op === "read" && cmd.path) {
           const text = ctx.vfs.read(cmd.path, cmd.offset, cmd.limit);
@@ -224,10 +231,19 @@ export function workspaceStateExtension(cb: WorkspaceStateCallbacks = {}): Duple
         }
       } else if (cmd.kind === "vfs_patch") {
         ctx.vfs.applyPatch(cmd.patchText);
+        lastSyncedMutations = ctx.vfs.mutationCount;
         cb.onVfsUpdated?.(summarizeVfs(ctx.vfs));
       } else if (cmd.kind === "context" && cmd.op === "new") {
         const snap = ctx.ledger.resetWindow(cmd.summary || "Context compacted");
         cb.onContextCompacted?.(snap.newWindowId, ctx.ledger.usedPercent, ctx.ledger.tokenPosition);
+      }
+    });
+
+    // Sync VFS UI/Gateway state automatically whenever a custom extension verb mutates `ctx.vfs`
+    bus.tap("verb_result", (res, ctx) => {
+      if (!res.fenced && ctx.vfs.mutationCount !== lastSyncedMutations) {
+        lastSyncedMutations = ctx.vfs.mutationCount;
+        cb.onVfsUpdated?.(summarizeVfs(ctx.vfs));
       }
     });
   });

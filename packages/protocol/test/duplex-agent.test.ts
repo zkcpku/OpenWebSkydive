@@ -3,8 +3,10 @@ import assert from "node:assert/strict";
 import { performance } from "node:perf_hooks";
 import {
   DuplexAgent,
+  StreamingDslParser,
   createStandardDuplexExtensions,
   defineDuplexExtension,
+  guardianValveExtension,
   parseDslLine,
   type DuplexPercept,
   type PreemptEvent,
@@ -383,3 +385,165 @@ test("DuplexAgent onPercept shields vault frames, marks deduped frames, triggers
     assert.equal(markCmd.params.tag, "hot-ok");
   }
 });
+
+test("1-Token Harmonic Short-Verbs & Zero-Regex Scanner: m, c, tap, dc, t, s, k, . + LiveTyping & Pre-Newline Flight", () => {
+  const ctx = { coordSpace: "pixel" as const, viewportWidth: 1280, viewportHeight: 800 };
+
+  assert.deepEqual(parseDslLine(".", ctx), { kind: "idle", scope: "passive" });
+  assert.deepEqual(parseDslLine("m512,384", ctx), {
+    kind: "move",
+    x: 512,
+    y: 384,
+    relative: undefined,
+    speed: undefined,
+    scope: "pointer",
+  });
+  assert.deepEqual(parseDslLine("m +24,-12 4800", ctx), {
+    kind: "move",
+    x: 24,
+    y: -12,
+    relative: true,
+    speed: 4800,
+    scope: "pointer",
+  });
+  assert.deepEqual(parseDslLine("c420,310", ctx), {
+    kind: "click",
+    button: "left",
+    count: 1,
+    x: 420,
+    y: 310,
+    scope: "mouseButton",
+  });
+  assert.deepEqual(parseDslLine("tap 300,200", ctx), {
+    kind: "click",
+    button: "left",
+    count: 1,
+    x: 300,
+    y: 200,
+    scope: "mouseButton",
+  });
+  assert.deepEqual(parseDslLine("dc 300,200", ctx), {
+    kind: "click",
+    button: "left",
+    count: 2,
+    x: 300,
+    y: 200,
+    scope: "mouseButton",
+  });
+  assert.deepEqual(parseDslLine("t Hello Duplex", ctx), {
+    kind: "text",
+    text: "Hello Duplex",
+    scope: "keyboard",
+  });
+  assert.deepEqual(parseDslLine("s-320", ctx), {
+    kind: "scroll",
+    dy: -320,
+    dx: 0,
+    scope: "pointer",
+  });
+  assert.deepEqual(parseDslLine("k Enter", ctx), {
+    kind: "press",
+    key: "Enter",
+    scope: "keyboard",
+  });
+
+  // Streaming pre-newline cursor flight on `c 420,310 ` and LiveTyping `delta` on `t ...`
+  const parser = new StreamingDslParser({
+    coordSpace: "pixel",
+    viewportWidth: 1280,
+    viewportHeight: 800,
+    enableLiveTyping: true,
+  });
+  const preClick = parser.feed("c 420,310 ", 1000, 1);
+  assert.equal(preClick.length, 1);
+  assert.equal(preClick[0].op, "begin");
+  assert.deepEqual(preClick[0].previewTarget, { x: 420, y: 310 });
+  const doneClick = parser.feed("\n", 1000, 1);
+  assert.equal(doneClick[0].op, "ready");
+  assert.equal(doneClick[0].command?.kind, "click");
+
+  const deltas = [
+    ...parser.feed("t Fast ", 1000, 1),
+    ...parser.feed("Stream", 1000, 1),
+    ...parser.feed("\n", 1000, 1),
+  ];
+  const typedChunks = deltas.filter((u) => u.op === "delta").map((u) => u.typingDelta).join("");
+  assert.equal(typedChunks, "Fast Stream");
+});
+
+test("Bidirectional Sensory-Motor Verb (`ctx.emitDsl`): emits valve-checked visual/motor commands & fences stale epochs", async () => {
+  const emittedBatches: Array<{ epoch: number; kinds: string[] }> = [];
+
+  const visualPinExt = defineDuplexExtension((bus) => {
+    bus.name("test:visual-pin");
+    bus.registerVerb<{ x: number; y: number; note: string }>({
+      verb: "vpin",
+      syntax: "vpin X,Y : <note>",
+      parse: (rawArgs, { mapCoord }) => {
+        const m = rawArgs.match(/^(-?\d+)\s*,\s*(-?\d+)\s*:\s*(.+)$/);
+        if (!m) return null;
+        const pt = mapCoord(Number(m[1]), Number(m[2]));
+        return { params: { x: pt.x, y: pt.y, note: m[3].trim() }, previewTarget: pt };
+      },
+      async execute(params, ctx) {
+        if (params.note === "slow-barge-in") {
+          await new Promise((r) => setTimeout(r, 30));
+        }
+        ctx.emitDsl(
+          [
+            `circle ${params.x},${params.y},20 #38bdf8`,
+            `label ${params.x},${params.y} #38bdf8 : ${params.note}`,
+            `goto javascript:alert(1)`, // Must STILL be blocked by Guardian onImpulse valve!
+          ].join("\n"),
+          { coordSpace: "pixel" }
+        );
+      },
+    });
+  });
+
+  const agent = new DuplexAgent({
+    coordSpace: "pixel",
+    viewportWidth: 1280,
+    viewportHeight: 800,
+    extensions: [
+      guardianValveExtension({ preemptOnBlock: false }),
+      visualPinExt,
+    ],
+    onMotorUpdates: (updates, epoch) => {
+      emittedBatches.push({
+        epoch,
+        kinds: updates.map((u) => (u.op === "cancelled" ? "cancelled" : u.command?.kind ?? u.op)),
+      });
+    },
+  });
+
+  agent.ingestPercept({
+    kind: "frame",
+    frameSeq: 1,
+    captureTs: 1000,
+    tabGeneration: 1,
+    width: 1280,
+    height: 800,
+    jpegBase64: "AAA=",
+  });
+  agent.feedTokens("vpin 300,240 : MacBook Pro\n", { groundingCaptureTs: 1000 });
+  await new Promise((r) => setTimeout(r, 15));
+
+  assert.equal(emittedBatches.length, 1);
+  assert.deepEqual(
+    emittedBatches[0].kinds,
+    ["circle", "label", "cancelled"],
+    "ctx.emitDsl emitted circle + label and routed malicious goto through Guardian valve!"
+  );
+
+  // Now trigger slow verb and preempt mid-flight -> `ctx.emitDsl` MUST fence and emit 0 stale overlays!
+  agent.feedTokens("vpin 500,400 : slow-barge-in\n", { groundingCaptureTs: 1000 });
+  agent.preempt("user_barge_in", { scope: "pointer", retiredFrameTs: 1000 });
+  await new Promise((r) => setTimeout(r, 50));
+  assert.equal(
+    emittedBatches.length,
+    1,
+    "Epoch-fenced ctx.emitDsl emitted zero stale overlays after barge-in preemption"
+  );
+});
+

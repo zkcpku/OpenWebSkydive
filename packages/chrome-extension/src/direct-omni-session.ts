@@ -172,7 +172,27 @@ export class BrowserOmniRuntime {
     return this.kernel.diagnostics();
   }
 
-  private createDirectKernel(vpW: number, vpH: number): DuplexAgent {
+  /**
+   * Mounts an additional `DuplexExtension` onto the live BrowserOmniRuntime kernel
+   * (zero downtime, preserves VFS, epoch, and active streams).
+   */
+  useExtension(ext: DuplexExtension): DuplexDiagnostics {
+    this.opts.extensions = [...(this.opts.extensions ?? []), ext];
+    this.kernel.use(ext);
+    return this.kernel.diagnostics();
+  }
+
+  /**
+   * Hot-reloads all user `DuplexExtension` modules inside the browser runtime
+   * while preserving built-in VaultShield, GuardianValve, and WorkspaceState extensions.
+   */
+  reloadExtensions(userExtensions: DuplexExtension[]): DuplexDiagnostics {
+    this.opts.extensions = [...userExtensions];
+    this.kernel.reloadExtensions(this.buildDirectExtensions());
+    return this.kernel.diagnostics();
+  }
+
+  private buildDirectExtensions(): DuplexExtension[] {
     const feedbackRelay = defineDuplexExtension((bus) => {
       bus.name("extension:feedback-relay");
       bus.onPercept((percept) => {
@@ -183,6 +203,55 @@ export class BrowserOmniRuntime {
       });
     });
 
+    return [
+      vaultShieldExtension({
+        onShielded: (reason) => {
+          this.preemptDirect("forbidden_target_shield");
+          this.onEvent({
+            type: "error",
+            code: "forbidden_target_shielded",
+            message: reason,
+          });
+        },
+      }),
+      guardianValveExtension({
+        enforceHighRiskConfirm: false,
+        preemptOnBlock: false,
+        onSafetyBlocked: (commandId, reason) => {
+          const checkId = `chk_${commandId}`;
+          this.onEvent({
+            type: "computer.safety.started",
+            checkId,
+            commandId,
+            reason,
+          });
+          this.onEvent({
+            type: "computer.safety.finished",
+            checkId,
+            commandId,
+            outcome: "blocked",
+            explanation: reason,
+          });
+        },
+      }),
+      workspaceStateExtension({
+        onTaskUpdated: (task) => this.onEvent({ type: "computer.label.updated", task }),
+        onVfsUpdated: () => this.emitVfsUpdate(),
+        onContextCompacted: (windowId, usedPercent, tokenPosition) =>
+          this.onEvent({
+            type: "context.window.updated",
+            windowId,
+            usedPercent,
+            tokenPosition,
+            resetTriggered: true,
+          }),
+      }),
+      feedbackRelay,
+      ...(this.opts.extensions ?? []),
+    ];
+  }
+
+  private createDirectKernel(vpW: number, vpH: number): DuplexAgent {
     return new DuplexAgent({
       idPrefix: "act",
       coordSpace: this.opts.coordSpace,
@@ -192,53 +261,9 @@ export class BrowserOmniRuntime {
       cursorPreset: this.opts.cursorPreset,
       reasoningEffort: this.opts.reasoningEffort,
       customInstructions: this.opts.customInstructions,
-      extensions: [
-        vaultShieldExtension({
-          onShielded: (reason) => {
-            this.preemptDirect("forbidden_target_shield");
-            this.onEvent({
-              type: "error",
-              code: "forbidden_target_shielded",
-              message: reason,
-            });
-          },
-        }),
-        guardianValveExtension({
-          enforceHighRiskConfirm: false,
-          preemptOnBlock: false,
-          onSafetyBlocked: (commandId, reason) => {
-            const checkId = `chk_${commandId}`;
-            this.onEvent({
-              type: "computer.safety.started",
-              checkId,
-              commandId,
-              reason,
-            });
-            this.onEvent({
-              type: "computer.safety.finished",
-              checkId,
-              commandId,
-              outcome: "blocked",
-              explanation: reason,
-            });
-          },
-        }),
-        workspaceStateExtension({
-          onTaskUpdated: (task) => this.onEvent({ type: "computer.label.updated", task }),
-          onVfsUpdated: () => this.emitVfsUpdate(),
-          onContextCompacted: (windowId, usedPercent, tokenPosition) =>
-            this.onEvent({
-              type: "context.window.updated",
-              windowId,
-              usedPercent,
-              tokenPosition,
-              resetTriggered: true,
-            }),
-        }),
-        feedbackRelay,
-        ...(this.opts.extensions ?? []),
-      ],
+      extensions: this.buildDirectExtensions(),
       onThinkingDelta: (delta) => this.onEvent({ type: "transcript.delta", role: "thinking", delta }),
+      onMotorUpdates: (updates) => this.dispatchDirectUpdates(updates),
     });
   }
 

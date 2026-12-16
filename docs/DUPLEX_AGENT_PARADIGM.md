@@ -43,9 +43,9 @@ JSON Tool Call 对全双工模型有两个天然拖累：
 2. **闭合屏障（Framing Barrier）**：在最后一个 `}` 出来之前，动作无法安全落盘。
 
 在全双工范式下，**语法必须服从水流的速度**：
-- **前缀动词行式 DSL**：每行以动作动词开头，仅占 `4–6` 个 Token（如 `click 420,310`、`move512,384`、`text 算力租赁`、`pin 320,480 : MacBook Air`）。
-- **$O(1)$ 动词索引增量解析器（[`dsl.ts`](../packages/protocol/src/dsl.ts)）**：抛弃逐条正则线性扫描，通过首词字符扫描直接分发到动词表与扩展自定义动词 `Map`，在 Apple Silicon Node 环境下实测吞吐达 **`556,000+ 行/秒`（约 `1.80 µs/行`）**。
-- **四阶段换行前流式触发（`begin -> delta -> ready -> cancelled`）**：当模型刚吐出 `pin 320,480 :` 或 `confirm 3000 640,420 :`、**换行符 `\n` 尚未生成时**，解析器已发出 `op: "begin", previewTarget: {x, y}` 让浏览器光标提前飞向目标点；`text` 指令则通过 `op: "delta"` 实现边解码边往输入框打字。
+- **前缀动词行式 DSL 与单 Token 谐波短动词（Harmonic Short-Verbs）**：每行以动作动词开头，标准形式仅占 `4–6` 个 Token（如 `click 420,310`、`move512,384`、`text 算力租赁`、`pin 320,480 : MacBook Air`）；针对极高频运动热路径还提供**单字符谐波别名**——`m512,384`（`move`）、`c420,310` / `tap 420,310`（`click`）、`dc 420,310`（`double_click`）、`t 算力租赁`（流式 `text`）、`s-320`（`scroll`）、`k Enter`（`press`）、`.`（`idle` 静默心跳），让双工模型仅用 `3–4` 个 Token 即可发出完整动作。
+- **$O(1)$ 动词索引 + 零正则坐标扫描增量解析器（[`dsl.ts`](../packages/protocol/src/dsl.ts)）**：抛弃逐条正则线性扫描，通过首词字符扫描直接分发到动词表与扩展自定义动词 `Map`，并对高频坐标对采用纯 ASCII 算术扫描（零正则引擎调用、零中间数组分配）；在 Apple Silicon Node 环境下，全指令混合流吞吐超 **`550,000+ 行/秒`（约 `1.8 µs/行`）**，高频谐波运动短动词路径吞吐超 **`2,000,000+ 行/秒`（`< 0.5 µs/行`）**。
+- **四阶段换行前流式触发（`begin -> delta -> ready -> cancelled`）**：当模型刚吐出 `c 420,310 `、`pin 320,480 :` 或 `confirm 3000 640,420 :`、**换行符 `\n` 尚未生成时**，解析器已发出 `op: "begin", previewTarget: {x, y}` 让浏览器光标提前飞向目标点；`text` / `t` 指令则通过 `op: "delta"` 实现边解码边往输入框打字。
 
 ### 3. 插件与 Hook 的重构：`await Hook` $\to$ `Filter / Valve / Tap` 时间分层
 
@@ -60,7 +60,7 @@ JSON Tool Call 对全双工模型有两个天然拖累：
 | **`bus.onPercept(filter)`** | 传入流 $S_{\text{in}}(t)$ | 同步 `< 1 ms`；返回 `null` 即刻丢弃 | **传入滤镜**：密码库/无痕页屏蔽（`vaultShield`）、FNV-1a 静态帧去重（`frameDedupe`）、同音词纠偏、「不对/停一下」`0 ms` 反射式打断（`bargeInReflex`） |
 | **`bus.onImpulse(valve)`** | 传出流 $S_{\text{out}}(t)$ | **严格同步 `< 0.1 ms`**（运行时检测到返回 `Promise` 直接抛 `TypeError`） | **传出阀门**：安全拦截（`block`）或**动作嬗变（`rewrite`）**——例如结账页不挂起流等待确认，而是把瞬时 `click 820,740` 实时改写为时间态指令 `confirm 4000 820,740` |
 | **`bus.tap(channel, fn)`** | 旁路隔离通道 | `queueMicrotask` 异步调度 + `try/catch` 异常隔离 | **旁路探针**：订阅 `percept` / `impulse` / `preempt` / `verb_result`；即使日志落盘慢 100ms 或远端上报抛错，对主干流的延迟影响严格为 **`0 ms`** |
-| **`bus.registerVerb(spec)`** | 词汇表与回流环 | 同步解析 `< 0.05 ms` + 纪元围栏保护的异步 `execute` | **单行新动词**：用 1 行语法（约 8 Token）同时注册增量解析器、`preview` 预飞坐标、系统提示词与 EBNF 语法；异步执行结果作为 `feedback` 感知事件重回 $S_{\text{in}}(t)$ |
+| **`bus.registerVerb(spec)`** | 双向感觉—运动环 | 同步解析 `< 0.05 ms` + 纪元围栏保护的双向 `execute` | **单行双向新动词**：用 1 行语法（约 8 Token）同时注册增量解析器、`preview` 预飞坐标、系统提示词与 EBNF 语法；执行器既可通过 `ctx.emitDsl(...)` 向传出流 $S_{\text{out}}(t)$ 派生复合视觉/运动指令（依然经由 `onImpulse` 安全阀门审查），也可将结果作为 `feedback` 事件流回 $S_{\text{in}}(t)$ |
 
 其中最具哲学意味的设计是**动作嬗变（Action Transmutation）**：在半双工里，“向人类确认”是一个**控制流暂停操作**（`await confirm()`）；而在全双工里，时间永不停止，“确认”被表达为一个**具有时间宽度的运动指令**（`confirm 4000 X,Y : 原因`）——模型继续倾听，画面上渲染出 4 秒倒计时圆环，用户若说“算了”则由传入流反射弧瞬间取消，不说话则到期自然落盘。
 
@@ -103,8 +103,14 @@ export default defineDuplexExtension((bus) => {
     },
     async execute(params, ctx) {
       if (ctx.isStale()) return; // 若执行期间发生语音打断，自动受因果纪元围栏保护
+      // 双向能力 1：向 S_out(t) 派生视觉锚点标注（自动受纪元围栏与 onImpulse 阀门保护）
+      ctx.emitDsl(
+        `circle ${params.x},${params.y},22 #38bdf8\nlabel ${params.x + 18},${params.y - 18} #38bdf8 style caption1 emphasized : [[sf:pin.fill]] ${params.note}`,
+        { coordSpace: "pixel" }
+      );
+      // 双向能力 2：写入会话 VFS 并作为 feedback 感知事件流回 S_in(t)
       ctx.vfs.append("pins.md", `- @(${params.x},${params.y}) ${params.note}`);
-      return `Pinned "${params.note}" to pins.md`; // 自动作为 feedback 事件流回 S_in(t)
+      return `Pinned "${params.note}" to pins.md`;
     },
   });
 

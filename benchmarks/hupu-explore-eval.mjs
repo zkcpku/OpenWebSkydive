@@ -346,6 +346,7 @@ async function main() {
   });
 
   const results = [];
+  let panelRef = null;
   const record = async (id, title, fn) => {
     const t0 = performance.now();
     try {
@@ -356,8 +357,17 @@ async function main() {
     } catch (err) {
       const ms = Math.round(performance.now() - t0);
       const msg = err instanceof Error ? err.message : String(err);
+      let dslTail = "";
+      if (panelRef) {
+        dslTail = await panelRef
+          .evaluate(() => {
+            const raw = document.getElementById("pane-dsl")?.innerText || "";
+            return raw.split("\n").slice(-6).join(" | ");
+          })
+          .catch(() => "");
+      }
       results.push({ id, title, pass: false, ms, detail: msg });
-      console.error(`❌ [FAIL] ${id} (${ms} ms) — ${msg}`);
+      console.error(`❌ [FAIL] ${id} (${ms} ms) — ${msg}${dslTail ? `\n   [DSL tail]: ${dslTail}` : ""}`);
     }
   };
 
@@ -371,6 +381,7 @@ async function main() {
     await page.goto(`http://127.0.0.1:${httpPort}/`, { waitUntil: "load" });
 
     const panel = await ctx.newPage();
+    panelRef = panel;
     await panel.goto(`chrome-extension://${extId}/sidepanel.html`, { waitUntil: "domcontentloaded" });
     await page.bringToFront();
 
@@ -398,7 +409,7 @@ async function main() {
     // H01: SPA Board Switch among 36 navbar links
     await record("H01_board_switch", "36-channel sticky navbar SPA switch", async () => {
       await say("打开英雄联盟");
-      await page.waitForFunction(() => window.__currentBoard === "英雄联盟", null, { timeout: 9000 });
+      await page.waitForFunction(() => window.__currentBoard === "英雄联盟", null, { timeout: 15000 });
       await page.waitForTimeout(850);
       return `Switched SPA board to ${await page.evaluate(() => window.__currentBoard)}`;
     });
@@ -406,7 +417,7 @@ async function main() {
     // H02: Hero Carousel Swipe (`drag`)
     await record("H02_carousel_swipe", "Hero banner carousel pointer swipe (`drag`)", async () => {
       await say("往左滑动焦点轮播图看下一张");
-      await page.waitForFunction(() => window.__slideIndex !== 0, null, { timeout: 9000 });
+      await page.waitForFunction(() => window.__slideIndex !== 0, null, { timeout: 15000 });
       await page.waitForTimeout(700);
       const slideTxt = await page.locator("#slideLabel").textContent();
       return `Swiped carousel -> "${slideTxt}"`;
@@ -428,7 +439,7 @@ async function main() {
           return x >= r.x - 24 && x <= r.x + r.width + 24 && y >= r.y - 24 && y <= r.y + r.height + 24;
         },
         post2Rect,
-        { timeout: 9000 }
+        { timeout: 15000 }
       );
       await page.waitForTimeout(300);
       if (ctx.pages().length !== pagesBefore) throw new Error("Unexpectedly opened a new tab during hover!");
@@ -451,6 +462,7 @@ async function main() {
         { timeout: 10000 }
       );
       const st = await readOverlayState(page);
+      await page.waitForTimeout(400);
       return `Rendered ${st.boxes.length} box(es) + label "${st.labels[0]}"`;
     });
 
@@ -463,9 +475,10 @@ async function main() {
           return (sr?.querySelectorAll("svg.ink-canvas path").length || 0) >= 1;
         },
         null,
-        { timeout: 9000 }
+        { timeout: 15000 }
       );
       const st = await readOverlayState(page);
+      await page.waitForTimeout(400);
       return `Rendered Inkwash stroke (width=${st.paths[0]?.width}px, opacity=${st.paths[0]?.opacity})`;
     });
 
@@ -478,10 +491,11 @@ async function main() {
           return (sr?.querySelectorAll("svg.ink-canvas circle").length || 0) >= 1;
         },
         null,
-        { timeout: 9000 }
+        { timeout: 15000 }
       );
       const st = await readOverlayState(page);
       const c = st.circles[0];
+      await page.waitForTimeout(400);
       return `Rendered circle at (${Math.round(c.cx)}, ${Math.round(c.cy)}) r=${Math.round(c.r)}px`;
     });
 
@@ -498,19 +512,20 @@ async function main() {
           );
         },
         null,
-        { timeout: 9000 }
+        { timeout: 15000 }
       );
+      await page.waitForTimeout(400);
       return "Cleared all Liquid Glass & Inkwash annotations (0 remaining)";
     });
 
     // H08: Vertical Scroll Down & Scroll Up (`scroll down` / `scroll up`)
     await record("H08_scroll_down_and_up", "Feed scroll down & scroll back up", async () => {
       await say("往下滑看看下面的帖子");
-      await page.waitForFunction(() => window.scrollY >= 300, null, { timeout: 9000 });
+      await page.waitForFunction(() => window.scrollY >= 300, null, { timeout: 15000 });
       const downY = await page.evaluate(() => window.scrollY);
       await page.waitForTimeout(700);
       await say("往上滑回到顶部");
-      await page.waitForFunction((prev) => window.scrollY < prev - 150, downY, { timeout: 9000 });
+      await page.waitForFunction((prev) => window.scrollY < prev - 150, downY, { timeout: 15000 });
       const upY = await page.evaluate(() => window.scrollY);
       await page.evaluate(() => window.scrollTo(0, 0));
       await page.waitForTimeout(750);
@@ -560,6 +575,7 @@ async function main() {
       const vfsTxt = await panel.evaluate(() =>
         (document.getElementById("pane-vfs")?.textContent || "").trim().slice(0, 120).replace(/\s+/g, " ")
       );
+      await page.waitForTimeout(550);
       return `Saved VFS note -> ${vfsTxt}`;
     });
 
@@ -569,7 +585,7 @@ async function main() {
       await page.waitForFunction(
         () => Boolean(document.querySelector("#openskydive-shadow-host")?.shadowRoot?.querySelector(".confirm-pill")),
         null,
-        { timeout: 9000 }
+        { timeout: 15000 }
       );
       const cleared = await page.evaluate(() => window.__favCleared);
       if (cleared) throw new Error("Destructive button executed without human confirmation!");

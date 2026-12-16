@@ -1,4 +1,9 @@
-import type { AVASTimingSnapshot, GatewayToClientEvent } from "@openskydive/protocol";
+import {
+  defineDuplexExtension,
+  type AVASTimingSnapshot,
+  type DuplexExtension,
+  type GatewayToClientEvent,
+} from "@openskydive/protocol";
 import {
   BrowserOmniRuntime,
   type ExtensionConnectionMode,
@@ -611,8 +616,22 @@ async function loadSettings(): Promise<void> {
   void sendBg({ type: "bg.prewarmTab", visionScale: readOptions().visionScale }).catch(() => {});
 }
 
+let mountedUserExtensions: DuplexExtension[] = [];
+
 function renderTimingPane(t: AVASTimingSnapshot): void {
   latestTiming = t;
+  const diag = runtime?.getDuplexDiagnostics();
+  const duplexSection = diag
+    ? `
+    <div class="timing-group" id="timing-duplex-bus">
+      <div class="timing-group-title">④ Duplex Kernel Bus (S_in ∥ S_out)</div>
+      <div class="timing-row"><span>Causal Epoch / Batch</span><strong>#${diag.epoch} · b${diag.batchSeq}</strong></div>
+      <div class="timing-row"><span>Active Extensions</span><strong>${diag.extensions.length}</strong></div>
+      <div class="timing-row"><span>Custom DSL Verbs</span><strong>${diag.customVerbs.length > 0 ? diag.customVerbs.join(", ") : "—"}</strong></div>
+      <div class="timing-row"><span>Impulse Valve (mean / max)</span><strong>${diag.meanValveUs.toFixed(1)} / ${diag.maxValveUs.toFixed(1)} µs</strong></div>
+      <div class="timing-row"><span>Isolated Tap Faults</span><strong>${diag.tapErrors}</strong></div>
+    </div>`
+    : "";
   paneTiming.innerHTML = `
     <div class="timing-group">
       <div class="timing-group-title">① User Input → First Action</div>
@@ -634,7 +653,7 @@ function renderTimingPane(t: AVASTimingSnapshot): void {
       <div class="timing-row"><span>last batch execution</span><strong>${t.executionMs} ms</strong></div>
       <div class="timing-row"><span>sleepCredit saved</span><strong>${t.sleepCreditSavedMs} ms</strong></div>
       <div class="timing-row"><span>Peak Action Throughput</span><strong>${t.peakActionsPerMin} / min</strong></div>
-    </div>
+    </div>${duplexSection}
   `;
 }
 
@@ -848,7 +867,10 @@ async function connectSession(): Promise<void> {
   const opts = readOptions();
 
   runtime?.stop();
-  runtime = new BrowserOmniRuntime(opts, handleRuntimeEvent);
+  runtime = new BrowserOmniRuntime(
+    { ...opts, extensions: [...mountedUserExtensions] },
+    handleRuntimeEvent
+  );
 
   const attachRes = await sendBg({
     type: "bg.attachActiveTab",
@@ -1032,6 +1054,20 @@ chrome.runtime.onMessage.addListener((msg) => {
     runtime?.onMicAudioPacket(bytes.buffer, sampleRate, durationMs, rms, seq);
   },
   commitAudio: () => runtime?.commitAudio(),
+  defineDuplexExtension,
+  useExtension: (ext: DuplexExtension) => {
+    mountedUserExtensions.push(ext);
+    const diag = runtime?.useExtension(ext) ?? null;
+    if (latestTiming) renderTimingPane(latestTiming);
+    return diag;
+  },
+  reloadExtensions: (exts: DuplexExtension[]) => {
+    mountedUserExtensions = [...exts];
+    const diag = runtime?.reloadExtensions(exts) ?? null;
+    if (latestTiming) renderTimingPane(latestTiming);
+    return diag;
+  },
+  getDuplexDiagnostics: () => runtime?.getDuplexDiagnostics() ?? null,
   getTimingSnapshot: () => runtime?.getTimingSnapshot() ?? latestTiming,
   getSessionTrace: () => buildTraceReport(),
   getHtmlTraceReport: () => buildHtmlTraceReport(),

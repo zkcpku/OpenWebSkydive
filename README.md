@@ -129,8 +129,8 @@ vllm serve Qwen/Qwen3-VL-4B-Instruct --port 8099
 | 工程维度 | 半双工 ReAct 范式（如 `pi` Agent） | 全双工神经总线范式（`OpenWebSkydive DuplexAgent`） |
 | :--- | :--- | :--- |
 | **控制流模型** | 外层 `while (hasToolCalls)` 显式切回合 | 并发感知-运动双流 $S_{\text{in}}(t) \parallel S_{\text{out}}(t)$，模型内置回合与静默 |
-| **动作表达与解析** | JSON `Tool Call`（30–50 Token，需等 `}` 闭合） | 4–6 Token 前缀动词行式 DSL + `O(1)` 动词索引解析器（实测 `1.80 µs/行`，`\n` 前即触发光标预飞） |
-| **扩展与拦截机制** | `await on("tool_call")`（可挂起循环等待确认） | **时间分层三原语**：`onPercept` 传入滤镜、`onImpulse` 零 `await` 同步阀门（如结账页将 `click` 嬗变为 `confirm` 倒计时环）、`tap` 微任务隔离探针 |
+| **动作表达与解析** | JSON `Tool Call`（30–50 Token，需等 `}` 闭合） | 3–6 Token 前缀动词与谐波短动词（`m`/`c`/`t`/`s`/`.`）+ `O(1)` 零正则坐标扫描解析器（混合流 `1.74 µs/行`，谐波短动词 `0.67 µs/行` · `149万+ 行/秒`，`\n` 前即触发光标预飞） |
+| **扩展与拦截机制** | `await on("tool_call")`（可挂起循环等待确认） | **时间分层四原语**：`onPercept` 传入滤镜、`onImpulse` 零 `await` 同步阀门（如结账页将 `click` 嬗变为 `confirm` 倒计时环）、`tap` 微任务隔离探针、`registerVerb` 双向感觉—运动自定义动词（支持 `ctx.emitDsl` 与 `feedback`） |
 | **状态与打断一致性** | 离散回合号 `turn_id` + `AbortController` | 单调因果纪元 `Causal Epoch` + `DisplayFrameFence`，插话或挪鼠 `0 ms` 围栏隔离旧纪元残余流与慢异步回调 |
 
 只需一个单文件 ESM 模块即可扩展自定义流式 DSL 动词、感知滤镜与零等待运动阀门，并支持在线热重载（保留会话 VFS 记忆与因果纪元）：

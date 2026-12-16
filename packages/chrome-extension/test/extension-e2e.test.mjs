@@ -912,6 +912,89 @@ test("Real Chromium MV3 Extension E2E: CDP Screencast, 9-step AXTree inspect, Du
       "Semantic voice abort immediately dismissed ClickPausePill and preserved target row"
     );
 
+    // 2b. Verify Browser-Native `DuplexExtension` (`useExtension` + `ctx.emitDsl` + 1-Token Harmonic Short-Verbs + `#timing-duplex-bus`)
+    const mountedDiag = await panelPage.evaluate(() => {
+      const api = window.__OPENSKYDIVE_PANEL_API__;
+      const pinExt = api.defineDuplexExtension((bus) => {
+        bus.name("mv3:pin-overlay");
+        bus.registerVerb({
+          verb: "pin",
+          syntax: "pin X,Y : <note>",
+          guideline: "Pin an item visually and append to pins.md",
+          scope: "drawing",
+          preview: (partial, { mapCoord }) => {
+            const m = partial.match(/^(-?\d+)\s*,\s*(-?\d+)\s*:/);
+            return m ? mapCoord(Number(m[1]), Number(m[2])) : null;
+          },
+          parse: (rawArgs, { mapCoord }) => {
+            const m = rawArgs.match(/^(-?\d+)\s*,\s*(-?\d+)\s*:\s*(.+)$/);
+            if (!m) return null;
+            const pt = mapCoord(Number(m[1]), Number(m[2]));
+            return { params: { x: pt.x, y: pt.y, note: m[3].trim() }, previewTarget: pt };
+          },
+          async execute(params, ctx) {
+            if (ctx.isStale()) return;
+            ctx.emitDsl(
+              `circle ${params.x},${params.y},22 #38bdf8\nlabel ${params.x + 16},${params.y} #38bdf8 style caption1 emphasized : [[sf:pin.fill]] ${params.note}`,
+              { coordSpace: "pixel" }
+            );
+            ctx.vfs.append("pins.md", `- @(${params.x},${params.y}) ${params.note}`);
+          },
+        });
+      });
+      return api.useExtension(pinExt);
+    });
+    assert.ok(
+      mountedDiag?.customVerbs?.includes("pin"),
+      `Expected browser runtime customVerbs to include "pin", got ${JSON.stringify(mountedDiag?.customVerbs)}`
+    );
+
+    await playgroundPage.evaluate(() => {
+      const el = document.getElementById("expenseTitle");
+      if (el) el.value = "";
+    });
+    activeVllmSocket.send(
+      JSON.stringify({
+        type: "response.output_text.delta",
+        delta: `c ${phaseKTargets.titlePt.x},${phaseKTargets.titlePt.y}\nt HARMONIC_1TOK_OK\npin 260,210 : MV3 Duplex Pin\n`,
+      })
+    );
+    activeVllmSocket.send(JSON.stringify({ type: "response.done" }));
+
+    await playgroundPage.waitForFunction(
+      () => document.getElementById("expenseTitle")?.value === "HARMONIC_1TOK_OK",
+      null,
+      { timeout: 3000 }
+    );
+    await playgroundPage.waitForFunction(
+      () => {
+        const labels = Array.from(
+          document.getElementById("openskydive-shadow-host")?.shadowRoot?.querySelectorAll(".glass-label") ?? []
+        );
+        return labels.some((el) => (el.textContent || "").includes("MV3 Duplex Pin"));
+      },
+      null,
+      { timeout: 3000 }
+    );
+    await panelPage.waitForFunction(
+      () => (document.getElementById("pane-vfs")?.textContent || "").includes("MV3 Duplex Pin"),
+      null,
+      { timeout: 3000 }
+    );
+    const busDiag = await panelPage.evaluate(() => ({
+      diag: window.__OPENSKYDIVE_PANEL_API__.getDuplexDiagnostics(),
+      busDomText: document.getElementById("timing-duplex-bus")?.textContent || "",
+    }));
+    assert.equal(busDiag.diag?.tapErrors, 0, "Zero isolated tap faults in browser DuplexAgent kernel");
+    assert.ok(
+      busDiag.diag?.meanValveUs !== undefined && busDiag.diag.meanValveUs < 250,
+      `Expected sub-250µs browser ImpulseValve latency, got ${busDiag.diag?.meanValveUs}µs`
+    );
+    assert.ok(
+      busDiag.busDomText.includes("Duplex Kernel Bus") && busDiag.busDomText.includes("pin"),
+      `Expected #timing-duplex-bus pane to render live DuplexAgent diagnostics, got: ${busDiag.busDomText}`
+    );
+
     // 3. Verify Midscene-style Execution Trace Exporter (`getSessionTrace()`) captured rich structured events
     const traceReport = await panelPage.evaluate(() =>
       window.__OPENSKYDIVE_PANEL_API__.getSessionTrace()

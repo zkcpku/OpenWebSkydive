@@ -143,6 +143,9 @@ export class SkydiveGatewaySession {
       onThinkingDelta: (delta: string) => {
         this.send({ type: "transcript.delta", role: "thinking", delta });
       },
+      onMotorUpdates: (updates) => {
+        this.routeKernelUpdatesToClient(updates);
+      },
     });
   }
 

@@ -3,6 +3,7 @@ import {
 } from "./context-window.js";
 import {
   StreamingDslParser,
+  parseDslLine,
   type CustomVerbDefinition,
 } from "./dsl.js";
 import type {
@@ -173,6 +174,15 @@ export interface DuplexHookContext {
     percept: DuplexPercept,
     opts?: { allowAcrossEpochs?: boolean }
   ) => { accepted: boolean; fenced: boolean };
+  /**
+   * Emits composite motor / Liquid-Glass visual DSL lines onto `S_out(t)`.
+   * Automatically causal-epoch-fenced (`returns []` if `epoch` advanced) and
+   * routed through synchronous `onImpulse` safety valves before `onMotorUpdates`.
+   */
+  emitDsl: (
+    dslScript: string,
+    opts?: { coordSpace?: CoordinateSpace }
+  ) => CommandStreamUpdate[];
 }
 
 export interface DuplexVerbExecutionContext extends DuplexHookContext {
@@ -269,6 +279,7 @@ export interface DuplexAgentOptions {
   ledgerOptions?: { maxWindowTokens?: number; contextResetPercent?: number };
   extensions?: DuplexExtension[];
   onThinkingDelta?: (delta: string) => void;
+  onMotorUpdates?: (updates: CommandStreamUpdate[], epoch: number) => void;
   onTapError?: (channel: TapChannel, error: unknown, extensionName: string) => void;
 }
 
@@ -368,6 +379,7 @@ export class DuplexAgent {
   private totalValveUs = 0;
   private maxValveUs = 0;
   private tapErrorCount = 0;
+  private macroSeq = 0;
 
   constructor(opts: DuplexAgentOptions = {}) {
     this.opts = {
@@ -510,6 +522,43 @@ export class DuplexAgent {
           percept.kind === "feedback" ? { ...percept, epoch: boundEpoch } : percept;
         const res = this.ingestPercept(stamped);
         return { accepted: res.accepted, fenced: false };
+      },
+      emitDsl: (dslScript, emitOpts) => {
+        if (boundEpoch !== this.currentEpoch) {
+          return [];
+        }
+        const captureTs = this.currentFrame?.captureTs ?? Date.now();
+        const tabGen = this.currentFrame?.tabGeneration ?? this.fence.tabGeneration;
+        if (this.fence.check(captureTs, tabGen).stale) {
+          return [];
+        }
+        const parseCtx = {
+          coordSpace: emitOpts?.coordSpace ?? this.opts.coordSpace ?? "norm1000",
+          viewportWidth: this.currentFrame?.width ?? this.opts.viewportWidth ?? 1280,
+          viewportHeight: this.currentFrame?.height ?? this.opts.viewportHeight ?? 800,
+          customVerbs: this.customVerbs,
+        };
+        const rawUpdates: CommandStreamUpdate[] = [];
+        for (const rawLine of dslScript.split(/\r?\n/)) {
+          const trimmed = rawLine.trim();
+          if (!trimmed) continue;
+          const cmd = parseDslLine(rawLine, parseCtx);
+          if (!cmd) continue;
+          rawUpdates.push({
+            id: `${this.opts.idPrefix ?? "act"}_ext_${++this.macroSeq}`,
+            op: "ready",
+            rawLine: trimmed,
+            command: cmd,
+            inputFrameCaptureTs: captureTs,
+            tabGeneration: tabGen,
+          });
+        }
+        if (rawUpdates.length === 0) return [];
+        const res = this.processParsedUpdates(rawUpdates);
+        if (res.updates.length > 0) {
+          this.opts.onMotorUpdates?.(res.updates, boundEpoch);
+        }
+        return res.updates;
       },
     };
   }

@@ -21,7 +21,7 @@ import pinCompareExtension from "./extensions/pin-compare-extension.mjs";
 async function main() {
   console.log("=== OpenWebSkydive Full-Duplex Agent Paradigm Demo ===\n");
 
-  // 1. Parser microbenchmark
+  // 1a. Full 33-command mixed DSL microbenchmark
   const sampleLines = [
     "move512,384",
     "click 420,310",
@@ -42,8 +42,25 @@ async function main() {
   const elapsedMs = performance.now() - t0;
   const usPerLine = (elapsedMs * 1000) / iterations;
   console.log(
-    `[1. O(1) Verb-Indexed Parser] ${iterations.toLocaleString()} lines parsed in ${elapsedMs.toFixed(1)} ms ` +
+    `[1a. O(1) Mixed DSL Parser] ${iterations.toLocaleString()} lines parsed in ${elapsedMs.toFixed(1)} ms ` +
       `(${usPerLine.toFixed(2)} µs/line · ${Math.round((iterations / elapsedMs) * 1000).toLocaleString()} lines/s)`
+  );
+
+  // 1b. Zero-regex 1-token harmonic motor short-verb microbenchmark (`m`, `c`, `s`, `t`, `k`, `.`)
+  const harmonicLines = ["m512,384", "c420,310", "s-320", "t 算力租赁", "k Enter", "."];
+  const th0 = performance.now();
+  for (let i = 0; i < iterations; i++) {
+    parseDslLine(harmonicLines[i % harmonicLines.length], {
+      coordSpace: "norm1000",
+      viewportWidth: 1280,
+      viewportHeight: 800,
+    });
+  }
+  const harmonicMs = performance.now() - th0;
+  const harmonicUs = (harmonicMs * 1000) / iterations;
+  console.log(
+    `[1b. Zero-Regex 1-Token Harmonic Short-Verbs] ${iterations.toLocaleString()} lines in ${harmonicMs.toFixed(1)} ms ` +
+      `(${harmonicUs.toFixed(2)} µs/line · ${Math.round((iterations / harmonicMs) * 1000).toLocaleString()} lines/s)`
   );
 
   // 2. Mount standard extensions + user `pin` extension + intentionally faulty Tap
@@ -59,11 +76,17 @@ async function main() {
   const warmupAgent = new DuplexAgent({ extensions: createStandardDuplexExtensions() });
   for (let i = 0; i < 200; i++) warmupAgent.feedTokens("move 100,100\n");
 
+  const emittedVisualKinds = [];
   const agent = new DuplexAgent({
     coordSpace: "norm1000",
     viewportWidth: 1000,
     viewportHeight: 1000,
     extensions: [...createStandardDuplexExtensions(), pinCompareExtension, slowBrokenTap],
+    onMotorUpdates: (updates) => {
+      for (const u of updates) {
+        if (u.command) emittedVisualKinds.push(u.command.kind);
+      }
+    },
   });
 
   // Ingest checkout frame on S_in(t)
@@ -99,7 +122,10 @@ async function main() {
   );
 
   await new Promise((r) => setTimeout(r, 10));
-  console.log(`[4. Custom Verb VFS Write] pins.md => ${agent.vfs.readRaw("pins.md")?.trim()}`);
+  console.log(
+    `[4. Bidirectional Sensory-Motor Verb] pins.md => "${agent.vfs.readRaw("pins.md")?.trim()}" | ` +
+      `ctx.emitDsl() overlays => [${emittedVisualKinds.join(", ")}]`
+  );
 
   // Trigger spoken barge-in on S_in(t) -> Causal Epoch advances in 0ms
   const prevEpoch = agent.epoch;

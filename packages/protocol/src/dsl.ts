@@ -153,31 +153,122 @@ function normalizeCandidateLine(rawLine: string): string {
   return out;
 }
 
+function isSignOrDigit(code: number): boolean {
+  return code === 43 || code === 45 || (code >= 48 && code <= 57);
+}
+
+/**
+ * Zero-regex ASCII number scanner (`[+-]?\d+(?:\.\d+)?`) for sub-microsecond hot paths.
+ */
+function scanFastNumber(
+  str: string,
+  startIdx: number
+): { value: number; hasSign: boolean; endIdx: number } | null {
+  const len = str.length;
+  let i = startIdx;
+  while (i < len && (str.charCodeAt(i) === 32 || str.charCodeAt(i) === 9)) i++;
+  if (i >= len) return null;
+
+  let hasSign = false;
+  let sign = 1;
+  const first = str.charCodeAt(i);
+  if (first === 43 || first === 45) {
+    hasSign = true;
+    if (first === 45) sign = -1;
+    i++;
+  }
+  if (i >= len) return null;
+
+  let intPart = 0;
+  let digits = 0;
+  while (i < len) {
+    const c = str.charCodeAt(i);
+    if (c >= 48 && c <= 57) {
+      intPart = intPart * 10 + (c - 48);
+      digits++;
+      i++;
+    } else {
+      break;
+    }
+  }
+  if (digits === 0) return null;
+
+  let value = intPart;
+  if (i < len && str.charCodeAt(i) === 46) {
+    i++;
+    let frac = 0;
+    let scale = 1;
+    let fracDigits = 0;
+    while (i < len) {
+      const c = str.charCodeAt(i);
+      if (c >= 48 && c <= 57) {
+        frac = frac * 10 + (c - 48);
+        scale *= 10;
+        fracDigits++;
+        i++;
+      } else {
+        break;
+      }
+    }
+    if (fracDigits === 0) return null;
+    value += frac / scale;
+  }
+
+  return { value: sign * value, hasSign, endIdx: i };
+}
+
+function scanFastCoordPair(
+  str: string,
+  startIdx = 0
+): { x: number; y: number; hasSign: boolean; endIdx: number } | null {
+  const first = scanFastNumber(str, startIdx);
+  if (!first) return null;
+  const len = str.length;
+  let i = first.endIdx;
+  while (i < len && (str.charCodeAt(i) === 32 || str.charCodeAt(i) === 9)) i++;
+  if (i >= len || str.charCodeAt(i) !== 44) return null; // ','
+  const second = scanFastNumber(str, i + 1);
+  if (!second) return null;
+  return {
+    x: first.value,
+    y: second.value,
+    hasSign: first.hasSign || second.hasSign,
+    endIdx: second.endIdx,
+  };
+}
+
 /**
  * Extracts the leading DSL verb keyword in O(verb_length) character scan
  * without running full-line regular expressions, handling compact fused forms
- * (`move512,384`, `scroll-240`, `say:hello`, `context.new:summary`).
+ * (`move512,384`, `m512,384`, `c420,310`, `scroll-240`, `s-240`, `say:hello`).
  */
 function extractVerbAndArgs(trimmed: string): { verbLower: string; rawArgs: string } {
   const len = trimmed.length;
+  // 1-char harmonic fused short-verbs: `m512,384`, `c420,310`, `s-240`
+  if (len >= 2) {
+    const c0Lower = trimmed.charCodeAt(0) | 32;
+    if (
+      (c0Lower === 109 || c0Lower === 99 || c0Lower === 115) &&
+      isSignOrDigit(trimmed.charCodeAt(1))
+    ) {
+      return {
+        verbLower: c0Lower === 109 ? "m" : c0Lower === 99 ? "c" : "s",
+        rawArgs: trimmed.slice(1),
+      };
+    }
+  }
   // Compact fused `move512,384` / `move+40,-10`
   if (len > 4) {
     const head4 = trimmed.slice(0, 4).toLowerCase();
-    if (head4 === "move") {
-      const c4 = trimmed.charCodeAt(4);
-      if (c4 === 43 || c4 === 45 || (c4 >= 48 && c4 <= 57)) {
-        return { verbLower: "move", rawArgs: trimmed.slice(4) };
-      }
+    if (head4 === "move" && isSignOrDigit(trimmed.charCodeAt(4))) {
+      return { verbLower: "move", rawArgs: trimmed.slice(4) };
     }
   }
   // Compact fused `scroll-240` / `scroll520`
   if (len > 6) {
     const head6 = trimmed.slice(0, 6).toLowerCase();
-    if (head6 === "scroll") {
-      const c6 = trimmed.charCodeAt(6);
-      if (c6 === 43 || c6 === 45 || (c6 >= 48 && c6 <= 57)) {
-        return { verbLower: "scroll", rawArgs: trimmed.slice(6) };
-      }
+    if (head6 === "scroll" && isSignOrDigit(trimmed.charCodeAt(6))) {
+      return { verbLower: "scroll", rawArgs: trimmed.slice(6) };
     }
   }
 
@@ -275,10 +366,11 @@ export function parseDslLine(rawLine: string, ctx: DslParseContext = {}): DslCom
     };
   }
 
-  // 2. O(1) Built-in Verb Switch Dispatch
+  // 2. O(1) Built-in Verb Switch Dispatch (including 1-token harmonic short-verbs)
   switch (verbLower) {
     case "idle":
     case "<idle>":
+    case ".":
       return rawArgs ? null : { kind: "idle", scope: "passive" };
 
     case "inspect":
@@ -313,24 +405,26 @@ export function parseDslLine(rawLine: string, ctx: DslParseContext = {}): DslCom
       return { kind: "hold", target: rawArgs, scope: isMouse ? "mouseButton" : "keyboard" };
     }
 
-    case "move": {
-      const m = rawArgs.match(
-        /^([+-]?\d+(?:\.\d+)?)\s*,\s*([+-]?\d+(?:\.\d+)?)(?:\s+(\d+(?:\.\d+)?))?$/
-      );
-      if (!m) return null;
-      const rawX = m[1];
-      const rawY = m[2];
-      const isRel =
-        rawX.startsWith("+") || rawX.startsWith("-") || rawY.startsWith("+") || rawY.startsWith("-");
-      const pt = isRel
-        ? { x: Math.round(Number(rawX)), y: Math.round(Number(rawY)) }
-        : mapDslCoord(Number(rawX), Number(rawY), ctx);
-      const speed = m[3] ? Number(m[3]) : undefined;
+    case "move":
+    case "m": {
+      const pair = scanFastCoordPair(rawArgs, 0);
+      if (!pair) return null;
+      let speed: number | undefined;
+      let restIdx = pair.endIdx;
+      while (restIdx < rawArgs.length && rawArgs.charCodeAt(restIdx) === 32) restIdx++;
+      if (restIdx < rawArgs.length) {
+        const sp = scanFastNumber(rawArgs, restIdx);
+        if (!sp || sp.hasSign || sp.endIdx !== rawArgs.length) return null;
+        speed = sp.value;
+      }
+      const pt = pair.hasSign
+        ? { x: Math.round(pair.x), y: Math.round(pair.y) }
+        : mapDslCoord(pair.x, pair.y, ctx);
       return {
         kind: "move",
         x: pt.x,
         y: pt.y,
-        relative: isRel || undefined,
+        relative: pair.hasSign || undefined,
         speed,
         scope: "pointer",
       };
@@ -344,12 +438,26 @@ export function parseDslLine(rawLine: string, ctx: DslParseContext = {}): DslCom
     }
 
     case "click":
+    case "c":
+    case "tap":
     case "double_click":
+    case "dc":
     case "triple_click": {
       const count: 1 | 2 | 3 =
-        verbLower === "triple_click" ? 3 : verbLower === "double_click" ? 2 : 1;
+        verbLower === "triple_click"
+          ? 3
+          : verbLower === "double_click" || verbLower === "dc"
+          ? 2
+          : 1;
       if (!rawArgs) {
         return { kind: "click", button: "left", count, scope: "mouseButton" };
+      }
+      if (isSignOrDigit(rawArgs.charCodeAt(0))) {
+        const pair = scanFastCoordPair(rawArgs, 0);
+        if (pair && pair.endIdx === rawArgs.length) {
+          const pt = mapDslCoord(pair.x, pair.y, ctx);
+          return { kind: "click", button: "left", count, x: pt.x, y: pt.y, scope: "mouseButton" };
+        }
       }
       const m = rawArgs.match(
         /^(?:(left|right|middle)(?:\s+|$))?(?:(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?))?$/i
@@ -391,8 +499,15 @@ export function parseDslLine(rawLine: string, ctx: DslParseContext = {}): DslCom
       return waypoints.length >= 2 ? { kind: "drag", waypoints, speed, scope: "mouseButton" } : null;
     }
 
-    case "scroll": {
+    case "scroll":
+    case "s": {
       if (!rawArgs) return null;
+      if (isSignOrDigit(rawArgs.charCodeAt(0))) {
+        const firstNum = scanFastNumber(rawArgs, 0);
+        if (firstNum && firstNum.endIdx === rawArgs.length) {
+          return { kind: "scroll", dy: Math.round(firstNum.value), dx: 0, scope: "pointer" };
+        }
+      }
       const dirMatch = rawArgs.match(
         /^(?:([+-]?\d+(?:\.\d+)?\s*,\s*[+-]?\d+(?:\.\d+)?)\s+)?(down|up|left|right)(?:\s+(\d+))?$/i
       );
@@ -440,18 +555,22 @@ export function parseDslLine(rawLine: string, ctx: DslParseContext = {}): DslCom
       return null;
     }
 
-    case "text": {
+    case "text":
+    case "t": {
       const leadingTrimmed = rawLine.trimStart();
-      if (!/^text\s+/i.test(leadingTrimmed)) {
+      const shortMatch = /^t\s/i.test(leadingTrimmed);
+      if (!shortMatch && !/^text\s+/i.test(leadingTrimmed)) {
         // Normalized bullet `- text foo` fallback
         if (!rawArgs) return null;
         return { kind: "text", text: rawArgs, scope: "keyboard" };
       }
-      const content = leadingTrimmed.slice(5).replace(/\r?\n$/, "");
+      const prefixLen = shortMatch ? 2 : 5;
+      const content = leadingTrimmed.slice(prefixLen).replace(/\r?\n$/, "");
       return content.length > 0 ? { kind: "text", text: content, scope: "keyboard" } : null;
     }
 
     case "press":
+    case "k":
       return rawArgs && !/\s/.test(rawArgs) ? { kind: "press", key: rawArgs, scope: "keyboard" } : null;
 
     case "hotkey": {
@@ -565,17 +684,20 @@ export function parseDslLine(rawLine: string, ctx: DslParseContext = {}): DslCom
 
     case "circle": {
       const m = rawArgs.match(
-        /^(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)(?:\s*,\s*|\s+)(\d+(?:\.\d+)?)(.*)$/i
+        /^(?:(#[0-9a-fA-F]{3,8})\s+)?(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)(?:(?:\s*,\s*|\s+)(\d+(?:\.\d+)?))?(.*)$/i
       );
       if (!m) return null;
-      const c = mapDslCoord(Number(m[1]), Number(m[2]), ctx);
-      const rawR = Number(m[3]);
+      const c = mapDslCoord(Number(m[2]), Number(m[3]), ctx);
+      const rawR = m[4] !== undefined ? Number(m[4]) : ctx.coordSpace === "norm1000" ? 36 : 36;
       const scaledR =
-        ctx.coordSpace === "norm1000" && ctx.viewportWidth
+        m[4] !== undefined && ctx.coordSpace === "norm1000" && ctx.viewportWidth
           ? Math.max(8, Math.round((rawR / 1000) * ctx.viewportWidth))
           : Math.round(rawR);
-      const rest = m[4]?.trim() ?? "";
-      const color = rest.match(/(#[0-9a-fA-F]{3,8}|[a-zA-Z]+)/)?.[1] ?? "#38bdf8";
+      const rest = m[5]?.trim() ?? "";
+      const restColor = rest
+        .replace(/\b(?:width\s+\d+|id\s+[\w-]+)\b/gi, "")
+        .match(/(#[0-9a-fA-F]{3,8}|[a-zA-Z]+)/)?.[1];
+      const color = m[1] ?? restColor ?? "#38bdf8";
       const width = Number(rest.match(/\bwidth\s+(\d+)/i)?.[1] ?? 2);
       const id = rest.match(/\bid\s+([\w-]+)/i)?.[1];
       return { kind: "circle", cx: c.x, cy: c.y, r: scaledR, color, width, id, scope: "drawing" };
@@ -980,12 +1102,13 @@ export class StreamingDslParser {
     tabGeneration: number
   ): CommandStreamUpdate[] | null {
     const leading = this.lineBuffer.trimStart();
-    if (leading.length < 4) return null;
+    if (leading.length < 3) return null;
     const c0 = leading.charCodeAt(0) | 32; // lowercase ASCII fast check
 
-    // 1. LiveTyping (`text ...`)
-    if (c0 === 116 && this.opts.enableLiveTyping && /^text\s/i.test(leading)) {
-      const body = leading.slice(5);
+    // 1. LiveTyping (`text ...` or 1-token harmonic `t ...`)
+    const isShortText = c0 === 116 && leading.charCodeAt(1) === 32;
+    if (c0 === 116 && this.opts.enableLiveTyping && (isShortText || /^text\s/i.test(leading))) {
+      const body = leading.slice(isShortText ? 2 : 5);
       const out: CommandStreamUpdate[] = [];
       if (!this.activeLineId) {
         this.activeLineId = this.allocateId();
@@ -1050,11 +1173,11 @@ export class StreamingDslParser {
       return out.length > 0 ? out : null;
     }
 
-    // 3. Pre-newline speculative cursor flight (`move`, `click`, `double_click`, `triple_click`, `confirm`, or custom verb `preview`)
+    // 3. Pre-newline speculative cursor flight (`move`/`m`, `click`/`c`/`tap`, `double_click`/`dc`, `triple_click`, `confirm`, or custom verb `preview`)
     if (!this.activeLineId) {
       if (c0 === 109 || c0 === 99 || c0 === 100 || c0 === 116) {
         const preCoord = leading.match(
-          /^(?:move\s*|click(?:\s+(?:left|right|middle))?\s+|double_click\s+|triple_click\s+|confirm\s+\d+\s+)(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)(?:\s|:)/i
+          /^(?:(?:move|m)\s*|(?:click|c|tap)(?:\s+(?:left|right|middle))?\s+|(?:double_click|dc)\s+|triple_click\s+|confirm\s+\d+\s+)(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)(?:\s|:)/i
         );
         if (preCoord) {
           this.activeLineId = this.allocateId();

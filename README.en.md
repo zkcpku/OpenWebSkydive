@@ -74,13 +74,13 @@ cd OpenWebSkydive
 OpenWebSkydive introduces **`DuplexAgent`** + **`defineDuplexExtension`** ([full design essay](./docs/DUPLEX_AGENT_PARADIGM.md)):
 
 - **Concurrent Sensory-Motor Bus (`S_in(t) ∥ S_out(t)`)**: Replaces the outer `while (hasToolCalls)` turn switcher.
-- **Prefix-Streaming Verb DSL + `O(1)` Incremental Parser**: 4–6 token single-line verbs parsed at **`~1.80 µs/line` (`556k+ lines/s`)**, dispatching speculative cursor `begin` targets and `LiveTyping` `delta` chunks *before* `\n` arrives.
+- **Prefix-Streaming Verb DSL, 1-Token Harmonic Short-Verbs & `O(1)` Parser**: 3–6 token single-line verbs (`click 420,310`, harmonic `m`/`c`/`t`/`s`/`.`) parsed at **`1.74 µs/line` (`575k+ lines/s`)** mixed and **`0.67 µs/line` (`1.49M+ lines/s`)** on hot harmonic verbs via zero-regex ASCII coordinate scanning, dispatching speculative cursor `begin` targets and `LiveTyping` `delta` chunks *before* `\n` arrives.
 - **Time-Tiered Non-Blocking Extension Primitives**:
   - `bus.onPercept` (`< 1 ms` sync afferent filter): vault shielding, FNV-1a frame deduplication, homophone repair, `0 ms` voice barge-in reflex.
   - `bus.onImpulse` (`< 0.1 ms` zero-`await` efferent valve; runtime rejects `Promise` returns): **Action Transmutation** rewrites risky instantaneous `click` commands into temporal `confirm 4000 X,Y` visual countdowns without stalling token decoding.
   - `bus.tap` (microtask-detached observer): zero-backpressure telemetry & logging isolated from the real-time path.
-  - `bus.registerVerb`: extends the parser, system prompt, and EBNF grammar in ~8 tokens, with **Monotonic Causal Epoch** fencing on async feedback.
-- **Live Hot-Reload**: Auto-discovers `.openskydive/extensions/*.mjs` or `-e <path>`, with zero-downtime hot-reload via `POST /api/extensions/reload` (`pnpm demo:duplex`).
+  - `bus.registerVerb`: extends the parser, system prompt, and EBNF grammar in ~8 tokens, supporting **bidirectional sensory-motor execution** (`ctx.emitDsl(...)` onto `S_out(t)` + `feedback` onto `S_in(t)`, both guarded by **Monotonic Causal Epoch** fencing).
+- **Gateway + Browser MV3 Hot-Reload**: Auto-discovers `.openskydive/extensions/*.mjs` or `-e <path>` with `POST /api/extensions/reload` on the Gateway, and supports live in-browser mounting (`useExtension` / `reloadExtensions`) inside the Chrome MV3 SidePanel (`pnpm demo:duplex`).
 
 ---
 

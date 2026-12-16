@@ -13,6 +13,11 @@ export interface VFSFileEntry {
 
 export class VirtualFileSystem {
   private files = new Map<string, VFSFileEntry>();
+  private mutations = 0;
+
+  get mutationCount(): number {
+    return this.mutations;
+  }
 
   constructor(initialFiles?: Record<string, string>) {
     this.write("memory.md", initialFiles?.["memory.md"] ?? "# Account Memory\n");
@@ -62,6 +67,7 @@ export class VirtualFileSystem {
       updatedAt: Date.now(),
     };
     this.files.set(norm, next);
+    this.mutations += 1;
     return next;
   }
 
@@ -73,7 +79,9 @@ export class VirtualFileSystem {
   }
 
   delete(path: string): boolean {
-    return this.files.delete(this.normalizePath(path));
+    const ok = this.files.delete(this.normalizePath(path));
+    if (ok) this.mutations += 1;
+    return ok;
   }
 
   search(query: string): string {
