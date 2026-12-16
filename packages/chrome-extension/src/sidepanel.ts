@@ -993,10 +993,88 @@ micBtn.addEventListener("click", () => {
   }
 });
 
+function deriveGatewayHttpBase(wsOrHttpUrl: string): string | null {
+  try {
+    const u = new URL(wsOrHttpUrl.trim());
+    u.protocol = u.protocol === "wss:" ? "https:" : "http:";
+    u.pathname = "";
+    u.search = "";
+    u.hash = "";
+    return u.toString().replace(/\/$/, "");
+  } catch {
+    return null;
+  }
+}
+
+async function handleSlashCommand(cmdLine: string): Promise<boolean> {
+  const [cmdRaw] = cmdLine.trim().split(/\s+/, 1);
+  const cmd = cmdRaw.toLowerCase();
+
+  if (cmd === "/extensions" || cmd === "/ext") {
+    const localDiag = runtime?.getDuplexDiagnostics();
+    let msg = localDiag
+      ? `[DuplexBus epoch=#${localDiag.epoch}] extensions=[${localDiag.extensions.join(", ")}] verbs=[${localDiag.customVerbs.join(", ") || "core-33"}] valves=${localDiag.valveCalls} (mean=${localDiag.meanValveUs}µs, max=${localDiag.maxValveUs}µs) tapErrors=${localDiag.tapErrors}`
+      : "[DuplexBus] Session not connected yet.";
+    if (modeSelect.value === "gateway-bridge") {
+      const httpBase = deriveGatewayHttpBase(gatewayInput.value);
+      if (httpBase) {
+        try {
+          const resp = await fetch(`${httpBase}/api/extensions`);
+          if (resp.ok) {
+            const gw = (await resp.json()) as { loadedExtensions?: string[]; activeSessions?: number };
+            msg += ` | gateway=[${(gw.loadedExtensions ?? []).join(", ")}] (${gw.activeSessions ?? 0} sessions)`;
+          }
+        } catch {
+          // Gateway HTTP endpoint optional in custom bridge setups
+        }
+      }
+    }
+    appendChatLog("system", msg);
+    appendDslLog(msg, "ready");
+    return true;
+  }
+
+  if (cmd === "/reload") {
+    const localDiag = runtime?.reloadExtensions(mountedUserExtensions) ?? null;
+    if (latestTiming) renderTimingPane(latestTiming);
+    let gwNote = "";
+    if (modeSelect.value === "gateway-bridge") {
+      const httpBase = deriveGatewayHttpBase(gatewayInput.value);
+      if (httpBase) {
+        try {
+          const resp = await fetch(`${httpBase}/api/extensions/reload`, { method: "POST" });
+          if (resp.ok) {
+            const gw = (await resp.json()) as { loadedExtensions?: string[]; reloadedSessions?: number };
+            gwNote = ` + gateway reloaded [${(gw.loadedExtensions ?? []).join(", ")}] (${gw.reloadedSessions ?? 0} sessions)`;
+          }
+        } catch {
+          // Ignore if bridge lacks HTTP endpoint
+        }
+      }
+    }
+    const summary = localDiag
+      ? `[DuplexBus /reload] Hot-reloaded [${localDiag.extensions.join(", ")}] (epoch=#${localDiag.epoch} & VFS preserved)${gwNote}`
+      : `[DuplexBus /reload] Queued ${mountedUserExtensions.length} extension(s) for next session${gwNote}`;
+    appendChatLog("system", summary);
+    appendDslLog(summary, "ready");
+    return true;
+  }
+
+  if (cmd === "/preempt" || cmd === "/stop") {
+    preemptBtn.click();
+    return true;
+  }
+
+  return false;
+}
+
 async function submitPromptText(raw?: string): Promise<void> {
   const text = (raw ?? steeringInput.value).trim();
   if (!text) return;
   if (!raw) steeringInput.value = "";
+  if (text.startsWith("/") && (await handleSlashCommand(text))) {
+    return;
+  }
   if (!connected) {
     await connectSession();
   }

@@ -446,20 +446,13 @@ export class PrefixVerbStreamParser<TAction, TPreview = unknown> {
   }
 }
 
-export interface DuplexBusOptions<TPercept, TAction, TPreview = unknown> {
-  idPrefix?: string;
-  basePrompt?: string;
-  baseEbnf?: string;
-  extensions?: CoreExtension<TPercept, TAction, TPreview>[];
-  onActionUpdates?: (updates: StreamActionUpdate<TAction, TPreview>[], epoch: number) => void;
-  onTapError?: (channel: CoreTapChannel, error: unknown, extensionName: string) => void;
+export interface DuplexKernelEngineOptions {
+  onTapError?: (channel: string, error: unknown, extensionName: string) => void;
 }
 
-export interface DuplexBusDiagnostics {
+export interface DuplexKernelStats {
   epoch: number;
-  seq: number;
   extensions: string[];
-  verbs: string[];
   valveCalls: number;
   meanValveUs: number;
   maxValveUs: number;
@@ -467,141 +460,162 @@ export interface DuplexBusDiagnostics {
 }
 
 /**
- * Domain-agnostic Full-Duplex Sensory-Motor Bus (`DuplexBus<TPercept, TAction, TPreview>`).
+ * Low-level Full-Duplex Extension & Causal Epoch Microkernel (`DuplexKernelEngine`).
+ *
+ * Powers both the domain-agnostic `DuplexBus<TPercept, TAction>` in `@openskydive/duplex-core`
+ * and the browser-specialized `DuplexAgent` in `@openskydive/protocol` (mirroring how
+ * `@mariozechner/pi-coding-agent` layers directly onto `@mariozechner/pi-agent-core`).
+ *
+ * Enforces the three non-blocking invariants of Full-Duplex Agent extensions:
+ *   - Synchronous afferent `onPercept` filters (`return null` short-circuits locally)
+ *   - Synchronous `< 0.1 ms` efferent `onImpulse` valves (runtime throws `TypeError` on `Promise`)
+ *   - `queueMicrotask`-isolated, `try/catch`-guarded `tap` observers (`0 ms` backpressure)
  */
-export class DuplexBus<TPercept, TAction, TPreview = unknown> {
+export class DuplexKernelEngine<
+  TPercept,
+  TImpulse,
+  TCommand,
+  TTapMap extends Record<string, any>,
+  TPreempt,
+  TContext
+> {
   private currentEpoch = 1;
-  private impulseSeq = 0;
-  private macroSeq = 0;
   readonly state = new Map<string, unknown>();
-  readonly parser: PrefixVerbStreamParser<TAction, TPreview>;
-  private readonly opts: DuplexBusOptions<TPercept, TAction, TPreview>;
 
   private extensionNames: string[] = [];
   private filters: Array<{
     ext: string;
-    fn: (
-      p: TPercept,
-      ctx: CoreBusContext<TPercept, TAction, TPreview>
-    ) => TPercept | null | undefined;
+    fn: (percept: TPercept, ctx: TContext) => TPercept | null | undefined;
   }> = [];
   private valves: Array<{
     ext: string;
-    fn: (
-      imp: CoreImpulse<TAction, TPreview>,
-      ctx: CoreBusContext<TPercept, TAction, TPreview>
-    ) => CoreValveDecision<TAction>;
+    fn: (impulse: TImpulse, ctx: TContext) => CoreValveDecision<TCommand>;
   }> = [];
-  private taps: Array<{ ext: string; channel: CoreTapChannel; fn: (p: any, ctx: any) => any }> = [];
-  private verbSpecs = new Map<string, CoreVerbSpec<TAction, TPercept, TPreview, any>>();
+  private taps: Array<{
+    ext: string;
+    channel: string;
+    fn: (payload: any, ctx: TContext) => void | Promise<void>;
+  }> = [];
   private promptMutators: Array<{
     ext: string;
-    fn: (prompt: string, ctx: CoreBusContext<TPercept, TAction, TPreview>) => string;
+    fn: (prompt: string, ctx: TContext) => string;
   }> = [];
   private preemptListeners: Array<{
     ext: string;
-    fn: (
-      evt: CorePreemptEvent<TAction, TPreview>,
-      ctx: CoreBusContext<TPercept, TAction, TPreview>
-    ) => void;
+    fn: (evt: TPreempt, ctx: TContext) => void;
   }> = [];
 
   private valveCalls = 0;
   private totalValveUs = 0;
   private maxValveUs = 0;
   private tapErrors = 0;
+  private readonly opts: DuplexKernelEngineOptions;
 
-  constructor(opts: DuplexBusOptions<TPercept, TAction, TPreview> = {}) {
+  constructor(opts: DuplexKernelEngineOptions = {}) {
     this.opts = opts;
-    this.parser = new PrefixVerbStreamParser<TAction, TPreview>(opts.idPrefix ?? "act");
-    if (opts.extensions) {
-      for (const ext of opts.extensions) this.use(ext);
-    }
   }
 
   get epoch(): number {
     return this.currentEpoch;
   }
 
-  use(ext: CoreExtension<TPercept, TAction, TPreview>, fallbackName?: string): this {
-    let extName = fallbackName || ext.name || `ext_${this.extensionNames.length + 1}`;
-    ext({
-      name: (n) => {
-        if (n.trim()) extName = n.trim();
-      },
-      onPercept: (fn) => this.filters.push({ ext: extName, fn }),
-      onImpulse: (fn) => this.valves.push({ ext: extName, fn }),
-      tap: (channel, fn) => this.taps.push({ ext: extName, channel, fn }),
-      registerVerb: (spec) => {
-        this.verbSpecs.set(spec.verb.trim().toLowerCase(), spec);
-        this.parser.registerVerb(spec);
-      },
-      onPrompt: (fn) => this.promptMutators.push({ ext: extName, fn }),
-      onPreempt: (fn) => this.preemptListeners.push({ ext: extName, fn }),
-    });
-    this.extensionNames.push(extName);
-    return this;
+  advanceEpoch(): { previousEpoch: number; epoch: number } {
+    const previousEpoch = this.currentEpoch;
+    this.currentEpoch += 1;
+    return { previousEpoch, epoch: this.currentEpoch };
   }
 
-  reloadExtensions(extensions: CoreExtension<TPercept, TAction, TPreview>[]): this {
+  mountExtension(
+    fallbackName: string | undefined,
+    mountFn: (reg: {
+      setName: (name: string) => void;
+      addFilter: (fn: (percept: TPercept, ctx: TContext) => TPercept | null | undefined) => void;
+      addValve: (fn: (impulse: TImpulse, ctx: TContext) => CoreValveDecision<TCommand>) => void;
+      addTap: <K extends keyof TTapMap & string>(
+        channel: K,
+        fn: (payload: TTapMap[K], ctx: TContext) => void | Promise<void>
+      ) => void;
+      addPromptMutator: (fn: (prompt: string, ctx: TContext) => string) => void;
+      addPreemptListener: (fn: (evt: TPreempt, ctx: TContext) => void) => void;
+    }) => void
+  ): string {
+    let extName = fallbackName || `ext_${this.extensionNames.length + 1}`;
+    mountFn({
+      setName: (n) => {
+        if (n.trim()) extName = n.trim();
+      },
+      addFilter: (fn) => this.filters.push({ ext: extName, fn }),
+      addValve: (fn) => this.valves.push({ ext: extName, fn }),
+      addTap: (channel, fn) => this.taps.push({ ext: extName, channel, fn }),
+      addPromptMutator: (fn) => this.promptMutators.push({ ext: extName, fn }),
+      addPreemptListener: (fn) => this.preemptListeners.push({ ext: extName, fn }),
+    });
+    this.extensionNames.push(extName);
+    return extName;
+  }
+
+  clearExtensions(): void {
     this.extensionNames = [];
     this.filters = [];
     this.valves = [];
     this.taps = [];
-    this.verbSpecs.clear();
-    this.parser.clearVerbs();
     this.promptMutators = [];
     this.preemptListeners = [];
-    for (const ext of extensions) this.use(ext);
-    return this;
   }
 
-  private createContext(boundEpoch: number): CoreBusContext<TPercept, TAction, TPreview> {
-    return {
-      epoch: boundEpoch,
-      state: this.state,
-      preempt: (reason) => this.preempt(reason),
-      injectPercept: (percept, opts) => {
-        if (!opts?.allowAcrossEpochs && boundEpoch !== this.currentEpoch) {
-          return { accepted: false, fenced: true };
-        }
-        const res = this.ingest(percept);
-        return { accepted: res.accepted, fenced: false };
-      },
-      emitDsl: (dslScript) => {
-        if (boundEpoch !== this.currentEpoch) return [];
-        return this.emitDsl(dslScript, { sourceEpoch: boundEpoch });
-      },
-    };
-  }
-
-  /**
-   * Parses and dispatches a DSL script onto `S_out(t)` using an isolated macro parser
-   * so concurrent async `ctx.emitDsl()` calls never collide with an in-flight partial
-   * line on `this.parser`, while still passing every action through `onImpulse` valves.
-   */
-  emitDsl(
-    dslScript: string,
-    opts?: { sourceEpoch?: number }
-  ): StreamActionUpdate<TAction, TPreview>[] {
-    if (opts?.sourceEpoch !== undefined && opts.sourceEpoch < this.currentEpoch) {
-      return [];
+  runFilters(
+    percept: TPercept,
+    ctx: TContext
+  ): { accepted: boolean; percept: TPercept | null; droppedBy?: string } {
+    let cur: TPercept | null = percept;
+    for (const f of this.filters) {
+      const next = f.fn(cur, ctx);
+      if (next === null) return { accepted: false, percept: null, droppedBy: f.ext };
+      if (next !== undefined) cur = next;
     }
-    const epoch = this.currentEpoch;
-    const macroParser = this.parser.fork(`${this.opts.idPrefix ?? "act"}_ext_${++this.macroSeq}`);
-    const normalized = dslScript.endsWith("\n") ? dslScript : `${dslScript}\n`;
-    const parsedItems = [...macroParser.feed(normalized, epoch), ...macroParser.flush(epoch)];
-    return this.routeParsed(parsedItems, epoch);
+    if (cur === null || cur === undefined) {
+      return { accepted: false, percept: null };
+    }
+    return { accepted: true, percept: cur };
   }
 
-  private emitTap<K extends CoreTapChannel>(
+  runValves(
+    impulse: TImpulse,
+    ctx: TContext,
+    onRewrite: (nextCommand: TCommand, reason?: string) => void
+  ): { blockedReason?: string; preempt?: boolean } {
+    for (const valve of this.valves) {
+      const t0 = nowMicros();
+      const decision = valve.fn(impulse, ctx);
+      if (decision && typeof (decision as unknown as Promise<unknown>).then === "function") {
+        throw new TypeError(
+          `Duplex ImpulseValve "${valve.ext}" returned a Promise. Full-duplex efferent valves MUST be synchronous (< 0.1ms) so token decoding never stalls; rewrite risky actions into temporal confirmations or move async work to bus.tap().`
+        );
+      }
+      const us = Math.max(0, nowMicros() - t0);
+      this.valveCalls += 1;
+      this.totalValveUs += us;
+      if (us > this.maxValveUs) this.maxValveUs = us;
+
+      if (!decision || decision.action === "allow") continue;
+      if (decision.action === "block") {
+        return { blockedReason: decision.reason, preempt: Boolean(decision.preempt) };
+      }
+      if (decision.action === "rewrite") {
+        onRewrite(decision.command, decision.reason);
+      }
+    }
+    return {};
+  }
+
+  emitTap<K extends keyof TTapMap & string>(
     channel: K,
-    payload: CoreTapMap<TPercept, TAction, TPreview>[K],
-    epoch: number
+    payload: TTapMap[K],
+    ctx: TContext
   ): void {
+    if (this.taps.length === 0) return;
     const matched = this.taps.filter((t) => t.channel === channel);
     if (matched.length === 0) return;
-    const ctx = this.createContext(epoch);
     for (const entry of matched) {
       queueMicrotask(() => {
         try {
@@ -620,33 +634,171 @@ export class DuplexBus<TPercept, TAction, TPreview = unknown> {
     }
   }
 
-  ingest(percept: TPercept): { accepted: boolean; percept: TPercept | null; droppedBy?: string } {
-    const epoch = this.currentEpoch;
-    const ctx = this.createContext(epoch);
-    let cur: TPercept | null = percept;
-    for (const f of this.filters) {
-      const next = f.fn(cur, ctx);
-      if (next === null) return { accepted: false, percept: null, droppedBy: f.ext };
-      if (next !== undefined) cur = next;
+  applyPromptMutators(prompt: string, ctx: TContext): string {
+    let out = prompt;
+    for (const m of this.promptMutators) {
+      out = m.fn(out, ctx);
     }
-    this.emitTap("percept", cur, epoch);
-    return { accepted: true, percept: cur };
+    return out;
+  }
+
+  notifyPreempt(evt: TPreempt, ctx: TContext): void {
+    for (const l of this.preemptListeners) {
+      l.fn(evt, ctx);
+    }
+  }
+
+  stats(): DuplexKernelStats {
+    return {
+      epoch: this.currentEpoch,
+      extensions: [...this.extensionNames],
+      valveCalls: this.valveCalls,
+      meanValveUs:
+        this.valveCalls > 0 ? Number((this.totalValveUs / this.valveCalls).toFixed(2)) : 0,
+      maxValveUs: Number(this.maxValveUs.toFixed(2)),
+      tapErrors: this.tapErrors,
+    };
+  }
+}
+
+export interface DuplexBusOptions<TPercept, TAction, TPreview = unknown> {
+  idPrefix?: string;
+  basePrompt?: string;
+  baseEbnf?: string;
+  extensions?: CoreExtension<TPercept, TAction, TPreview>[];
+  onActionUpdates?: (updates: StreamActionUpdate<TAction, TPreview>[], epoch: number) => void;
+  onTapError?: (channel: CoreTapChannel, error: unknown, extensionName: string) => void;
+}
+
+export interface DuplexBusDiagnostics extends DuplexKernelStats {
+  seq: number;
+  verbs: string[];
+}
+
+/**
+ * Domain-agnostic Full-Duplex Sensory-Motor Bus (`DuplexBus<TPercept, TAction, TPreview>`).
+ */
+export class DuplexBus<TPercept, TAction, TPreview = unknown> {
+  private impulseSeq = 0;
+  private macroSeq = 0;
+  readonly kernel: DuplexKernelEngine<
+    TPercept,
+    CoreImpulse<TAction, TPreview>,
+    TAction,
+    CoreTapMap<TPercept, TAction, TPreview>,
+    CorePreemptEvent<TAction, TPreview>,
+    CoreBusContext<TPercept, TAction, TPreview>
+  >;
+  readonly state: Map<string, unknown>;
+  readonly parser: PrefixVerbStreamParser<TAction, TPreview>;
+  private readonly opts: DuplexBusOptions<TPercept, TAction, TPreview>;
+  private verbSpecs = new Map<string, CoreVerbSpec<TAction, TPercept, TPreview, any>>();
+
+  constructor(opts: DuplexBusOptions<TPercept, TAction, TPreview> = {}) {
+    this.opts = opts;
+    this.kernel = new DuplexKernelEngine({
+      onTapError: (ch, err, ext) => opts.onTapError?.(ch as CoreTapChannel, err, ext),
+    });
+    this.state = this.kernel.state;
+    this.parser = new PrefixVerbStreamParser<TAction, TPreview>(opts.idPrefix ?? "act");
+    if (opts.extensions) {
+      for (const ext of opts.extensions) this.use(ext);
+    }
+  }
+
+  get epoch(): number {
+    return this.kernel.epoch;
+  }
+
+  use(ext: CoreExtension<TPercept, TAction, TPreview>, fallbackName?: string): this {
+    this.kernel.mountExtension(fallbackName || ext.name, (reg) => {
+      ext({
+        name: reg.setName,
+        onPercept: reg.addFilter,
+        onImpulse: reg.addValve,
+        tap: reg.addTap,
+        registerVerb: (spec) => {
+          this.verbSpecs.set(spec.verb.trim().toLowerCase(), spec);
+          this.parser.registerVerb(spec);
+        },
+        onPrompt: reg.addPromptMutator,
+        onPreempt: reg.addPreemptListener,
+      });
+    });
+    return this;
+  }
+
+  reloadExtensions(extensions: CoreExtension<TPercept, TAction, TPreview>[]): this {
+    this.kernel.clearExtensions();
+    this.verbSpecs.clear();
+    this.parser.clearVerbs();
+    for (const ext of extensions) this.use(ext);
+    return this;
+  }
+
+  private createContext(boundEpoch: number): CoreBusContext<TPercept, TAction, TPreview> {
+    return {
+      epoch: boundEpoch,
+      state: this.state,
+      preempt: (reason) => this.preempt(reason),
+      injectPercept: (percept, opts) => {
+        if (!opts?.allowAcrossEpochs && boundEpoch !== this.kernel.epoch) {
+          return { accepted: false, fenced: true };
+        }
+        const res = this.ingest(percept);
+        return { accepted: res.accepted, fenced: false };
+      },
+      emitDsl: (dslScript) => {
+        if (boundEpoch !== this.kernel.epoch) return [];
+        return this.emitDsl(dslScript, { sourceEpoch: boundEpoch });
+      },
+    };
+  }
+
+  /**
+   * Parses and dispatches a DSL script onto `S_out(t)` using an isolated macro parser
+   * so concurrent async `ctx.emitDsl()` calls never collide with an in-flight partial
+   * line on `this.parser`, while still passing every action through `onImpulse` valves.
+   */
+  emitDsl(
+    dslScript: string,
+    opts?: { sourceEpoch?: number }
+  ): StreamActionUpdate<TAction, TPreview>[] {
+    if (opts?.sourceEpoch !== undefined && opts.sourceEpoch < this.kernel.epoch) {
+      return [];
+    }
+    const epoch = this.kernel.epoch;
+    const macroParser = this.parser.fork(`${this.opts.idPrefix ?? "act"}_ext_${++this.macroSeq}`);
+    const normalized = dslScript.endsWith("\n") ? dslScript : `${dslScript}\n`;
+    const parsedItems = [...macroParser.feed(normalized, epoch), ...macroParser.flush(epoch)];
+    return this.routeParsed(parsedItems, epoch);
+  }
+
+  ingest(percept: TPercept): { accepted: boolean; percept: TPercept | null; droppedBy?: string } {
+    const epoch = this.kernel.epoch;
+    const ctx = this.createContext(epoch);
+    const filtered = this.kernel.runFilters(percept, ctx);
+    if (!filtered.accepted || filtered.percept === null) {
+      return filtered;
+    }
+    this.kernel.emitTap("percept", filtered.percept, ctx);
+    return filtered;
   }
 
   feed(
     tokenDelta: string,
     opts?: { sourceEpoch?: number }
   ): StreamActionUpdate<TAction, TPreview>[] {
-    if (opts?.sourceEpoch !== undefined && opts.sourceEpoch < this.currentEpoch) {
+    if (opts?.sourceEpoch !== undefined && opts.sourceEpoch < this.kernel.epoch) {
       return [];
     }
-    const epoch = this.currentEpoch;
+    const epoch = this.kernel.epoch;
     const parsedItems = this.parser.feed(tokenDelta, epoch);
     return this.routeParsed(parsedItems, epoch);
   }
 
   flush(): StreamActionUpdate<TAction, TPreview>[] {
-    const epoch = this.currentEpoch;
+    const epoch = this.kernel.epoch;
     return this.routeParsed(this.parser.flush(epoch), epoch);
   }
 
@@ -670,51 +822,33 @@ export class DuplexBus<TPercept, TAction, TPreview = unknown> {
         seq: ++this.impulseSeq,
         update: item.update,
       };
-      let dropped = false;
-      let preemptReason: string | null = null;
 
-      for (const valve of this.valves) {
-        const t0 = nowMicros();
-        const decision = valve.fn(impulse, ctx);
-        if (decision && typeof (decision as unknown as Promise<unknown>).then === "function") {
-          throw new TypeError(
-            `Duplex ImpulseValve "${valve.ext}" returned a Promise. Efferent valves MUST be synchronous (< 0.1ms); rewrite risky actions into temporal confirmations or use bus.tap().`
-          );
+      const valveOut = this.kernel.runValves(impulse, ctx, (nextCmd, reason) => {
+        if (impulse.update.action !== undefined) {
+          impulse.rewrittenFrom = impulse.rewrittenFrom ?? impulse.update.action;
+          impulse.rewriteReason = reason;
+          impulse.update = { ...impulse.update, action: nextCmd };
         }
-        const us = Math.max(0, nowMicros() - t0);
-        this.valveCalls += 1;
-        this.totalValveUs += us;
-        if (us > this.maxValveUs) this.maxValveUs = us;
+      });
 
-        if (!decision || decision.action === "allow") continue;
-        if (decision.action === "block") {
-          blockedIds.add(item.update.id);
-          accepted.push({
-            id: item.update.id,
-            op: "cancelled",
-            epoch,
-            rawLine: item.update.rawLine,
-            reason: decision.reason,
-          });
-          if (decision.preempt) preemptReason = decision.reason;
-          dropped = true;
+      if (valveOut.blockedReason !== undefined) {
+        blockedIds.add(item.update.id);
+        accepted.push({
+          id: item.update.id,
+          op: "cancelled",
+          epoch,
+          rawLine: item.update.rawLine,
+          reason: valveOut.blockedReason,
+        });
+        if (valveOut.preempt) {
+          this.preempt(valveOut.blockedReason);
           break;
         }
-        if (decision.action === "rewrite" && impulse.update.action !== undefined) {
-          impulse.rewrittenFrom = impulse.rewrittenFrom ?? impulse.update.action;
-          impulse.rewriteReason = decision.reason;
-          impulse.update = { ...impulse.update, action: decision.command };
-        }
+        continue;
       }
-
-      if (preemptReason) {
-        this.preempt(preemptReason);
-        break;
-      }
-      if (dropped) continue;
 
       accepted.push(impulse.update);
-      this.emitTap("impulse", impulse, epoch);
+      this.kernel.emitTap("impulse", impulse, ctx);
 
       if (impulse.update.op === "ready" && item.spec?.execute) {
         const spec = item.spec;
@@ -723,22 +857,23 @@ export class DuplexBus<TPercept, TAction, TPreview = unknown> {
         const effectCtx: CoreEffectContext<TPercept, TAction, TPreview> = {
           ...this.createContext(boundEpoch),
           actionId: impulse.update.id,
-          isStale: () => boundEpoch !== this.currentEpoch,
+          isStale: () => boundEpoch !== this.kernel.epoch,
         };
         queueMicrotask(async () => {
+          const tapCtx = this.createContext(boundEpoch);
           try {
             const feedback = await spec.execute!(item.params ?? {}, effectCtx);
             const fenced = effectCtx.isStale();
             if (!fenced && feedback !== undefined) {
               effectCtx.injectPercept(feedback as TPercept);
             }
-            this.emitTap(
+            this.kernel.emitTap(
               "effect",
               { verb: spec.verb, epoch: boundEpoch, fenced, durationMs: Date.now() - startMs },
-              boundEpoch
+              tapCtx
             );
           } catch (err: any) {
-            this.emitTap(
+            this.kernel.emitTap(
               "effect",
               {
                 verb: spec.verb,
@@ -747,7 +882,7 @@ export class DuplexBus<TPercept, TAction, TPreview = unknown> {
                 durationMs: Date.now() - startMs,
                 error: String(err?.message ?? err),
               },
-              boundEpoch
+              tapCtx
             );
           }
         });
@@ -761,20 +896,19 @@ export class DuplexBus<TPercept, TAction, TPreview = unknown> {
   }
 
   preempt(reason: string): CorePreemptEvent<TAction, TPreview> {
-    const previousEpoch = this.currentEpoch;
-    this.currentEpoch += 1;
-    const cancelledUpdates = this.parser.cancelInFlight(reason, this.currentEpoch);
+    const { previousEpoch, epoch } = this.kernel.advanceEpoch();
+    const cancelledUpdates = this.parser.cancelInFlight(reason, epoch);
     const evt: CorePreemptEvent<TAction, TPreview> = {
-      epoch: this.currentEpoch,
+      epoch,
       previousEpoch,
       reason,
       cancelledUpdates,
     };
-    const ctx = this.createContext(this.currentEpoch);
-    for (const l of this.preemptListeners) l.fn(evt, ctx);
-    this.emitTap("preempt", evt, this.currentEpoch);
+    const ctx = this.createContext(epoch);
+    this.kernel.notifyPreempt(evt, ctx);
+    this.kernel.emitTap("preempt", evt, ctx);
     if (cancelledUpdates.length > 0) {
-      this.opts.onActionUpdates?.(cancelledUpdates, this.currentEpoch);
+      this.opts.onActionUpdates?.(cancelledUpdates, epoch);
     }
     return evt;
   }
@@ -788,9 +922,7 @@ export class DuplexBus<TPercept, TAction, TPreview = unknown> {
       }
       prompt = prompt ? `${prompt}\n\n${lines.join("\n")}` : lines.join("\n");
     }
-    const ctx = this.createContext(this.currentEpoch);
-    for (const m of this.promptMutators) prompt = m.fn(prompt, ctx);
-    return prompt;
+    return this.kernel.applyPromptMutators(prompt, this.createContext(this.kernel.epoch));
   }
 
   buildEbnfGrammar(): string {
@@ -814,15 +946,9 @@ export class DuplexBus<TPercept, TAction, TPreview = unknown> {
 
   diagnostics(): DuplexBusDiagnostics {
     return {
-      epoch: this.currentEpoch,
+      ...this.kernel.stats(),
       seq: this.impulseSeq,
-      extensions: [...this.extensionNames],
       verbs: [...this.verbSpecs.keys()],
-      valveCalls: this.valveCalls,
-      meanValveUs:
-        this.valveCalls > 0 ? Number((this.totalValveUs / this.valveCalls).toFixed(2)) : 0,
-      maxValveUs: Number(this.maxValveUs.toFixed(2)),
-      tapErrors: this.tapErrors,
     };
   }
 }

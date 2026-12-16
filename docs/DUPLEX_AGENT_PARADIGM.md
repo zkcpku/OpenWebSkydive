@@ -1,6 +1,8 @@
 # 从半双工 ReAct 循环到全双工神经总线：受 `pi` 启发的全双工 Agent 第一性原理设计
 
-> 本文档阐述 OpenWebSkydive 中全双工 Agent 内核与单文件扩展体系的工程哲学与分层实现：遵循 `pi-mono` 将通用内核（`pi-agent-core`）与领域实现（`pi-coding-agent`）解耦的设计，仓库同时提供零依赖、与领域无关的纯双工微内核 [`@openskydive/duplex-core`](../packages/duplex-core/src/index.ts)（`DuplexBus<TPercept, TAction>` + `PrefixVerbStreamParser` + `defineCoreExtension`，可用于机械臂、语音终端或桌面控制），以及面向浏览器的 [`DuplexAgent`](../packages/protocol/src/duplex-agent.ts)、内置标准扩展 [`duplex-extensions.ts`](../packages/protocol/src/duplex-extensions.ts) 与热加载器 [`extension-loader.ts`](../packages/omni-gateway/src/extension-loader.ts)。
+> **语言 / Language**：**简体中文** | [English](./DUPLEX_AGENT_PARADIGM.en.md)
+>
+> 本文档阐述 OpenWebSkydive 中全双工 Agent 内核与单文件扩展体系的工程哲学与分层实现：遵循 `pi-mono` 将通用内核（`pi-agent-core`）与领域实现（`pi-coding-agent`）解耦的设计，浏览器运行时 [`DuplexAgent`](../packages/protocol/src/duplex-agent.ts) 直接构筑于零依赖、与领域无关的纯双工微内核 [`@openskydive/duplex-core`](../packages/duplex-core/src/index.ts)（`DuplexKernelEngine` + `DuplexBus<TPercept, TAction>` + `PrefixVerbStreamParser` + `defineCoreExtension`）之上，同一微内核可直接驱动机械臂、语音终端或浏览器控制。
 
 <div align="center">
   <img src="./assets/duplex-paradigm-zh.svg" width="100%" alt="半双工 ReAct 循环与全双工神经总线工程范式对比" />
@@ -38,14 +40,19 @@ Mario Zechner 的 [`pi` (`badlogic/pi-mono`)](https://github.com/badlogic/pi-mon
 
 ### 2. 让输出尽可能快：`JSON Tool Call` $\to$ `前缀行式动词 DSL + O(1) 解析器`
 
-JSON Tool Call 对全双工模型有两个天然拖累：
-1. **Token 税**：`{"type":"function","name":"click","arguments":{"x":420,"y":310}}` 需要 30–50 个语法 Token，直接拉长端侧小模型的解码耗时。
-2. **闭合屏障（Framing Barrier）**：在最后一个 `}` 出来之前，动作无法安全落盘。
+JSON Tool Call 将模型视为“发 RPC 请求的客户端”，而全双工 Agent 的输出本质上是**神经运动脉冲序列（Motor Spike Train）**。使用真实 `Qwen3-VL-4B` BPE 分词器对 5 组高频原子动作（`click`、`move`、`type`、`scroll`、`idle`）实测对比如下：
+
+| 动作编码形式 | 5 动作总 BPE Token 数 | `idle` 静默开销 | 首字符上屏前需解码 Token 数 (TTFMA) | 解析闭合屏障 |
+| :--- | ---: | ---: | ---: | :--- |
+| **OpenAI JSON `tool_call`** | `113 tok` (`1.0x`) | `15 tok` | `22 tok`（必须等末尾 `"}}` 闭合） | 需等待 `}` 闭合 |
+| **极简 JSON (`{"tool":...}`)** | `61 tok` (`1.9x`) | `5 tok` | `11 tok`（必须等末尾 `"}` 闭合） | 需等待 `}` 闭合 |
+| **Skydive 前缀动词 DSL** | **`31 tok` (`3.6x`)** | **`1 tok`** (`idle`) | **`4 tok`**（`text 算` 即上屏，无需等行尾） | `\n` 前即发 `begin`/`delta` |
+| **单字符谐波短动词 (`c`/`m`/`t`/`s`/`.`)** | **`28 tok` (`4.0x`, `-75.2%`)** | **`1 tok`** (`.`) | **`4 tok`**（`t 算` 即上屏，提早 `5.5x`） | **`0.65 µs/行` (`153万 行/秒`)** |
 
 在全双工范式下，**语法必须服从水流的速度**：
-- **前缀动词行式 DSL 与单 Token 谐波短动词（Harmonic Short-Verbs）**：每行以动作动词开头，标准形式仅占 `4–6` 个 Token（如 `click 420,310`、`move512,384`、`text 算力租赁`、`pin 320,480 : MacBook Air`）；针对极高频运动热路径还提供**单字符谐波别名**——`m512,384`（`move`）、`c420,310` / `tap 420,310`（`click`）、`dc 420,310`（`double_click`）、`t 算力租赁`（流式 `text`）、`s-320`（`scroll`）、`k Enter`（`press`）、`.`（`idle` 静默心跳），让双工模型仅用 `3–4` 个 Token 即可发出完整动作。
-- **$O(1)$ 动词索引 + 零正则坐标扫描增量解析器（[`dsl.ts`](../packages/protocol/src/dsl.ts)）**：抛弃逐条正则线性扫描，通过首词字符扫描直接分发到动词表与扩展自定义动词 `Map`，并对高频坐标对采用纯 ASCII 算术扫描（零正则引擎调用、零中间数组分配）；在 Apple Silicon Node 环境下，全指令混合流吞吐超 **`550,000+ 行/秒`（约 `1.8 µs/行`）**，高频谐波运动短动词路径吞吐超 **`2,000,000+ 行/秒`（`< 0.5 µs/行`）**。
-- **四阶段换行前流式触发（`begin -> delta -> ready -> cancelled`）**：当模型刚吐出 `c 420,310 `、`pin 320,480 :` 或 `confirm 3000 640,420 :`、**换行符 `\n` 尚未生成时**，解析器已发出 `op: "begin", previewTarget: {x, y}` 让浏览器光标提前飞向目标点；`text` / `t` 指令则通过 `op: "delta"` 实现边解码边往输入框打字。
+- **前缀动词行式 DSL 与单 Token 谐波短动词（Harmonic Short-Verbs）**：标准形式仅占 `6–9` 个 BPE Token（`click 420,310`、`pin 320,480 : MacBook Air`），高频运动热路径提供单字符谐波别名——`m512,384`、`c420,310` / `tap`、`dc`、`t 算力租赁`、`s-320`、`k Enter`、`.`（单 Token 静默心跳），总解码体积压缩 **`75.2%`（`4.0x` 解码提速）**。
+- **$O(1)$ 动词索引 + 零正则坐标扫描增量解析器（[`dsl.ts`](../packages/protocol/src/dsl.ts)）**：首词字符扫描直接分发到动词表与扩展自定义动词 `Map`，高频坐标对采用纯 ASCII 算术扫描（零正则分配），并具备零分配 `<think>...</think>` 任意单字节分块前瞻剥离；混合流吞吐 **`550,000+ 行/秒`**，谐波短动词吞吐 **`1,530,000+ 行/秒`（`0.65 µs/行`）**。
+- **四阶段换行前流式触发（`begin -> delta -> ready -> cancelled`）**：当模型刚吐出 `c 420,310 `、`pin 320,480 :` 或 `confirm 3000 640,420 :`、**换行符 `\n` 尚未生成时**，解析器已发出 `op: "begin", previewTarget: {x, y}` 让浏览器光标提前飞向目标点；`text` / `t` 指令仅需吐出前缀即可通过 `op: "delta"` 边解码边打字（首个汉字落盘仅需 `4 tok`，比 JSON 整包闭合的 `22 tok` 提早 `5.5x` 触发物理动作）。
 
 ### 3. 插件与 Hook 的重构：`await Hook` $\to$ `Filter / Valve / Tap` 时间分层
 
@@ -158,8 +165,9 @@ export default defineDuplexExtension((bus) => {
    ```bash
    npx openskydive-gateway --port 8787 -e ./examples/extensions/pin-compare-extension.mjs
    ```
-3. **零停机热重载（保留会话 VFS 记忆与因果纪元 `epoch`）**：
-   修改扩展文件后，调用 `POST http://127.0.0.1:8787/api/extensions/reload` 即可在不中断浏览器 WebSocket 连接、不丢失 `VirtualFileSystem` 笔记与上下文账本的前提下原地热替换所有活动会话的阀门、滤镜与自定义 DSL 动词。
+3. **零停机热重载（保留会话 VFS 记忆与因果纪元 `epoch`，对标 `pi /reload`）**：
+   - **Chrome 侧边栏交互式斜杠命令**：直接在侧边栏底部输入框输入 `/extensions` 查看当前挂载的扩展、自定义动词与微秒级阀门耗时，或输入 `/reload` 原地热重载浏览器端与网关端扩展（保留 `VirtualFileSystem` 笔记与 `epoch`）。
+   - **网关 HTTP / MCP 热重载**：调用 `POST http://127.0.0.1:8787/api/extensions/reload` 或 MCP 工具 `openskydive_extensions`（`action: "reload"`），即可在不中断 WebSocket 会话的前提下热更新所有活动会话并向上游实时推送最新 `session.update` 语法与提示词。
 
 ---
 

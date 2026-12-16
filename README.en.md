@@ -69,18 +69,22 @@ cd OpenWebSkydive
 
 ## Full-Duplex Agent Paradigm (`pi`-Inspired First-Principles Architecture)
 
-[`pi` (`badlogic/pi-mono`)](https://github.com/badlogic/pi-mono) showed how clean a half-duplex ReAct coding agent becomes when distilled to minimal primitives and single-file extensions. Full-duplex Omni models invert four physical assumptions of that loop: the model already internalizes turn-taking and silence (`idle`), JSON tool calls stall actuation waiting for `}`, `await`-based tool hooks create stream backpressure, and discrete turn IDs break under continuous co-speech.
+[`pi` (`badlogic/pi-mono`)](https://github.com/badlogic/pi-mono) showed how clean a half-duplex ReAct coding agent becomes when distilled to minimal primitives and single-file extensions. Full-duplex Omni models invert four physical assumptions of that loop: the model already internalizes turn-taking and silence (`idle` / `.`), JSON tool calls stall actuation waiting for `}`, `await`-based tool hooks create stream backpressure, and discrete turn IDs break under continuous co-speech.
 
-Mirroring `pi-mono`'s split between `@mariozechner/pi-agent-core` and `@mariozechner/pi-coding-agent`, OpenWebSkydive provides both a standalone zero-dependency domain-agnostic **`@openskydive/duplex-core`** kernel (`DuplexBus` + `PrefixVerbStreamParser` + `defineCoreExtension`) and the browser-specialized **`DuplexAgent`** + **`defineDuplexExtension`** ([full design essay](./docs/DUPLEX_AGENT_PARADIGM.md)):
+<div align="center">
+  <img src="./docs/assets/duplex-paradigm-en.svg" width="100%" alt="Half-Duplex ReAct Loop vs. Full-Duplex Sensory-Motor Bus" />
+</div>
+
+Mirroring `pi-mono`'s split between `@mariozechner/pi-agent-core` and `@mariozechner/pi-coding-agent`, OpenWebSkydive layers its browser runtime **`DuplexAgent`** + **`defineDuplexExtension`** directly onto a standalone zero-dependency **`@openskydive/duplex-core`** microkernel (`DuplexKernelEngine`, `DuplexBus`, `PrefixVerbStreamParser`, `defineCoreExtension`) — see the **[full English design essay](./docs/DUPLEX_AGENT_PARADIGM.en.md)** ([中文版](./docs/DUPLEX_AGENT_PARADIGM.md)):
 
 - **Concurrent Sensory-Motor Bus (`S_in(t) ∥ S_out(t)`)**: Replaces the outer `while (hasToolCalls)` turn switcher.
-- **Prefix-Streaming Verb DSL, 1-Token Harmonic Short-Verbs & `O(1)` Parser**: 3–6 token single-line verbs (`click 420,310`, harmonic `m`/`c`/`t`/`s`/`.`) parsed at **`1.74 µs/line` (`575k+ lines/s`)** mixed and **`0.67 µs/line` (`1.49M+ lines/s`)** on hot harmonic verbs via zero-regex ASCII coordinate scanning, dispatching speculative cursor `begin` targets and `LiveTyping` `delta` chunks *before* `\n` arrives.
+- **Prefix-Streaming Verb DSL, 1-Token Harmonic Short-Verbs & `O(1)` Parser**: `-75.2%` BPE tokens (`4.0x` decode speedup: `28 tok` vs `113 tok` on `Qwen3-VL-4B` BPE across 5 core actions, and `4 tok` vs `22 tok` before first typed CJK character), parsed at **`0.65 µs/line` (`1.53M lines/s`)** on hot harmonic verbs (`m`/`c`/`t`/`s`/`.`) with pre-newline cursor `begin` flight and `LiveTyping` `delta` streaming.
 - **Time-Tiered Non-Blocking Extension Primitives**:
   - `bus.onPercept` (`< 1 ms` sync afferent filter): vault shielding, FNV-1a frame deduplication, homophone repair, `0 ms` voice barge-in reflex.
   - `bus.onImpulse` (`< 0.1 ms` zero-`await` efferent valve; runtime rejects `Promise` returns): **Action Transmutation** rewrites risky instantaneous `click` commands into temporal `confirm 4000 X,Y` visual countdowns without stalling token decoding.
   - `bus.tap` (microtask-detached observer): zero-backpressure telemetry & logging isolated from the real-time path.
   - `bus.registerVerb`: extends the parser, system prompt, and EBNF grammar in ~8 tokens, supporting **bidirectional sensory-motor execution** (`ctx.emitDsl(...)` onto `S_out(t)` + `feedback` onto `S_in(t)`, both guarded by **Monotonic Causal Epoch** fencing).
-- **Gateway + Browser MV3 Hot-Reload**: Auto-discovers `.openskydive/extensions/*.mjs` or `-e <path>` with `POST /api/extensions/reload` on the Gateway, and supports live in-browser mounting (`useExtension` / `reloadExtensions`) inside the Chrome MV3 SidePanel (`pnpm demo:duplex`).
+- **Gateway + Browser MV3 `/extensions` & `/reload`**: Auto-discovers `.openskydive/extensions/*.mjs` or `-e <path>` with `POST /api/extensions/reload` on the Gateway, and supports interactive `/extensions` & `/reload` slash commands directly inside the Chrome MV3 SidePanel (`pnpm demo:duplex`, `pnpm eval:duplex-live`).
 
 ---
 

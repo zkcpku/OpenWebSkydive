@@ -1,3 +1,4 @@
+import { DuplexKernelEngine } from "@openskydive/duplex-core";
 import {
   ContextWindowLedger,
 } from "./context-window.js";
@@ -316,72 +317,37 @@ export interface DuplexDiagnostics {
   timing: AVASTimingSnapshot;
 }
 
-interface RegisteredFilter {
-  extName: string;
-  fn: PerceptFilter;
-}
-
-interface RegisteredValve {
-  extName: string;
-  fn: ImpulseValve;
-}
-
-interface RegisteredTap<K extends TapChannel = TapChannel> {
-  extName: string;
-  channel: K;
-  fn: StreamTap<K>;
-}
-
-interface RegisteredPromptMutator {
-  extName: string;
-  fn: PromptMutator;
-}
-
-interface RegisteredPreemptListener {
-  extName: string;
-  fn: PreemptListener;
-}
-
 const DEFAULT_HIGH_RISK_REGEX =
   /(delete|remove|pay|transfer|purchase|checkout|wipe|revoke|publish|转账|支付|删除|清空|注销|付款)/i;
 
-function nowMicros(): number {
-  return typeof performance !== "undefined" && typeof performance.now === "function"
-    ? performance.now() * 1000
-    : Date.now() * 1000;
-}
-
 /**
- * Minimal, first-principles Full-Duplex Agent Kernel (`DuplexAgent`).
+ * Minimal, first-principles Full-Duplex Browser Agent (`DuplexAgent`),
+ * built directly on top of `DuplexKernelEngine` (`@openskydive/duplex-core`) —
+ * mirroring `@mariozechner/pi-coding-agent` layered onto `@mariozechner/pi-agent-core`.
  * Zero Node.js dependencies — runs identically in Chrome MV3 and Node.js Gateways.
  */
 export class DuplexAgent {
-  private currentEpoch = 1;
   private currentBatchSeq = 0;
+  readonly kernel: DuplexKernelEngine<
+    DuplexPercept,
+    DuplexImpulse,
+    DslCommand,
+    TapEventMap,
+    PreemptEvent,
+    DuplexHookContext
+  >;
   readonly fence = new DisplayFrameFence();
   readonly vfs = new VirtualFileSystem();
   readonly ledger: ContextWindowLedger;
   readonly timing = new AVASTimingProfiler();
-  readonly state = new Map<string, unknown>();
+  readonly state: Map<string, unknown>;
   readonly activeTasks = new Map<string, SpokenTaskState>();
 
   private readonly parser: StreamingDslParser;
   private opts: DuplexAgentOptions;
   private currentFrame: DuplexFramePercept | null = null;
   private recentUserIntentText = "";
-
-  private extensionNames: string[] = [];
-  private perceptFilters: RegisteredFilter[] = [];
-  private impulseValves: RegisteredValve[] = [];
-  private taps: RegisteredTap<any>[] = [];
   private customVerbs = new Map<string, DuplexVerbSpec<any>>();
-  private promptMutators: RegisteredPromptMutator[] = [];
-  private preemptListeners: RegisteredPreemptListener[] = [];
-
-  private valveCalls = 0;
-  private totalValveUs = 0;
-  private maxValveUs = 0;
-  private tapErrorCount = 0;
   private macroSeq = 0;
 
   constructor(opts: DuplexAgentOptions = {}) {
@@ -393,6 +359,11 @@ export class DuplexAgent {
       idPrefix: "act",
       ...opts,
     };
+    this.kernel = new DuplexKernelEngine({
+      onTapError: (channel, err, extName) =>
+        this.opts.onTapError?.(channel as TapChannel, err, extName),
+    });
+    this.state = this.kernel.state;
     this.ledger = new ContextWindowLedger(
       opts.ledgerOptions ?? { maxWindowTokens: 16_384, contextResetPercent: 0.8 }
     );
@@ -414,7 +385,7 @@ export class DuplexAgent {
   }
 
   get epoch(): number {
-    return this.currentEpoch;
+    return this.kernel.epoch;
   }
 
   get batchSeq(): number {
@@ -430,41 +401,27 @@ export class DuplexAgent {
   }
 
   /**
-   * Mounts a `DuplexExtension` onto the live sensory-motor bus.
+   * Mounts a `DuplexExtension` onto the live `@openskydive/duplex-core` sensory-motor bus.
    */
   use(extension: DuplexExtension, fallbackName?: string): this {
-    let extName = fallbackName || extension.name || `ext_${this.extensionNames.length + 1}`;
-    const api: DuplexExtensionAPI = {
-      name: (n: string) => {
-        if (n.trim()) extName = n.trim();
-      },
-      onPercept: (filter) => {
-        this.perceptFilters.push({ extName, fn: filter });
-      },
-      onImpulse: (valve) => {
-        this.impulseValves.push({ extName, fn: valve });
-      },
-      tap: (channel, observer) => {
-        this.taps.push({ extName, channel, fn: observer });
-      },
-      registerVerb: (spec) => {
-        const key = spec.verb.trim().toLowerCase();
-        if (!key || /\s/.test(key)) {
-          throw new Error(`Invalid Duplex DSL verb "${spec.verb}": verb must be a single token.`);
-        }
-        this.customVerbs.set(key, spec);
-        this.parser.registerVerb(spec);
-      },
-      onPrompt: (mutator) => {
-        this.promptMutators.push({ extName, fn: mutator });
-      },
-      onPreempt: (listener) => {
-        this.preemptListeners.push({ extName, fn: listener });
-      },
-    };
-
-    extension(api);
-    this.extensionNames.push(extName);
+    this.kernel.mountExtension(fallbackName || extension.name, (reg) => {
+      extension({
+        name: reg.setName,
+        onPercept: reg.addFilter,
+        onImpulse: reg.addValve,
+        tap: reg.addTap,
+        registerVerb: (spec) => {
+          const key = spec.verb.trim().toLowerCase();
+          if (!key || /\s/.test(key)) {
+            throw new Error(`Invalid Duplex DSL verb "${spec.verb}": verb must be a single token.`);
+          }
+          this.customVerbs.set(key, spec);
+          this.parser.registerVerb(spec);
+        },
+        onPrompt: reg.addPromptMutator,
+        onPreempt: reg.addPreemptListener,
+      });
+    });
     return this;
   }
 
@@ -473,13 +430,8 @@ export class DuplexAgent {
    * VFS notes, context ledger, frame grounding, and custom state (`pi /reload` equivalent).
    */
   reloadExtensions(extensions: DuplexExtension[]): this {
-    this.extensionNames = [];
-    this.perceptFilters = [];
-    this.impulseValves = [];
-    this.taps = [];
+    this.kernel.clearExtensions();
     this.customVerbs.clear();
-    this.promptMutators = [];
-    this.preemptListeners = [];
     this.parser.updateContext({ customVerbs: this.customVerbs });
 
     for (const ext of extensions) {
@@ -503,7 +455,7 @@ export class DuplexAgent {
     });
   }
 
-  private createHookContext(boundEpoch = this.currentEpoch): DuplexHookContext {
+  private createHookContext(boundEpoch = this.kernel.epoch): DuplexHookContext {
     return {
       epoch: boundEpoch,
       fence: this.fence,
@@ -518,7 +470,7 @@ export class DuplexAgent {
       preempt: (reason, scope = "system", retiredFrameTs) =>
         this.preempt(reason, { scope, retiredFrameTs }),
       injectPercept: (percept, opts) => {
-        if (!opts?.allowAcrossEpochs && boundEpoch !== this.currentEpoch) {
+        if (!opts?.allowAcrossEpochs && boundEpoch !== this.kernel.epoch) {
           return { accepted: false, fenced: true };
         }
         const stamped =
@@ -527,7 +479,7 @@ export class DuplexAgent {
         return { accepted: res.accepted, fenced: false };
       },
       emitDsl: (dslScript, emitOpts) => {
-        if (boundEpoch !== this.currentEpoch) {
+        if (boundEpoch !== this.kernel.epoch) {
           return [];
         }
         return this.emitDsl(dslScript, emitOpts);
@@ -548,7 +500,7 @@ export class DuplexAgent {
       invokeOnMotorUpdates?: boolean;
     }
   ): CommandStreamUpdate[] {
-    const boundEpoch = this.currentEpoch;
+    const boundEpoch = this.kernel.epoch;
     const captureTs = opts?.groundingCaptureTs ?? this.currentFrame?.captureTs ?? Date.now();
     const tabGen = opts?.tabGeneration ?? this.currentFrame?.tabGeneration ?? this.fence.tabGeneration;
     if (this.fence.check(captureTs, tabGen).stale) {
@@ -575,52 +527,18 @@ export class DuplexAgent {
     return res.updates;
   }
 
-  private emitTap<K extends TapChannel>(channel: K, payload: TapEventMap[K], epoch: number): void {
-    if (this.taps.length === 0) return;
-    const matching = this.taps.filter((t) => t.channel === channel);
-    if (matching.length === 0) return;
-
-    const ctx = this.createHookContext(epoch);
-    for (const tapEntry of matching) {
-      queueMicrotask(() => {
-        try {
-          const maybePromise = tapEntry.fn(payload, ctx);
-          if (maybePromise && typeof (maybePromise as Promise<void>).catch === "function") {
-            (maybePromise as Promise<void>).catch((err) => {
-              this.tapErrorCount += 1;
-              this.opts.onTapError?.(channel, err, tapEntry.extName);
-            });
-          }
-        } catch (err) {
-          this.tapErrorCount += 1;
-          this.opts.onTapError?.(channel, err, tapEntry.extName);
-        }
-      });
-    }
-  }
-
   /**
    * Ingests a sensory `DuplexPercept` on the afferent stream `S_in(t)`.
    * Runs synchronous `onPercept` filters and schedules detached `tap("percept")` observers.
    */
   ingestPercept(percept: DuplexPercept): IngestPerceptResult {
-    const epoch = this.currentEpoch;
+    const epoch = this.kernel.epoch;
     const ctx = this.createHookContext(epoch);
-
-    let current: DuplexPercept | null = percept;
-    for (const filter of this.perceptFilters) {
-      const next = filter.fn(current, ctx);
-      if (next === null) {
-        return { accepted: false, percept: null, droppedBy: filter.extName };
-      }
-      if (next !== undefined) {
-        current = next;
-      }
+    const filtered = this.kernel.runFilters(percept, ctx);
+    if (!filtered.accepted || !filtered.percept) {
+      return filtered;
     }
-
-    if (!current) {
-      return { accepted: false, percept: null };
-    }
+    const current = filtered.percept;
 
     switch (current.kind) {
       case "frame":
@@ -650,7 +568,7 @@ export class DuplexAgent {
         break;
     }
 
-    this.emitTap("percept", current, epoch);
+    this.kernel.emitTap("percept", current, ctx);
     return { accepted: true, percept: current };
   }
 
@@ -666,9 +584,9 @@ export class DuplexAgent {
       sourceEpoch?: number;
     }
   ): FeedTokensResult {
-    if (opts?.sourceEpoch !== undefined && opts.sourceEpoch < this.currentEpoch) {
+    if (opts?.sourceEpoch !== undefined && opts.sourceEpoch < this.kernel.epoch) {
       return {
-        epoch: this.currentEpoch,
+        epoch: this.kernel.epoch,
         batchSeq: this.currentBatchSeq,
         updates: [],
         impulses: [],
@@ -684,7 +602,7 @@ export class DuplexAgent {
     const fenceCheck = this.fence.check(captureTs, tabGen);
     if (fenceCheck.stale) {
       return {
-        epoch: this.currentEpoch,
+        epoch: this.kernel.epoch,
         batchSeq: this.currentBatchSeq,
         updates: [],
         impulses: [],
@@ -712,7 +630,7 @@ export class DuplexAgent {
     if (fenceCheck.stale) {
       this.parser.cancelInFlight("Stale flush discarded", captureTs, tabGen);
       return {
-        epoch: this.currentEpoch,
+        epoch: this.kernel.epoch,
         batchSeq: this.currentBatchSeq,
         updates: [],
         impulses: [],
@@ -725,7 +643,7 @@ export class DuplexAgent {
   }
 
   private processParsedUpdates(rawUpdates: CommandStreamUpdate[]): FeedTokensResult {
-    const epoch = this.currentEpoch;
+    const epoch = this.kernel.epoch;
     if (rawUpdates.length === 0) {
       return {
         epoch,
@@ -760,77 +678,49 @@ export class DuplexAgent {
         emittedAtMs: Date.now(),
       };
 
-      let dropped = false;
-      let triggerPreemptReason: string | null = null;
-
-      for (const valve of this.impulseValves) {
-        const t0 = nowMicros();
-        const decision = valve.fn(impulse, ctx);
-        if (decision && typeof (decision as unknown as Promise<unknown>).then === "function") {
-          throw new TypeError(
-            `Duplex ImpulseValve "${valve.extName}" returned a Promise. Full-duplex motor valves MUST be synchronous (< 0.1ms) so token decoding never stalls; rewrite risky actions into temporal 'confirm' commands or move async work to bus.tap().`
-          );
-        }
-        const elapsedUs = Math.max(0, nowMicros() - t0);
-        this.valveCalls += 1;
-        this.totalValveUs += elapsedUs;
-        if (elapsedUs > this.maxValveUs) this.maxValveUs = elapsedUs;
-
-        if (!decision || decision.action === "allow") {
-          continue;
-        }
-
-        if (decision.action === "block") {
-          blockedIds.add(upd.id);
-          blocked.push({
-            commandId: upd.id,
-            rawLine: upd.rawLine,
-            reason: decision.reason,
-          });
-          acceptedUpdates.push({
-            id: upd.id,
-            op: "cancelled",
-            rawLine: upd.rawLine,
-            inputFrameCaptureTs: upd.inputFrameCaptureTs,
-            tabGeneration: upd.tabGeneration,
-            reason: decision.reason,
-          });
-          if (decision.preempt) {
-            triggerPreemptReason = decision.reason;
-          }
-          dropped = true;
-          break;
-        }
-
-        if (decision.action === "rewrite" && impulse.update.command) {
+      const valveOut = this.kernel.runValves(impulse, ctx, (nextCmd, reason) => {
+        if (impulse.update.command) {
           const prevCmd = impulse.update.command;
           impulse.rewrittenFrom = impulse.rewrittenFrom ?? prevCmd;
-          impulse.rewriteReason = decision.reason;
+          impulse.rewriteReason = reason;
           impulse.update = {
             ...impulse.update,
-            command: decision.command,
+            command: nextCmd,
           };
           rewritten.push({
             commandId: upd.id,
             fromKind: prevCmd.kind,
-            toKind: decision.command.kind,
-            reason: decision.reason,
+            toKind: nextCmd.kind,
+            reason,
           });
         }
-      }
+      });
 
-      if (triggerPreemptReason) {
-        this.preempt(triggerPreemptReason, { scope: "system" });
-        break;
-      }
-
-      if (dropped) {
+      if (valveOut.blockedReason !== undefined) {
+        blockedIds.add(upd.id);
+        blocked.push({
+          commandId: upd.id,
+          rawLine: upd.rawLine,
+          reason: valveOut.blockedReason,
+        });
+        acceptedUpdates.push({
+          id: upd.id,
+          op: "cancelled",
+          rawLine: upd.rawLine,
+          inputFrameCaptureTs: upd.inputFrameCaptureTs,
+          tabGeneration: upd.tabGeneration,
+          reason: valveOut.blockedReason,
+        });
+        if (valveOut.preempt) {
+          this.preempt(valveOut.blockedReason, { scope: "system" });
+          break;
+        }
         continue;
       }
 
       acceptedUpdates.push(impulse.update);
       impulses.push(impulse);
-      this.emitTap("impulse", impulse, epoch);
+      this.kernel.emitTap("impulse", impulse, ctx);
 
       // Dispatch custom extension verb execution non-blockingly when `ready`
       if (impulse.update.op === "ready" && impulse.update.command?.kind === "custom") {
@@ -839,7 +729,7 @@ export class DuplexAgent {
     }
 
     return {
-      epoch: this.currentEpoch,
+      epoch: this.kernel.epoch,
       batchSeq,
       updates: acceptedUpdates,
       impulses,
@@ -862,11 +752,12 @@ export class DuplexAgent {
       inputFrameCaptureTs: update.inputFrameCaptureTs,
       tabGeneration: update.tabGeneration,
       isStale: () =>
-        boundEpoch !== this.currentEpoch ||
+        boundEpoch !== this.kernel.epoch ||
         this.fence.check(update.inputFrameCaptureTs, update.tabGeneration).stale,
     };
 
     queueMicrotask(async () => {
+      const tapCtx = this.createHookContext(boundEpoch);
       try {
         const out = await spec.execute!(cmd.params, execCtx);
         const fenced = execCtx.isStale();
@@ -877,7 +768,7 @@ export class DuplexAgent {
             text: out.trim(),
           });
         }
-        this.emitTap(
+        this.kernel.emitTap(
           "verb_result",
           {
             verb: spec.verb,
@@ -886,10 +777,10 @@ export class DuplexAgent {
             durationMs: Math.max(0, Date.now() - startMs),
             output: typeof out === "string" ? out : undefined,
           },
-          boundEpoch
+          tapCtx
         );
       } catch (err: any) {
-        this.emitTap(
+        this.kernel.emitTap(
           "verb_result",
           {
             verb: spec.verb,
@@ -898,7 +789,7 @@ export class DuplexAgent {
             durationMs: Math.max(0, Date.now() - startMs),
             error: String(err?.message ?? err),
           },
-          boundEpoch
+          tapCtx
         );
       }
     });
@@ -918,8 +809,7 @@ export class DuplexAgent {
       confirmedCommandLines?: string[];
     }
   ): PreemptEvent {
-    const previousEpoch = this.currentEpoch;
-    this.currentEpoch += 1;
+    const { previousEpoch, epoch } = this.kernel.advanceEpoch();
 
     const retireTs = opts?.retiredFrameTs ?? this.currentFrame?.captureTs;
     if (retireTs !== undefined) {
@@ -946,7 +836,7 @@ export class DuplexAgent {
     );
 
     const evt: PreemptEvent = {
-      epoch: this.currentEpoch,
+      epoch,
       previousEpoch,
       reason,
       scope: opts?.scope ?? "system",
@@ -956,11 +846,9 @@ export class DuplexAgent {
       recoveryPrompt,
     };
 
-    const ctx = this.createHookContext(this.currentEpoch);
-    for (const listener of this.preemptListeners) {
-      listener.fn(evt, ctx);
-    }
-    this.emitTap("preempt", evt, this.currentEpoch);
+    const ctx = this.createHookContext(epoch);
+    this.kernel.notifyPreempt(evt, ctx);
+    this.kernel.emitTap("preempt", evt, ctx);
     return evt;
   }
 
@@ -992,11 +880,7 @@ export class DuplexAgent {
       prompt += `\n${verbLines.join("\n")}`;
     }
 
-    const ctx = this.createHookContext(this.currentEpoch);
-    for (const mutator of this.promptMutators) {
-      prompt = mutator.fn(prompt, ctx);
-    }
-    return prompt;
+    return this.kernel.applyPromptMutators(prompt, this.createHookContext(this.kernel.epoch));
   }
 
   /**
@@ -1023,16 +907,16 @@ export class DuplexAgent {
   }
 
   diagnostics(): DuplexDiagnostics {
+    const k = this.kernel.stats();
     return {
-      epoch: this.currentEpoch,
+      epoch: k.epoch,
       batchSeq: this.currentBatchSeq,
-      extensions: [...this.extensionNames],
+      extensions: k.extensions,
       customVerbs: Array.from(this.customVerbs.keys()),
-      valveCalls: this.valveCalls,
-      maxValveUs: Number(this.maxValveUs.toFixed(2)),
-      meanValveUs:
-        this.valveCalls > 0 ? Number((this.totalValveUs / this.valveCalls).toFixed(2)) : 0,
-      tapErrors: this.tapErrorCount,
+      valveCalls: k.valveCalls,
+      maxValveUs: k.maxValveUs,
+      meanValveUs: k.meanValveUs,
+      tapErrors: k.tapErrors,
       vfsDigest: this.vfs.snapshotDigest(),
       windowId: this.ledger.windowId,
       windowUsedPercent: this.ledger.usedPercent,

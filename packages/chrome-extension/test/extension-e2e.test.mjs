@@ -995,6 +995,23 @@ test("Real Chromium MV3 Extension E2E: CDP Screencast, 9-step AXTree inspect, Du
       `Expected #timing-duplex-bus pane to render live DuplexAgent diagnostics, got: ${busDiag.busDomText}`
     );
 
+    // Verify `pi`-style interactive `/extensions` & `/reload` slash commands in SidePanel (preserving VFS & causal epoch!)
+    await panelPage.evaluate(async () => {
+      await window.__OPENSKYDIVE_PANEL_API__.submitPromptText("/extensions");
+      await window.__OPENSKYDIVE_PANEL_API__.submitPromptText("/reload");
+    });
+    const chatAfterSlash = await panelPage.locator("#pane-chat").textContent();
+    assert.match(
+      chatAfterSlash ?? "",
+      /\[DuplexBus epoch=#\d+\].*mv3:pin-overlay.*\[DuplexBus \/reload\] Hot-reloaded.*VFS preserved/s,
+      `Expected /extensions and /reload slash commands to report live DuplexBus status & hot-reload in #pane-chat, got: ${chatAfterSlash}`
+    );
+    assert.match(
+      (await panelPage.locator("#pane-vfs").textContent()) ?? "",
+      /MV3 Duplex Pin/,
+      "VFS pins.md preserved across live /reload in SidePanel"
+    );
+
     // 3. Verify Midscene-style Execution Trace Exporter (`getSessionTrace()`) captured rich structured events
     const traceReport = await panelPage.evaluate(() =>
       window.__OPENSKYDIVE_PANEL_API__.getSessionTrace()

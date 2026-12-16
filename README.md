@@ -124,16 +124,16 @@ vllm serve Qwen/Qwen3-VL-4B-Instruct --port 8099
   <img src="./docs/assets/duplex-paradigm-zh.svg" width="100%" alt="半双工 ReAct 循环与全双工神经总线工程范式对比" />
 </div>
 
-围绕这一思想，本项目参照 `pi-mono`（`pi-agent-core` 与 `pi-coding-agent` 解耦）的分层结构，沉淀出零依赖领域无关双工微内核 **`@openskydive/duplex-core`**（`DuplexBus` + `PrefixVerbStreamParser` + `defineCoreExtension`）以及面向浏览器的 **`DuplexAgent`** 与 **`defineDuplexExtension`**（详见设计文档 **[docs/DUPLEX_AGENT_PARADIGM.md](./docs/DUPLEX_AGENT_PARADIGM.md)**）：
+围绕这一思想，本项目参照 `pi-mono`（`pi-agent-core` 与 `pi-coding-agent` 解耦）的分层结构，将浏览器运行时 **`DuplexAgent`** 直接构筑于零依赖领域无关双工微内核 **`@openskydive/duplex-core`**（`DuplexKernelEngine` + `DuplexBus` + `PrefixVerbStreamParser` + `defineCoreExtension`）之上（详见设计文档 **[docs/DUPLEX_AGENT_PARADIGM.md](./docs/DUPLEX_AGENT_PARADIGM.md)** | **[English](./docs/DUPLEX_AGENT_PARADIGM.en.md)**）：
 
 | 工程维度 | 半双工 ReAct 范式（如 `pi` Agent） | 全双工神经总线范式（`OpenWebSkydive DuplexAgent`） |
 | :--- | :--- | :--- |
 | **控制流模型** | 外层 `while (hasToolCalls)` 显式切回合 | 并发感知-运动双流 $S_{\text{in}}(t) \parallel S_{\text{out}}(t)$，模型内置回合与静默 |
-| **动作表达与解析** | JSON `Tool Call`（30–50 Token，需等 `}` 闭合） | 3–6 Token 前缀动词与谐波短动词（`m`/`c`/`t`/`s`/`.`）+ `O(1)` 零正则坐标扫描解析器（混合流 `1.74 µs/行`，谐波短动词 `0.67 µs/行` · `149万+ 行/秒`，`\n` 前即触发光标预飞） |
+| **动作表达与解析** | JSON `Tool Call`（`Qwen3` 5 动作实测 `113 BPE tok`，需等 `}` 闭合） | 前缀动词与谐波短动词（`m`/`c`/`t`/`s`/`.`，实测 **`28 BPE tok` · `-75.2%` · `4.0x` 解码提速**，首汉字上屏仅 `4 tok`）+ `O(1)` 零正则解析器（`0.65 µs/行` · `153万+ 行/秒`，`\n` 前即触发光标预飞） |
 | **扩展与拦截机制** | `await on("tool_call")`（可挂起循环等待确认） | **时间分层四原语**：`onPercept` 传入滤镜、`onImpulse` 零 `await` 同步阀门（如结账页将 `click` 嬗变为 `confirm` 倒计时环）、`tap` 微任务隔离探针、`registerVerb` 双向感觉—运动自定义动词（支持 `ctx.emitDsl` 与 `feedback`） |
 | **状态与打断一致性** | 离散回合号 `turn_id` + `AbortController` | 单调因果纪元 `Causal Epoch` + `DisplayFrameFence`，插话或挪鼠 `0 ms` 围栏隔离旧纪元残余流与慢异步回调 |
 
-只需一个单文件 ESM 模块即可扩展自定义流式 DSL 动词、感知滤镜与零等待运动阀门，并支持在线热重载（保留会话 VFS 记忆与因果纪元）：
+只需一个单文件 ESM 模块即可扩展自定义流式 DSL 动词、感知滤镜与零等待运动阀门，支持网关与 Chrome 侧边栏 `/extensions` · `/reload` 在线热重载（保留会话 VFS 记忆与因果纪元）：
 
 ```bash
 pnpm demo:duplex   # 运行 O(1) 解析器吞吐、换行前光标预飞、零等待阀门嬗变与探针隔离演示
