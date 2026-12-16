@@ -192,8 +192,18 @@ export interface CoreExtensionAPI<TPercept, TAction, TPreview = unknown> {
     name: string,
     spec: DuplexCommandSpec<CoreBusContext<TPercept, TAction, TPreview>>
   ) => void;
+  /** Restricts active verb vocabulary across EBNF logit grammar, prompt, & stream (`pi.setActiveTools` counterpart). */
+  setActiveVerbs: (verbs: readonly string[] | null) => void;
+  getActiveVerbs: () => string[] | null;
   onPrompt: (
     mutator: (prompt: string, ctx: CoreBusContext<TPercept, TAction, TPreview>) => string
+  ) => void;
+  /** Zero-blocking sliding-window compaction hook (`pi` `session_before_compact` counterpart without stream stall). */
+  onCompact: (
+    mutator: (
+      note: string | undefined,
+      ctx: CoreBusContext<TPercept, TAction, TPreview>
+    ) => string | void | undefined
   ) => void;
   onPreempt: (
     listener: (
@@ -587,6 +597,10 @@ export class DuplexKernelEngine<
     ext: string;
     fn: (prompt: string, ctx: TContext) => string;
   }> = [];
+  private compactMutators: Array<{
+    ext: string;
+    fn: (info: any, ctx: TContext) => string | void | undefined;
+  }> = [];
   private preemptListeners: Array<{
     ext: string;
     fn: (evt: TPreempt, ctx: TContext) => void;
@@ -693,6 +707,7 @@ export class DuplexKernelEngine<
       ) => void;
       addCommand: (name: string, spec: DuplexCommandSpec<TContext>) => void;
       addPromptMutator: (fn: (prompt: string, ctx: TContext) => string) => void;
+      addCompactMutator: (fn: (info: any, ctx: TContext) => string | void | undefined) => void;
       addPreemptListener: (fn: (evt: TPreempt, ctx: TContext) => void) => void;
     }) => void
   ): string {
@@ -725,6 +740,7 @@ export class DuplexKernelEngine<
         });
       },
       addPromptMutator: (fn) => this.promptMutators.push({ ext: extName, fn }),
+      addCompactMutator: (fn) => this.compactMutators.push({ ext: extName, fn }),
       addPreemptListener: (fn) => this.preemptListeners.push({ ext: extName, fn }),
     });
     this.extensionNames.push(extName);
@@ -743,7 +759,24 @@ export class DuplexKernelEngine<
     this.taps = [];
     this.commands.clear();
     this.promptMutators = [];
+    this.compactMutators = [];
     this.preemptListeners = [];
+  }
+
+  runCompactMutators<TInfo>(info: TInfo, ctx: TContext): string[] {
+    const notes: string[] = [];
+    for (const m of this.compactMutators) {
+      try {
+        const out = m.fn(info, ctx);
+        if (typeof out === "string" && out.trim()) {
+          notes.push(out.trim());
+        }
+      } catch (err) {
+        this.extensionErrors += 1;
+        this.opts.onExtensionError?.("onCompact", err, m.ext);
+      }
+    }
+    return notes;
   }
 
   getCommands(): DuplexCommandInfo[] {
@@ -976,11 +1009,24 @@ export class DuplexBus<TPercept, TAction, TPreview = unknown> {
         tap: reg.addTap,
         registerVerb: (spec) => this.mountVerbSpec(spec, false),
         registerCommand: reg.addCommand,
+        setActiveVerbs: (verbs) => this.setActiveVerbs(verbs),
+        getActiveVerbs: () => this.getActiveVerbs(),
         onPrompt: reg.addPromptMutator,
+        onCompact: reg.addCompactMutator,
         onPreempt: reg.addPreemptListener,
       });
     });
     return this;
+  }
+
+  /**
+   * Executes zero-blocking compaction mutators across mounted extensions without stalling the live stream.
+   */
+  compact(note?: string): string {
+    const extNotes = this.kernel.runCompactMutators(note, this.createContext(this.kernel.epoch));
+    const summary = [note?.trim(), ...extNotes].filter(Boolean).join(" | ");
+    this.events.emit("window:compacted", { summary });
+    return summary;
   }
 
   getCommands(): DuplexCommandInfo[] {

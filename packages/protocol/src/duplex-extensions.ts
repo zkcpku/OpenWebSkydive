@@ -234,7 +234,7 @@ export function workspaceStateExtension(cb: WorkspaceStateCallbacks = {}): Duple
         lastSyncedMutations = ctx.vfs.mutationCount;
         cb.onVfsUpdated?.(summarizeVfs(ctx.vfs));
       } else if (cmd.kind === "context" && cmd.op === "new") {
-        const snap = ctx.ledger.resetWindow(cmd.summary || "Context compacted");
+        const snap = ctx.compactWindow(cmd.summary || "Context compacted");
         cb.onContextCompacted?.(snap.newWindowId, ctx.ledger.usedPercent, ctx.ledger.tokenPosition);
       }
 
@@ -242,6 +242,15 @@ export function workspaceStateExtension(cb: WorkspaceStateCallbacks = {}): Duple
         lastSyncedMutations = ctx.vfs.mutationCount;
         cb.onVfsUpdated?.(summarizeVfs(ctx.vfs));
       }
+    });
+
+    bus.registerCommand("compact", {
+      description: "Compact rolling context window without stalling live stream (/compact [focus])",
+      handler: (args, ctx) => {
+        const snap = ctx.compactWindow(args.trim() || undefined);
+        cb.onContextCompacted?.(snap.newWindowId, ctx.ledger.usedPercent, ctx.ledger.tokenPosition);
+        return `Window #${snap.previousWindowId} -> #${snap.newWindowId} compacted`;
+      },
     });
 
     // Sync VFS UI/Gateway state automatically whenever an extension hook or custom verb mutates `ctx.vfs`

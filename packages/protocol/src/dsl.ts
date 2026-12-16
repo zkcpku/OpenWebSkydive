@@ -17,7 +17,7 @@ export interface CustomVerbParseHelpers {
   parsePair: (token: string, isRelative?: boolean) => Point2D | null;
 }
 
-export interface CustomVerbDefinition<TParams extends Record<string, unknown> = Record<string, unknown>> {
+export interface CustomVerbDefinition<TParams extends object = Record<string, unknown>> {
   /** Single-token or dot-namespaced verb keyword (e.g. `pin`, `shop.compare`). */
   verb: string;
   /** Optional 1-token harmonic short-verb aliases (e.g. `["p"]`). */

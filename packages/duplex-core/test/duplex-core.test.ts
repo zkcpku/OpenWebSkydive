@@ -506,5 +506,58 @@ test("Domain 5 (pi AgentTool Parity): 0ms AbortSignal on preempt/reload, sequent
   assert.ok(abortEvents.includes("doc_B:extension_reloaded"));
 });
 
+test("Domain 6 (pi Deferred Tools & Zero-Blocking Compaction): mount-time bus.setActiveVerbs & fault-isolated bus.onCompact", () => {
+  type Percept = { kind: "domain"; host: string };
+  type Action = { kind: "scan"; arg: string } | { kind: "deep_audit"; arg: string };
+
+  const ext = defineCoreExtension<Percept, Action>((bus) => {
+    bus.name("deferred-and-compact");
+    bus.registerVerb({
+      verb: "scan",
+      syntax: "scan <arg>",
+      ebnfRule: '"scan " [^\\n]+',
+      parse: (raw) => (raw ? { action: { kind: "scan", arg: raw } } : null),
+    });
+    bus.registerVerb({
+      verb: "deep_audit",
+      syntax: "deep_audit <arg>",
+      ebnfRule: '"deep_audit " [^\\n]+',
+      parse: (raw) => (raw ? { action: { kind: "deep_audit", arg: raw } } : null),
+    });
+
+    // Mount-time lean grammar (`deep_audit` initially masked)
+    bus.setActiveVerbs(["scan"]);
+    assert.deepEqual(bus.getActiveVerbs(), ["scan"]);
+
+    bus.onPercept((p, ctx) => {
+      if (p.host === "sec.internal") {
+        ctx.state.set("lastHost", p.host);
+        ctx.setActiveVerbs(["scan", "deep_audit"]);
+      }
+      return p;
+    });
+
+    bus.onCompact((_note, ctx) => `host=${String(ctx.state.get("lastHost") ?? "none")}`);
+  });
+
+  const faultyCompactExt = defineCoreExtension<Percept, Action>((bus) => {
+    bus.name("faulty-compact");
+    bus.onCompact(() => {
+      throw new Error("boom inside onCompact");
+    });
+  });
+
+  const bus = new DuplexBus<Percept, Action>({ extensions: [ext, faultyCompactExt] });
+  assert.doesNotMatch(bus.buildEbnfGrammar(), /deep_audit_cmd/);
+
+  bus.ingest({ kind: "domain", host: "sec.internal" });
+  assert.match(bus.buildEbnfGrammar(), /deep_audit_cmd/);
+
+  const summary = bus.compact("checkpoint-1");
+  assert.equal(summary, "checkpoint-1 | host=sec.internal");
+  assert.equal(bus.diagnostics().extensionErrors, 1, "Faulty onCompact isolated without breaking summary");
+});
+
+
 
 

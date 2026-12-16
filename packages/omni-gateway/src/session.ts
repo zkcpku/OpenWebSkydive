@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import type WebSocket from "ws";
 import {
   DuplexAgent,
+  coPilotGuideExtension,
   defineDuplexExtension,
   formatPromptMetadata,
   frameDedupeExtension,
@@ -120,6 +121,7 @@ export class SkydiveGatewaySession {
           });
         },
       }),
+      coPilotGuideExtension(),
       feedbackRelay,
       ...this.userExtensions,
     ];
@@ -504,7 +506,7 @@ export class SkydiveGatewaySession {
 
   private checkAutoWindowCompaction(customSummary?: string): void {
     if (!customSummary && !this.kernel.ledger.shouldAutoReset()) return;
-    const summary = this.kernel.ledger.resetWindow(customSummary);
+    const summary = this.kernel.compactWindow(customSummary);
     this.send({
       type: "context.window.updated",
       windowId: summary.newWindowId,

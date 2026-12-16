@@ -830,6 +830,43 @@ test("DuplexAgent progressive `ctx.registerVerb`, `executionMode: sequential`, a
   }
 });
 
+test("DuplexAgent zero-blocking `bus.onCompact`, `compactWindow`, and `/compact` command preserve extension state across windows", async () => {
+  let compactedEvents = 0;
+  const memoryExt = defineDuplexExtension((bus) => {
+    bus.name("test:compact-memory");
+    bus.setActiveVerbs(["move", "click", "idle"]);
+    assert.deepEqual(bus.getActiveVerbs(), ["move", "click", "idle"]);
+    bus.setActiveVerbs(null);
+
+    bus.onCompact((evt, ctx) => {
+      const items = (ctx.state.get("savedItems") as string[] | undefined) ?? [];
+      return `win#${evt.windowId}->saved=[${items.join(",")}]`;
+    });
+  });
+
+  const agent = new DuplexAgent({
+    coordSpace: "pixel",
+    extensions: [...createStandardDuplexExtensions(), memoryExt],
+  });
+  agent.state.set("savedItems", ["RTX-5090", "M4-Max"]);
+  agent.events.on("window:compacted", () => {
+    compactedEvents += 1;
+  });
+
+  agent.ledger.appendText("assistant_dsl", "move 400,300\nclick\n");
+  const cmdOut = await agent.executeCommand("/compact Price comparison milestone");
+  assert.equal(cmdOut.handled, true);
+  assert.equal(cmdOut.name, "compact");
+  assert.equal(agent.ledger.windowId, 2);
+  assert.equal(compactedEvents, 1);
+
+  const entries = agent.ledger.getWindowEntries(2);
+  assert.equal(entries.length, 1);
+  assert.match(entries[0].text ?? "", /Price comparison milestone/);
+  assert.match(entries[0].text ?? "", /win#1->saved=\[RTX-5090,M4-Max\]/);
+});
+
+
 
 
 

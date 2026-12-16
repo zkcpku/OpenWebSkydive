@@ -141,6 +141,33 @@ export async function startOmniGatewayServer(
     return all[all.length - 1];
   };
 
+  const runGatewayCommand = async (
+    rawCommand: string,
+    explicitSessionId?: string
+  ): Promise<{ sessionId: string; handled: boolean; name: string; output?: string }> => {
+    const hasTarget = Boolean(explicitSessionId) || sessions.size > 0;
+    const targetSession = hasTarget ? resolveSession(explicitSessionId) : null;
+    const out = targetSession
+      ? await targetSession.executeCommand(rawCommand)
+      : await headlessKernel.executeCommand(rawCommand);
+    const sessionId = targetSession ? targetSession.id : "headless";
+    if (out.handled) {
+      return { sessionId, ...out };
+    }
+    const cmdToken = rawCommand.trim().replace(/^\/+/, "").split(/\s+/)[0]?.toLowerCase() ?? "";
+    if (cmdToken === "reload") {
+      const r = await reloadAllExtensions();
+      const names = headlessKernel.diagnostics().extensions;
+      return {
+        sessionId,
+        handled: true,
+        name: "reload",
+        output: `Reloaded [${names.join(", ")}] (${r.loadedPaths.length} file(s), ${r.updatedSessions} active session(s))`,
+      };
+    }
+    return { sessionId, ...out };
+  };
+
   const httpServer = http.createServer(async (req, res) => {
     if (req.method === "OPTIONS") {
       sendJson(res, 204, {});
@@ -199,7 +226,12 @@ export async function startOmniGatewayServer(
 
         if (req.method === "POST" && reqUrl.pathname === "/api/extensions/reload") {
           const out = await reloadAllExtensions();
-          sendJson(res, 200, { ok: true, ...out });
+          sendJson(res, 200, {
+            ok: true,
+            ...out,
+            loadedExtensions: headlessKernel.diagnostics().extensions,
+            reloadedSessions: out.updatedSessions,
+          });
           return;
         }
 
@@ -209,14 +241,8 @@ export async function startOmniGatewayServer(
             sendJson(res, 400, { ok: false, error: "Missing non-empty 'command' string" });
             return;
           }
-          if (!body.sessionId && sessions.size === 0) {
-            const out = await headlessKernel.executeCommand(body.command);
-            sendJson(res, 200, { ok: true, sessionId: "headless", ...out });
-            return;
-          }
-          const target = resolveSession(body.sessionId);
-          const out = await target.executeCommand(body.command);
-          sendJson(res, 200, { ok: true, sessionId: target.id, ...out });
+          const cmdOut = await runGatewayCommand(body.command, body.sessionId);
+          sendJson(res, 200, { ok: true, ...cmdOut });
           return;
         }
 
@@ -334,13 +360,7 @@ export async function startOmniGatewayServer(
       return { sessionId: s.id };
     },
     executeCommand: async (command: string, sessionId?: string) => {
-      if (!sessionId && sessions.size === 0) {
-        const out = await headlessKernel.executeCommand(command);
-        return { sessionId: "headless", ...out };
-      }
-      const s = resolveSession(sessionId);
-      const out = await s.executeCommand(command);
-      return { sessionId: s.id, ...out };
+      return runGatewayCommand(command, sessionId);
     },
     preempt: (reason?: string, sessionId?: string) => {
       try {

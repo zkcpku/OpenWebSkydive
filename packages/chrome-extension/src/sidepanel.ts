@@ -1070,17 +1070,9 @@ async function handleSlashCommand(cmdLine: string): Promise<boolean> {
     return true;
   }
 
-  // Dispatch extension-registered `/command` (`bus.registerCommand`) locally or on Gateway
-  if (runtime) {
-    const localRes = await runtime.executeCommand(cmdLine);
-    if (localRes.handled) {
-      if (latestTiming) renderTimingPane(latestTiming);
-      const text = `[/${localRes.name}] ${localRes.output ?? "OK"}`;
-      appendChatLog("system", text);
-      appendDslLog(text, "ready");
-      return true;
-    }
-  }
+  // Dispatch extension-registered `/command` (`bus.registerCommand`):
+  // In Gateway Bridge mode, execute against the live Gateway session kernel FIRST so commands like
+  // `/guide` and `/compact` mutate the active Gateway `OmniSession` rather than an idle local runtime.
   if (modeSelect.value === "gateway-bridge") {
     const httpBase = deriveGatewayHttpBase(gatewayInput.value);
     if (httpBase) {
@@ -1100,8 +1092,18 @@ async function handleSlashCommand(cmdLine: string): Promise<boolean> {
           }
         }
       } catch {
-        // Ignore if bridge lacks /api/commands
+        // Fall through to local runtime if bridge lacks /api/commands
       }
+    }
+  }
+  if (runtime) {
+    const localRes = await runtime.executeCommand(cmdLine);
+    if (localRes.handled) {
+      if (latestTiming) renderTimingPane(latestTiming);
+      const text = `[/${localRes.name}] ${localRes.output ?? "OK"}`;
+      appendChatLog("system", text);
+      appendDslLog(text, "ready");
+      return true;
     }
   }
 

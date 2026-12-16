@@ -1,6 +1,8 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
+import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import WebSocket, { WebSocketServer } from "ws";
@@ -893,6 +895,132 @@ test("OmniSession transport-boundary `onPercept` fidelity: frame redaction, stee
     await new Promise<void>((r) => fakeVllm.close(() => r()));
   }
 });
+
+test("TypeScript (.ts) DuplexExtension loader: loads deferred-verbs-extension.ts, global/subdir .ts modules, and hot-reloads via /reload without temp files", async () => {
+  const __dirname = path.dirname(fileURLToPath(import.meta.url));
+  const deferredTsPath = path.resolve(
+    __dirname,
+    "../../../../examples/extensions/deferred-verbs-extension.ts"
+  );
+
+  // 1. Load canonical TypeScript `deferred-verbs-extension.ts` directly with zero build step
+  const loadedDeferred = await loadDuplexExtensions([deferredTsPath], { autoDiscover: false });
+  assert.equal(loadedDeferred.extensions.length, 1);
+
+  const emittedMotorKinds: string[] = [];
+  const kernel = new DuplexAgent({
+    coordSpace: "pixel",
+    viewportWidth: 1280,
+    viewportHeight: 800,
+    extensions: loadedDeferred.extensions,
+    onMotorUpdates: (updates) => {
+      for (const u of updates) {
+        if (u.op === "ready" && u.command) emittedMotorKinds.push(u.command.kind);
+      }
+    },
+  });
+
+  // Initially booted in lean grammar mode: `cite` is masked out of EBNF, `use` is active
+  assert.doesNotMatch(kernel.buildEbnfGrammar(), /cite_ext_cmd/);
+  assert.match(kernel.buildEbnfGrammar(), /use_ext_cmd/);
+
+  // Zero-turn percept unmasking upon entering `arxiv.org`
+  kernel.ingestPercept({
+    kind: "frame",
+    frameSeq: 1,
+    captureTs: 1000,
+    tabGeneration: 1,
+    width: 1280,
+    height: 800,
+    jpegBase64: "AAA=",
+    url: "https://arxiv.org/abs/2502.12345",
+  });
+  assert.match(kernel.buildEbnfGrammar(), /cite_ext_cmd/);
+
+  const streamRes = kernel.feedTokens("tag Duplex-Agents\ncite 420,300 : Zero-loop sensory-motor bus\n", {
+    groundingCaptureTs: 1000,
+  });
+  const directKinds = streamRes.updates
+    .filter((u) => u.op === "ready" && u.command)
+    .map((u) => u.command!.kind);
+  assert.deepEqual(directKinds, ["custom", "custom"]);
+  await new Promise((r) => setTimeout(r, 15));
+  assert.deepEqual(emittedMotorKinds, ["box", "label"]);
+  assert.match(kernel.vfs.readRaw("citations.md") ?? "", /Zero-loop sensory-motor bus/);
+
+  // Zero-blocking compaction carries research topic + citations into Window #2
+  const compactSnap = kernel.compactWindow("Literature pass");
+  assert.equal(compactSnap.newWindowId, 2);
+  assert.match(compactSnap.carriedSummary, /Topic=Duplex-Agents/);
+  assert.match(compactSnap.carriedSummary, /Zero-loop sensory-motor bus/);
+
+  // 2. Verify temp-free `.ts` loading outside repo (with relative `.ts` helper + subdir `index.ts` + live `/reload`!)
+  const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), "openskydive-ts-ext-"));
+  const globalDir = path.join(tmpRoot, "global-exts");
+  const localExtDir = path.join(tmpRoot, "proj", ".openskydive", "extensions");
+  const subPkgDir = path.join(localExtDir, "sub-pack");
+  fs.mkdirSync(globalDir, { recursive: true });
+  fs.mkdirSync(subPkgDir, { recursive: true });
+
+  fs.writeFileSync(
+    path.join(globalDir, "global-hello.ts"),
+    `import { defineDuplexExtension, type DuplexExtensionAPI } from "@openskydive/protocol";
+     export default defineDuplexExtension((bus: DuplexExtensionAPI) => {
+       bus.name("global:hello-ts");
+       bus.registerCommand("hello_ts", { handler: () => "v1-from-global-ts" });
+     });\n`
+  );
+  fs.writeFileSync(
+    path.join(subPkgDir, "helper.ts"),
+    `export interface LabelCfg { prefix: string; }\nexport const makeReply = (cfg: LabelCfg): string => cfg.prefix + ":sub-ok";\n`
+  );
+  fs.writeFileSync(
+    path.join(subPkgDir, "index.ts"),
+    `import { defineDuplexExtension } from "@openskydive/protocol";
+     import { makeReply } from "./helper.js";
+     export default defineDuplexExtension((bus) => {
+       bus.name("local:sub-index-ts");
+       bus.registerCommand("sub_ts", { handler: () => makeReply({ prefix: "ts" }) });
+     });\n`
+  );
+
+  const gateway = await startOmniGatewayServer(0, "127.0.0.1", {
+    cwd: path.join(tmpRoot, "proj"),
+    extensionPaths: [path.join(globalDir, "global-hello.ts")],
+    autoDiscoverExtensions: true,
+  });
+
+  try {
+    const r1 = await gateway.executeCommand("/hello_ts");
+    assert.equal(r1.output, "v1-from-global-ts");
+    const rSub = await gateway.executeCommand("/sub_ts");
+    assert.equal(rSub.output, "ts:sub-ok");
+
+    // Edit the `.ts` file on disk and invoke `/reload` command directly (`pi /reload` parity!)
+    fs.writeFileSync(
+      path.join(globalDir, "global-hello.ts"),
+      `import { defineDuplexExtension } from "@openskydive/protocol";
+       export default defineDuplexExtension((bus) => {
+         bus.name("global:hello-ts");
+         bus.registerCommand("hello_ts", { handler: () => "v2-hot-reloaded-ts" });
+       });\n`
+    );
+    const reloadCmd = await gateway.executeCommand("/reload");
+    assert.equal(reloadCmd.handled, true);
+    assert.equal(reloadCmd.name, "reload");
+
+    const r2 = await gateway.executeCommand("/hello_ts");
+    assert.equal(r2.output, "v2-hot-reloaded-ts");
+
+    // Confirm zero temp files were written into globalDir or subPkgDir
+    assert.deepEqual(fs.readdirSync(globalDir), ["global-hello.ts"]);
+    assert.deepEqual(fs.readdirSync(subPkgDir).sort(), ["helper.ts", "index.ts"]);
+  } finally {
+    await gateway.close();
+    fs.rmSync(tmpRoot, { recursive: true, force: true });
+  }
+});
+
 
 
 

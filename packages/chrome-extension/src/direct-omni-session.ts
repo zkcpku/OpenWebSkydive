@@ -1637,7 +1637,7 @@ export class BrowserOmniRuntime {
     if (this.currentTurnText.trim()) {
       this.currentTurnText = "";
       if (this.ledger.shouldAutoReset()) {
-        const r = this.ledger.resetWindow();
+        const r = this.kernel.compactWindow();
         this.onEvent({
           type: "context.window.updated",
           windowId: r.newWindowId,

@@ -9,6 +9,7 @@ import {
 } from "@openskydive/duplex-core";
 import {
   ContextWindowLedger,
+  type WindowResetSummary,
 } from "./context-window.js";
 import {
   StreamingDslParser,
@@ -203,9 +204,11 @@ export interface DuplexHookContext {
   setActiveVerbs: (verbs: readonly string[] | null) => void;
   getActiveVerbs: () => string[] | null;
   /** Dynamically registers a new DSL verb at runtime (`pi` `dynamic-tools.ts` counterpart), emitting `"verbs:registered"`. */
-  registerVerb: <TParams extends Record<string, unknown> = Record<string, unknown>>(
+  registerVerb: <TParams extends object = Record<string, unknown>>(
     spec: DuplexVerbSpec<TParams>
   ) => void;
+  /** Advances the rolling context window while preserving structured extension state via `onCompact` (`0 ms` stream stall). */
+  compactWindow: (customNote?: string) => WindowResetSummary;
 }
 
 export interface DuplexVerbExecutionContext extends DuplexHookContext {
@@ -217,7 +220,7 @@ export interface DuplexVerbExecutionContext extends DuplexHookContext {
   isStale: () => boolean;
 }
 
-export interface DuplexVerbSpec<TParams extends Record<string, unknown> = Record<string, unknown>>
+export interface DuplexVerbSpec<TParams extends object = Record<string, unknown>>
   extends CustomVerbDefinition<TParams> {
   /**
    * Concurrency mode for async `execute` (`pi` `AgentTool.executionMode` counterpart):
@@ -264,6 +267,18 @@ export type PromptMutator = (
   ctx: DuplexHookContext
 ) => string;
 
+export interface DuplexCompactEvent {
+  windowId: number;
+  usedPercent: number;
+  tokenPosition: number;
+  requestedNote?: string;
+}
+
+export type CompactMutator = (
+  event: DuplexCompactEvent,
+  ctx: DuplexHookContext
+) => string | void | undefined;
+
 export type PreemptListener = (
   event: PreemptEvent,
   ctx: DuplexHookContext
@@ -281,13 +296,18 @@ export interface DuplexExtensionAPI {
   /** Detached zero-backpressure side-channel observer (`percept` | `impulse` | `preempt` | `verb_result`). */
   tap: <K extends TapChannel>(channel: K, observer: StreamTap<K>) => void;
   /** Register a 1-line streaming DSL verb into the O(1) parser, system prompt, and EBNF grammar. */
-  registerVerb: <TParams extends Record<string, unknown> = Record<string, unknown>>(
+  registerVerb: <TParams extends object = Record<string, unknown>>(
     spec: DuplexVerbSpec<TParams>
   ) => void;
   /** Register an interactive `/command` (`pi.registerCommand` counterpart). */
   registerCommand: (name: string, spec: DuplexCommandSpec<DuplexHookContext>) => void;
+  /** Dynamically restricts active DSL verbs across EBNF logit mask & motor stream (`pi.setActiveTools` counterpart). */
+  setActiveVerbs: (verbs: readonly string[] | null) => void;
+  getActiveVerbs: () => string[] | null;
   /** Compose compact domain guidelines into the system prompt. */
   onPrompt: (mutator: PromptMutator) => void;
+  /** Zero-blocking sliding-window compaction hook (`pi` `session_before_compact` counterpart without stream stall). */
+  onCompact: (mutator: CompactMutator) => void;
   /** Synchronous cleanup hook fired immediately when causal `epoch` advances. */
   onPreempt: (listener: PreemptListener) => void;
 }
@@ -489,11 +509,32 @@ export class DuplexAgent {
         tap: reg.addTap,
         registerVerb: (spec) => this.mountVerbSpec(spec, false),
         registerCommand: reg.addCommand,
+        setActiveVerbs: (verbs) => this.setActiveVerbs(verbs),
+        getActiveVerbs: () => this.getActiveVerbs(),
         onPrompt: reg.addPromptMutator,
+        onCompact: reg.addCompactMutator,
         onPreempt: reg.addPreemptListener,
       });
     });
     return this;
+  }
+
+  /**
+   * Advances the rolling context window (`window_id++`) while synchronously collecting
+   * structured state digests from mounted `onCompact` extension hooks (`0 ms` stream stall).
+   */
+  compactWindow(customNote?: string): WindowResetSummary {
+    const evt: DuplexCompactEvent = {
+      windowId: this.ledger.windowId,
+      usedPercent: this.ledger.usedPercent,
+      tokenPosition: this.ledger.tokenPosition,
+      requestedNote: customNote,
+    };
+    const extNotes = this.kernel.runCompactMutators(evt, this.createHookContext(this.kernel.epoch));
+    const combined = [customNote?.trim(), ...extNotes].filter(Boolean).join(" | ");
+    const summary = this.ledger.resetWindow(combined || undefined);
+    this.events.emit("window:compacted", summary);
+    return summary;
   }
 
   getCommands(): DuplexCommandInfo[] {
@@ -598,6 +639,7 @@ export class DuplexAgent {
           this.mountVerbSpec(spec, true);
         }
       },
+      compactWindow: (customNote) => this.compactWindow(customNote),
     };
   }
 
