@@ -242,7 +242,6 @@ export async function handleMcpJsonRpcRequest(
                 duplexKernel: agent.getDuplexDiagnostics(),
               });
             } else if (args.action === "command") {
-              await agent.connectCurrentTab({ timeout: connectTimeoutMs });
               const cmdRes = await agent.executeCommand(String(args.command ?? ""));
               textResult = JSON.stringify({ ok: cmdRes.handled, ...cmdRes });
             } else {

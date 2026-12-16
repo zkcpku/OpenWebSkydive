@@ -1,10 +1,11 @@
 import http from "node:http";
 import { WebSocketServer } from "ws";
-import type {
-  AVASTimingSnapshot,
-  ClientToGatewayEvent,
-  DuplexDiagnostics,
-  DuplexExtension,
+import {
+  DuplexAgent,
+  type AVASTimingSnapshot,
+  type ClientToGatewayEvent,
+  type DuplexDiagnostics,
+  type DuplexExtension,
 } from "@openskydive/protocol";
 import { loadDuplexExtensions } from "./extension-loader.js";
 import { SkydiveGatewaySession } from "./session.js";
@@ -101,6 +102,7 @@ export async function startOmniGatewayServer(
     ...initialLoaded.extensions,
     ...(options.extensions ?? []),
   ];
+  const headlessKernel = new DuplexAgent({ extensions: activeExtensions });
 
   const reloadAllExtensions = async (extraExtensions?: DuplexExtension[]) => {
     const reloaded = await loadDuplexExtensions(options.extensionPaths ?? [], {
@@ -113,6 +115,7 @@ export async function startOmniGatewayServer(
       ...reloaded.extensions,
       ...(extraExtensions ?? options.extensions ?? []),
     ];
+    headlessKernel.reloadExtensions(activeExtensions);
     for (const session of sessions.values()) {
       session.reloadExtensions(activeExtensions);
     }
@@ -177,13 +180,17 @@ export async function startOmniGatewayServer(
         }
 
         if (req.method === "GET" && reqUrl.pathname === "/api/extensions") {
+          const activeDiag =
+            sessions.size > 0
+              ? Array.from(sessions.values())[sessions.size - 1].getDiagnostics()
+              : headlessKernel.diagnostics();
           sendJson(res, 200, {
             ok: true,
             loadedPaths: [...activeLoadedPaths],
-            loadedExtensions:
-              sessions.size > 0
-                ? Array.from(sessions.values())[sessions.size - 1].getDiagnostics().extensions
-                : [...activeLoadedPaths],
+            loadedExtensions: activeDiag.extensions,
+            commands: activeDiag.commands,
+            customVerbs: activeDiag.customVerbs,
+            activeVerbs: activeDiag.activeVerbs,
             activeSessions: sessions.size,
           });
           return;
@@ -199,6 +206,11 @@ export async function startOmniGatewayServer(
           const body = await readJsonBody(req);
           if (typeof body.command !== "string" || !body.command.trim()) {
             sendJson(res, 400, { ok: false, error: "Missing non-empty 'command' string" });
+            return;
+          }
+          if (!body.sessionId && sessions.size === 0) {
+            const out = await headlessKernel.executeCommand(body.command);
+            sendJson(res, 200, { ok: true, sessionId: "headless", ...out });
             return;
           }
           const target = resolveSession(body.sessionId);
@@ -321,6 +333,10 @@ export async function startOmniGatewayServer(
       return { sessionId: s.id };
     },
     executeCommand: async (command: string, sessionId?: string) => {
+      if (!sessionId && sessions.size === 0) {
+        const out = await headlessKernel.executeCommand(command);
+        return { sessionId: "headless", ...out };
+      }
       const s = resolveSession(sessionId);
       const out = await s.executeCommand(command);
       return { sessionId: s.id, ...out };

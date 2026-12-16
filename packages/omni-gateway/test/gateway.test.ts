@@ -393,6 +393,19 @@ test("MCP JSON-RPC 2.0 Server handles initialize, notifications, tools/list, ope
     assert.equal(extStatusJson.ok, true);
     assert.equal(extStatusJson.loadedPaths?.length, 1);
 
+    const extCmdResp = await handleMcpJsonRpcRequest(agent, {
+      jsonrpc: "2.0",
+      id: 215,
+      method: "tools/call",
+      params: {
+        name: "openskydive_extensions",
+        arguments: { action: "command", command: "/pins" },
+      },
+    });
+    const extCmdJson = JSON.parse((extCmdResp?.result as any)?.content?.[0]?.text ?? "{}");
+    assert.equal(extCmdJson.ok, true);
+    assert.equal(extCmdJson.name, "pins");
+
     const extReloadResp = await handleMcpJsonRpcRequest(agent, {
       jsonrpc: "2.0",
       id: 22,
@@ -732,7 +745,22 @@ test("Examples gallery: composes pin-compare, domain-reflex, flight-recorder, an
   const guidedClick = kernel.feedTokens("click 500,320\n", { groundingCaptureTs: 1200 });
   const circleUpd = guidedClick.updates.find((u) => u.op === "ready");
   assert.equal(circleUpd?.command?.kind, "circle", "Guide Mode transmuted autonomous click -> visual circle highlight");
-  assert.deepEqual(pubsubEvents, ["pin:Studio Display", "guide:true"]);
+  if (circleUpd?.command?.kind === "circle") {
+    assert.equal(circleUpd.command.cx, 500);
+    assert.equal(circleUpd.command.cy, 320);
+    assert.equal(circleUpd.command.r, 26);
+    assert.equal(circleUpd.command.scope, "drawing");
+  }
+
+  // `/guide strict` prunes EBNF logit mask via `ctx.setActiveVerbs(...)` & `/p` harmonic alias works!
+  const guideStrict = await kernel.executeCommand("/guide strict");
+  assert.match(guideStrict.output ?? "", /STRICT/);
+  assert.doesNotMatch(kernel.buildEbnfGrammar(), /click_cmd/);
+  assert.match(kernel.buildEbnfGrammar(), /pin_ext_cmd/);
+  const shortPin = kernel.feedTokens("p 400,260 : Pro Display XDR\n", { groundingCaptureTs: 1200 });
+  assert.equal(shortPin.updates.find((u) => u.op === "ready")?.command?.kind, "custom");
+
+  assert.deepEqual(pubsubEvents, ["pin:Studio Display", "guide:true", "guide:true"]);
 });
 
 

@@ -17,9 +17,10 @@ export default defineDuplexExtension((bus) => {
 
   bus.registerVerb({
     verb: "pin",
+    aliases: ["p"],
     syntax: "pin X,Y : <item_note>",
     guideline: "Pin an item on screen into comparison notes (`pins.md`) without leaving the feed.",
-    ebnfRule: '"pin " coord " : " [^\\n]+',
+    ebnfRule: '("pin " | "p ") coord " : " [^\\n]+',
     scope: "drawing",
     preview: (partialArgs, { mapCoord }) => {
       const m = partialArgs.match(/^(-?\d+)\s*,\s*(-?\d+)\s*:/);

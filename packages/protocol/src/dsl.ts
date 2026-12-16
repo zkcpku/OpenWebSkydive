@@ -20,6 +20,8 @@ export interface CustomVerbParseHelpers {
 export interface CustomVerbDefinition<TParams extends Record<string, unknown> = Record<string, unknown>> {
   /** Single-token or dot-namespaced verb keyword (e.g. `pin`, `shop.compare`). */
   verb: string;
+  /** Optional 1-token harmonic short-verb aliases (e.g. `["p"]`). */
+  aliases?: string[];
   /** Compact 1-line DSL syntax injected into the system prompt (6-12 tokens). */
   syntax: string;
   /** Optional 1-sentence usage rule for the model. */
@@ -242,19 +244,22 @@ function scanFastCoordPair(
  * without running full-line regular expressions, handling compact fused forms
  * (`move512,384`, `m512,384`, `c420,310`, `scroll-240`, `s-240`, `say:hello`).
  */
-function extractVerbAndArgs(trimmed: string): { verbLower: string; rawArgs: string } {
+export function extractVerbAndArgs(
+  trimmed: string,
+  customVerbs?: ReadonlyMap<string, CustomVerbDefinition<any>>
+): { verbLower: string; rawArgs: string } {
   const len = trimmed.length;
-  // 1-char harmonic fused short-verbs: `m512,384`, `c420,310`, `s-240`
+  // 1-char harmonic fused short-verbs: `m512,384`, `c420,310`, `s-240`, or registered 1-char custom alias
   if (len >= 2) {
     const c0Lower = trimmed.charCodeAt(0) | 32;
-    if (
-      (c0Lower === 109 || c0Lower === 99 || c0Lower === 115) &&
-      isSignOrDigit(trimmed.charCodeAt(1))
-    ) {
-      return {
-        verbLower: c0Lower === 109 ? "m" : c0Lower === 99 ? "c" : "s",
-        rawArgs: trimmed.slice(1),
-      };
+    if (c0Lower >= 97 && c0Lower <= 122 && isSignOrDigit(trimmed.charCodeAt(1))) {
+      const ch = String.fromCharCode(c0Lower);
+      if (c0Lower === 109 || c0Lower === 99 || c0Lower === 115 || customVerbs?.has(ch)) {
+        return {
+          verbLower: ch,
+          rawArgs: trimmed.slice(1),
+        };
+      }
     }
   }
   // Compact fused `move512,384` / `move+40,-10`
@@ -344,7 +349,7 @@ export function parseDslLine(rawLine: string, ctx: DslParseContext = {}): DslCom
     return null;
   }
 
-  const { verbLower, rawArgs } = extractVerbAndArgs(trimmed);
+  const { verbLower, rawArgs } = extractVerbAndArgs(trimmed, ctx.customVerbs);
 
   // 1. Custom Extension Verbs take precedence (enabling both new verbs & overrides, like `pi.registerTool`)
   const customSpec = ctx.customVerbs?.get(verbLower);
@@ -956,6 +961,82 @@ function trailingThinkTagPrefixLen(str: string, tag: string): number {
   return 0;
 }
 
+function isPreNewlineDelimiter(code: number): boolean {
+  return code === 32 || code === 9 || code === 58; // ' ', '\t', ':'
+}
+
+/**
+ * Zero-regex ASCII scanner for pre-newline cursor flight (`move`/`m`, `click`/`c`/`tap`,
+ * `double_click`/`dc`, `triple_click`, `confirm`).
+ */
+function scanBuiltInPreNewlineTarget(leading: string, ctx: DslParseContext): Point2D | null {
+  const { verbLower, rawArgs } = extractVerbAndArgs(leading);
+  if (!rawArgs) return null;
+
+  if (verbLower === "move" || verbLower === "m") {
+    const pair = scanFastCoordPair(rawArgs, 0);
+    if (
+      pair &&
+      !pair.hasSign &&
+      pair.endIdx < rawArgs.length &&
+      isPreNewlineDelimiter(rawArgs.charCodeAt(pair.endIdx))
+    ) {
+      return mapDslCoord(pair.x, pair.y, ctx);
+    }
+    return null;
+  }
+
+  if (
+    verbLower === "click" ||
+    verbLower === "c" ||
+    verbLower === "tap" ||
+    verbLower === "double_click" ||
+    verbLower === "dc" ||
+    verbLower === "triple_click"
+  ) {
+    let startIdx = 0;
+    if (verbLower === "click" || verbLower === "c" || verbLower === "tap") {
+      const lower = rawArgs.slice(0, 7).toLowerCase();
+      if (lower.startsWith("left ") || lower.startsWith("left\t")) startIdx = 5;
+      else if (lower.startsWith("right ") || lower.startsWith("right\t")) startIdx = 6;
+      else if (lower.startsWith("middle ") || lower.startsWith("middle\t")) startIdx = 7;
+    }
+    const pair = scanFastCoordPair(rawArgs, startIdx);
+    if (
+      pair &&
+      !pair.hasSign &&
+      pair.endIdx < rawArgs.length &&
+      isPreNewlineDelimiter(rawArgs.charCodeAt(pair.endIdx))
+    ) {
+      return mapDslCoord(pair.x, pair.y, ctx);
+    }
+    return null;
+  }
+
+  if (verbLower === "confirm") {
+    const dur = scanFastNumber(rawArgs, 0);
+    if (
+      !dur ||
+      dur.hasSign ||
+      dur.endIdx >= rawArgs.length ||
+      (rawArgs.charCodeAt(dur.endIdx) !== 32 && rawArgs.charCodeAt(dur.endIdx) !== 9)
+    ) {
+      return null;
+    }
+    const pair = scanFastCoordPair(rawArgs, dur.endIdx + 1);
+    if (
+      pair &&
+      !pair.hasSign &&
+      pair.endIdx < rawArgs.length &&
+      isPreNewlineDelimiter(rawArgs.charCodeAt(pair.endIdx))
+    ) {
+      return mapDslCoord(pair.x, pair.y, ctx);
+    }
+  }
+
+  return null;
+}
+
 export class StreamingDslParser {
   private lineBuffer = "";
   private openTagHoldBuf = "";
@@ -972,7 +1053,7 @@ export class StreamingDslParser {
   constructor(opts: StreamingDslParserOptions = {}) {
     if (opts.customVerbs) {
       for (const [k, v] of opts.customVerbs.entries()) {
-        this.customVerbMap.set(k.toLowerCase(), v);
+        this.indexVerbSpec(v, k);
       }
     }
     this.opts = {
@@ -983,19 +1064,39 @@ export class StreamingDslParser {
     };
   }
 
-  registerVerb(spec: CustomVerbDefinition<any>): void {
+  private indexVerbSpec(spec: CustomVerbDefinition<any>, explicitKey?: string): void {
+    if (explicitKey) {
+      this.customVerbMap.set(explicitKey.trim().toLowerCase(), spec);
+    }
     this.customVerbMap.set(spec.verb.trim().toLowerCase(), spec);
+    if (spec.aliases) {
+      for (const alias of spec.aliases) {
+        const clean = alias.trim().toLowerCase();
+        if (clean) this.customVerbMap.set(clean, spec);
+      }
+    }
+  }
+
+  registerVerb(spec: CustomVerbDefinition<any>): void {
+    this.indexVerbSpec(spec);
   }
 
   unregisterVerb(verb: string): void {
-    this.customVerbMap.delete(verb.trim().toLowerCase());
+    const key = verb.trim().toLowerCase();
+    const spec = this.customVerbMap.get(key);
+    this.customVerbMap.delete(key);
+    if (spec?.aliases) {
+      for (const alias of spec.aliases) {
+        this.customVerbMap.delete(alias.trim().toLowerCase());
+      }
+    }
   }
 
   updateContext(ctx: Partial<DslParseContext>): void {
     if (ctx.customVerbs) {
       this.customVerbMap.clear();
       for (const [k, v] of ctx.customVerbs.entries()) {
-        this.customVerbMap.set(k.toLowerCase(), v);
+        this.indexVerbSpec(v, k);
       }
     }
     Object.assign(this.opts, ctx, { customVerbs: this.customVerbMap });
@@ -1125,8 +1226,38 @@ export class StreamingDslParser {
     tabGeneration: number
   ): CommandStreamUpdate[] | null {
     const leading = this.lineBuffer.trimStart();
-    if (leading.length < 3) return null;
+    if (leading.length < 2) return null;
+
+    // 0. Custom Extension Verbs take precedence over built-ins (consistent with `parseDslLine` & `pi` tool override)
+    if (this.customVerbMap.size > 0) {
+      const { verbLower, rawArgs } = extractVerbAndArgs(leading, this.customVerbMap);
+      const customSpec = this.customVerbMap.get(verbLower);
+      if (customSpec) {
+        if (!this.activeLineId && customSpec.preview && rawArgs.length > 0) {
+          const cleanArgs = rawArgs.startsWith(":") ? rawArgs.slice(1).trimStart() : rawArgs;
+          const pt = customSpec.preview(cleanArgs, {
+            ctx: this.opts,
+            mapCoord: (x, y) => mapDslCoord(x, y, this.opts),
+          });
+          if (pt) {
+            this.activeLineId = this.allocateId();
+            return [
+              {
+                id: this.activeLineId,
+                op: "begin",
+                previewTarget: pt,
+                inputFrameCaptureTs,
+                tabGeneration,
+              },
+            ];
+          }
+        }
+        return null;
+      }
+    }
+
     const c0 = leading.charCodeAt(0) | 32; // lowercase ASCII fast check
+    if (leading.length < 3) return null;
 
     // 1. LiveTyping (`text ...` or 1-token harmonic `t ...`)
     const isShortText = c0 === 116 && leading.charCodeAt(1) === 32;
@@ -1196,48 +1327,20 @@ export class StreamingDslParser {
       return out.length > 0 ? out : null;
     }
 
-    // 3. Pre-newline speculative cursor flight (`move`/`m`, `click`/`c`/`tap`, `double_click`/`dc`, `triple_click`, `confirm`, or custom verb `preview`)
-    if (!this.activeLineId) {
-      if (c0 === 109 || c0 === 99 || c0 === 100 || c0 === 116) {
-        const preCoord = leading.match(
-          /^(?:(?:move|m)\s*|(?:click|c|tap)(?:\s+(?:left|right|middle))?\s+|(?:double_click|dc)\s+|triple_click\s+|confirm\s+\d+\s+)(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)(?:\s|:)/i
-        );
-        if (preCoord) {
-          this.activeLineId = this.allocateId();
-          const pt = mapDslCoord(Number(preCoord[1]), Number(preCoord[2]), this.opts);
-          return [
-            {
-              id: this.activeLineId,
-              op: "begin",
-              previewTarget: pt,
-              inputFrameCaptureTs,
-              tabGeneration,
-            },
-          ];
-        }
-      }
-
-      if (this.customVerbMap.size > 0) {
-        const { verbLower, rawArgs } = extractVerbAndArgs(leading);
-        const customSpec = this.customVerbMap.get(verbLower);
-        if (customSpec?.preview && rawArgs.length > 0) {
-          const pt = customSpec.preview(rawArgs, {
-            ctx: this.opts,
-            mapCoord: (x, y) => mapDslCoord(x, y, this.opts),
-          });
-          if (pt) {
-            this.activeLineId = this.allocateId();
-            return [
-              {
-                id: this.activeLineId,
-                op: "begin",
-                previewTarget: pt,
-                inputFrameCaptureTs,
-                tabGeneration,
-              },
-            ];
-          }
-        }
+    // 3. Zero-regex pre-newline cursor flight (`move`/`m`, `click`/`c`/`tap`, `double_click`/`dc`, `triple_click`, `confirm`)
+    if (!this.activeLineId && (c0 === 109 || c0 === 99 || c0 === 100 || c0 === 116)) {
+      const pt = scanBuiltInPreNewlineTarget(leading, this.opts);
+      if (pt) {
+        this.activeLineId = this.allocateId();
+        return [
+          {
+            id: this.activeLineId,
+            op: "begin",
+            previewTarget: pt,
+            inputFrameCaptureTs,
+            tabGeneration,
+          },
+        ];
       }
     }
 

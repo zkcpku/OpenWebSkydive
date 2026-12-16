@@ -27,6 +27,7 @@ import type {
 import { DisplayFrameFence } from "./fence.js";
 import {
   SKYDIVE_DSL_EBNF_GRAMMAR,
+  buildFilteredSkydiveEbnfGrammar,
   buildNackRecoveryPrompt,
   buildSkydiveBrowserSystemPrompt,
 } from "./prompt.js";
@@ -162,6 +163,7 @@ export interface VerbExecutionResult {
 
 export interface DuplexHookContext {
   readonly epoch: number;
+  readonly generation: number;
   readonly fence: DisplayFrameFence;
   readonly vfs: VirtualFileSystem;
   readonly ledger: ContextWindowLedger;
@@ -195,6 +197,9 @@ export interface DuplexHookContext {
       tabGeneration?: number;
     }
   ) => CommandStreamUpdate[];
+  /** Dynamically restricts active DSL verbs across EBNF logit mask & motor stream (`pi.setActiveTools` counterpart). */
+  setActiveVerbs: (verbs: readonly string[] | null) => void;
+  getActiveVerbs: () => string[] | null;
 }
 
 export interface DuplexVerbExecutionContext extends DuplexHookContext {
@@ -297,6 +302,7 @@ export interface DuplexAgentOptions {
   onThinkingDelta?: (delta: string) => void;
   onMotorUpdates?: (updates: CommandStreamUpdate[], epoch: number) => void;
   onTapError?: (channel: TapChannel, error: unknown, extensionName: string) => void;
+  onExtensionError?: (hook: string, error: unknown, extensionName: string) => void;
 }
 
 export interface FeedTokensResult {
@@ -316,14 +322,17 @@ export interface IngestPerceptResult {
 
 export interface DuplexDiagnostics {
   epoch: number;
+  generation: number;
   batchSeq: number;
   extensions: string[];
   customVerbs: string[];
   commands: string[];
+  activeVerbs: string[] | null;
   valveCalls: number;
   maxValveUs: number;
   meanValveUs: number;
   tapErrors: number;
+  extensionErrors: number;
   vfsDigest: string;
   windowId: number;
   windowUsedPercent: number;
@@ -362,6 +371,7 @@ export class DuplexAgent {
   private currentFrame: DuplexFramePercept | null = null;
   private recentUserIntentText = "";
   private customVerbs = new Map<string, DuplexVerbSpec<any>>();
+  private primaryCustomVerbs = new Map<string, DuplexVerbSpec<any>>();
   private macroSeq = 0;
 
   constructor(opts: DuplexAgentOptions = {}) {
@@ -376,6 +386,8 @@ export class DuplexAgent {
     this.kernel = new DuplexKernelEngine({
       onTapError: (channel, err, extName) =>
         this.opts.onTapError?.(channel as TapChannel, err, extName),
+      onExtensionError: (hook, err, extName) =>
+        this.opts.onExtensionError?.(hook, err, extName),
     });
     this.state = this.kernel.state;
     this.events = this.kernel.events;
@@ -401,6 +413,19 @@ export class DuplexAgent {
 
   get epoch(): number {
     return this.kernel.epoch;
+  }
+
+  get generation(): number {
+    return this.kernel.generation;
+  }
+
+  setActiveVerbs(verbs: readonly string[] | null): this {
+    this.kernel.setActiveVerbs(verbs);
+    return this;
+  }
+
+  getActiveVerbs(): string[] | null {
+    return this.kernel.getActiveVerbs();
   }
 
   get batchSeq(): number {
@@ -431,7 +456,16 @@ export class DuplexAgent {
           if (!key || /\s/.test(key)) {
             throw new Error(`Invalid Duplex DSL verb "${spec.verb}": verb must be a single token.`);
           }
+          this.primaryCustomVerbs.set(key, spec);
           this.customVerbs.set(key, spec);
+          if (spec.aliases) {
+            for (const alias of spec.aliases) {
+              const cleanAlias = alias.trim().toLowerCase();
+              if (cleanAlias && !/\s/.test(cleanAlias)) {
+                this.customVerbs.set(cleanAlias, spec);
+              }
+            }
+          }
           this.parser.registerVerb(spec);
         },
         registerCommand: reg.addCommand,
@@ -457,6 +491,7 @@ export class DuplexAgent {
   reloadExtensions(extensions: DuplexExtension[]): this {
     this.kernel.clearExtensions();
     this.customVerbs.clear();
+    this.primaryCustomVerbs.clear();
     this.parser.updateContext({ customVerbs: this.customVerbs });
 
     for (const ext of extensions) {
@@ -480,9 +515,14 @@ export class DuplexAgent {
     });
   }
 
-  private createHookContext(boundEpoch = this.kernel.epoch): DuplexHookContext {
+  private createHookContext(
+    boundEpoch = this.kernel.epoch,
+    boundGeneration = this.kernel.generation
+  ): DuplexHookContext {
+    const isGenStale = () => boundGeneration !== this.kernel.generation;
     return {
       epoch: boundEpoch,
+      generation: boundGeneration,
       fence: this.fence,
       vfs: this.vfs,
       ledger: this.ledger,
@@ -496,7 +536,7 @@ export class DuplexAgent {
       preempt: (reason, scope = "system", retiredFrameTs) =>
         this.preempt(reason, { scope, retiredFrameTs }),
       injectPercept: (percept, opts) => {
-        if (!opts?.allowAcrossEpochs && boundEpoch !== this.kernel.epoch) {
+        if (isGenStale() || (!opts?.allowAcrossEpochs && boundEpoch !== this.kernel.epoch)) {
           return { accepted: false, fenced: true };
         }
         const stamped =
@@ -505,12 +545,75 @@ export class DuplexAgent {
         return { accepted: res.accepted, fenced: false };
       },
       emitDsl: (dslScript, emitOpts) => {
-        if (boundEpoch !== this.kernel.epoch) {
+        if (isGenStale() || boundEpoch !== this.kernel.epoch) {
           return [];
         }
         return this.emitDsl(dslScript, emitOpts);
       },
+      setActiveVerbs: (verbs) => {
+        if (!isGenStale()) this.kernel.setActiveVerbs(verbs);
+      },
+      getActiveVerbs: () => this.kernel.getActiveVerbs(),
     };
+  }
+
+  private isStreamUpdateVerbActive(upd: CommandStreamUpdate): { active: boolean; verbName?: string } {
+    if (this.kernel.getActiveVerbs() === null) return { active: true };
+    if (upd.typingDelta !== undefined) {
+      return { active: this.kernel.isVerbActive("text", ["t"]), verbName: "text" };
+    }
+    if (upd.inkPointsDelta !== undefined) {
+      return { active: this.kernel.isVerbActive("ink", ["pen", "bg", "draw"]), verbName: "ink" };
+    }
+    const cmd = upd.command;
+    if (!cmd) return { active: true };
+    switch (cmd.kind) {
+      case "custom": {
+        const spec = this.primaryCustomVerbs.get(cmd.verb.toLowerCase());
+        return { active: this.kernel.isVerbActive(cmd.verb, spec?.aliases), verbName: cmd.verb };
+      }
+      case "move":
+        return { active: this.kernel.isVerbActive("move", ["m"]), verbName: "move" };
+      case "click":
+        return {
+          active: this.kernel.isVerbActive("click", ["c", "tap", "double_click", "dc", "triple_click"]),
+          verbName: "click",
+        };
+      case "scroll":
+        return { active: this.kernel.isVerbActive("scroll", ["s"]), verbName: "scroll" };
+      case "text":
+        return { active: this.kernel.isVerbActive("text", ["t"]), verbName: "text" };
+      case "press":
+        return { active: this.kernel.isVerbActive("press", ["k"]), verbName: "press" };
+      case "idle":
+        return { active: this.kernel.isVerbActive("idle", ["."]), verbName: "idle" };
+      case "confirm_cancel":
+        return { active: this.kernel.isVerbActive("confirm.cancel", ["confirm"]), verbName: "confirm.cancel" };
+      case "vfs":
+        return { active: this.kernel.isVerbActive("vfs", [`vfs.${cmd.op}`]), verbName: `vfs.${cmd.op}` };
+      case "vfs_patch":
+        return { active: this.kernel.isVerbActive("vfs.patch", ["vfs_patch", "vfs"]), verbName: "vfs.patch" };
+      case "task":
+        return { active: this.kernel.isVerbActive("task", [`task.${cmd.op}`]), verbName: `task.${cmd.op}` };
+      case "context":
+        return {
+          active: this.kernel.isVerbActive("context", [`context.${cmd.op}`, "newcontext"]),
+          verbName: `context.${cmd.op}`,
+        };
+      case "history":
+        return { active: this.kernel.isVerbActive("history", [`history.${cmd.op}`]), verbName: `history.${cmd.op}` };
+      case "platter":
+      case "box":
+      case "circle":
+      case "arc":
+      case "line":
+      case "label":
+      case "ink":
+      case "clear":
+        return { active: this.kernel.isVerbActive(cmd.kind, ["draw"]), verbName: cmd.kind };
+      default:
+        return { active: this.kernel.isVerbActive(cmd.kind), verbName: cmd.kind };
+    }
   }
 
   /**
@@ -697,6 +800,22 @@ export class DuplexAgent {
     for (const upd of rawUpdates) {
       if (blockedIds.has(upd.id)) continue;
 
+      const activeCheck = this.isStreamUpdateVerbActive(upd);
+      if (!activeCheck.active) {
+        blockedIds.add(upd.id);
+        const reason = `Verb "${activeCheck.verbName ?? "unknown"}" is inactive in current mode`;
+        blocked.push({ commandId: upd.id, rawLine: upd.rawLine, reason });
+        acceptedUpdates.push({
+          id: upd.id,
+          op: "cancelled",
+          rawLine: upd.rawLine,
+          inputFrameCaptureTs: upd.inputFrameCaptureTs,
+          tabGeneration: upd.tabGeneration,
+          reason,
+        });
+        continue;
+      }
+
       const impulse: DuplexImpulse = {
         epoch,
         batchSeq,
@@ -770,8 +889,9 @@ export class DuplexAgent {
     const spec = this.customVerbs.get(cmd.verb.toLowerCase());
     if (!spec?.execute) return;
 
+    const boundGeneration = this.kernel.generation;
     const startMs = Date.now();
-    const hookCtx = this.createHookContext(boundEpoch);
+    const hookCtx = this.createHookContext(boundEpoch, boundGeneration);
     const execCtx: DuplexVerbExecutionContext = {
       ...hookCtx,
       commandId: update.id,
@@ -779,11 +899,12 @@ export class DuplexAgent {
       tabGeneration: update.tabGeneration,
       isStale: () =>
         boundEpoch !== this.kernel.epoch ||
+        boundGeneration !== this.kernel.generation ||
         this.fence.check(update.inputFrameCaptureTs, update.tabGeneration).stale,
     };
 
     queueMicrotask(async () => {
-      const tapCtx = this.createHookContext(boundEpoch);
+      const tapCtx = this.createHookContext(boundEpoch, boundGeneration);
       try {
         const out = await spec.execute!(cmd.params, execCtx);
         const fenced = execCtx.isStale();
@@ -896,9 +1017,12 @@ export class DuplexAgent {
       ...overrides,
     });
 
-    if (this.customVerbs.size > 0) {
+    const activeCustomSpecs = [...this.primaryCustomVerbs.values()].filter((spec) =>
+      this.kernel.isVerbActive(spec.verb, spec.aliases)
+    );
+    if (activeCustomSpecs.length > 0) {
       const verbLines: string[] = ["", "EXTENSION DSL VERBS (1 command per line, zero JSON):"];
-      for (const spec of this.customVerbs.values()) {
+      for (const spec of activeCustomSpecs) {
         verbLines.push(
           spec.guideline ? `- \`${spec.syntax}\` — ${spec.guideline}` : `- \`${spec.syntax}\``
         );
@@ -906,44 +1030,49 @@ export class DuplexAgent {
       prompt += `\n${verbLines.join("\n")}`;
     }
 
+    const activeVerbs = this.kernel.getActiveVerbs();
+    if (activeVerbs !== null) {
+      prompt += `\n\nACTIVE VERB SCOPE: Emit ONLY [${activeVerbs.join(", ")}]. All other verbs are temporarily disabled.`;
+    }
+
     return this.kernel.applyPromptMutators(prompt, this.createHookContext(this.kernel.epoch));
   }
 
   /**
-   * Composes the guided decoding EBNF grammar including any custom extension verbs
-   * that supply an `ebnfRule`.
+   * Composes the guided decoding EBNF grammar including any active custom extension verbs
+   * and dynamically pruning inactive verb rules when `setActiveVerbs` is enabled.
    */
   buildEbnfGrammar(): string {
     const extraRules: Array<{ ruleName: string; body: string }> = [];
-    for (const spec of this.customVerbs.values()) {
-      if (spec.ebnfRule?.trim()) {
+    for (const spec of this.primaryCustomVerbs.values()) {
+      if (spec.ebnfRule?.trim() && this.kernel.isVerbActive(spec.verb, spec.aliases)) {
         const safeName = `${spec.verb.replace(/[^a-zA-Z0-9_]/g, "_")}_ext_cmd`;
         extraRules.push({ ruleName: safeName, body: spec.ebnfRule.trim() });
       }
     }
-    if (extraRules.length === 0) return SKYDIVE_DSL_EBNF_GRAMMAR;
-
-    const names = extraRules.map((r) => r.ruleName).join(" | ");
-    const patchedBase = SKYDIVE_DSL_EBNF_GRAMMAR.replace(
-      /^(line ::= .+)$/m,
-      `$1 | ${names}`
+    const hasActiveScope = this.kernel.getActiveVerbs() !== null;
+    if (!hasActiveScope && extraRules.length === 0) return SKYDIVE_DSL_EBNF_GRAMMAR;
+    return buildFilteredSkydiveEbnfGrammar(
+      hasActiveScope ? (v) => this.kernel.isVerbActive(v) : null,
+      extraRules
     );
-    const ruleLines = extraRules.map((r) => `${r.ruleName} ::= ${r.body}`).join("\n");
-    return `${patchedBase}\n${ruleLines}`;
   }
 
   diagnostics(): DuplexDiagnostics {
     const k = this.kernel.stats();
     return {
       epoch: k.epoch,
+      generation: k.generation,
       batchSeq: this.currentBatchSeq,
       extensions: k.extensions,
-      customVerbs: Array.from(this.customVerbs.keys()),
+      customVerbs: Array.from(this.primaryCustomVerbs.keys()),
       commands: k.commands,
+      activeVerbs: k.activeVerbs,
       valveCalls: k.valveCalls,
       maxValveUs: k.maxValveUs,
       meanValveUs: k.meanValveUs,
       tapErrors: k.tapErrors,
+      extensionErrors: k.extensionErrors,
       vfsDigest: this.vfs.snapshotDigest(),
       windowId: this.ledger.windowId,
       windowUsedPercent: this.ledger.usedPercent,

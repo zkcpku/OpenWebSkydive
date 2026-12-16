@@ -40,6 +40,73 @@ say_cmd ::= "say : " [^\n]+
 stop_cmd ::= ("stop" (" " [^\n]+)?) | "hangup"
 `.trim();
 
+const BUILTIN_EBNF_TERM_VERBS: ReadonlyArray<{ term: string; verbs: readonly string[] }> = [
+  { term: "move_cmd", verbs: ["move", "m"] },
+  { term: "click_cmd", verbs: ["click", "c", "tap", "double_click", "dc", "triple_click"] },
+  { term: "drag_cmd", verbs: ["drag"] },
+  { term: "angle_cmd", verbs: ["angle"] },
+  { term: "scroll_cmd", verbs: ["scroll", "s"] },
+  { term: "hold_cmd", verbs: ["hold"] },
+  { term: "release_cmd", verbs: ["release"] },
+  { term: "text_cmd", verbs: ["text", "t"] },
+  { term: "press_cmd", verbs: ["press", "k"] },
+  { term: "hotkey_cmd", verbs: ["hotkey"] },
+  { term: "select_cmd", verbs: ["select"] },
+  { term: "nav_cmd", verbs: ["goto", "back", "peek"] },
+  { term: "confirm_cmd", verbs: ["confirm", "confirm.cancel"] },
+  { term: "sync_cmd", verbs: ["sleep", "wait"] },
+  {
+    term: "draw_cmd",
+    verbs: ["draw", "platter", "box", "rect", "fill", "circle", "arc", "line", "polyline", "label", "text1", "ink", "pen", "bg", "eraser"],
+  },
+  { term: "task_cmd", verbs: ["task", "task.request", "task.title", "task.activate", "task.queue", "task.finish", "task.dismiss"] },
+  { term: "vfs_cmd", verbs: ["vfs", "vfs.write", "vfs.append", "vfs.read", "vfs.list", "vfs.search"] },
+  { term: "patch_block", verbs: ["vfs_patch", "vfs.patch"] },
+  { term: "ctx_cmd", verbs: ["context", "context.new", "context.remaining"] },
+  { term: "hist_cmd", verbs: ["history", "history.windows", "history.items"] },
+  { term: "say_cmd", verbs: ["say"] },
+  { term: '"inspect"', verbs: ["inspect"] },
+  { term: '"clear"', verbs: ["clear"] },
+  { term: '"annotations.clear"', verbs: ["clear", "annotations.clear"] },
+  { term: '"idle"', verbs: ["idle", "."] },
+  { term: '"."', verbs: ["idle", "."] },
+  { term: "stop_cmd", verbs: ["stop", "hangup"] },
+];
+
+/**
+ * Compiles the live EBNF logit mask (`line ::= ...`), dynamically pruning inactive
+ * built-in verb families when `setActiveVerbs` is active and splicing active custom verbs.
+ */
+export function buildFilteredSkydiveEbnfGrammar(
+  isVerbActive: ((verb: string) => boolean) | null,
+  extraRules: ReadonlyArray<{ ruleName: string; body: string }> = []
+): string {
+  if (!isVerbActive && extraRules.length === 0) {
+    return SKYDIVE_DSL_EBNF_GRAMMAR;
+  }
+  const activeTerms = isVerbActive
+    ? BUILTIN_EBNF_TERM_VERBS.filter((entry) => entry.verbs.some((v) => isVerbActive(v))).map((e) => e.term)
+    : BUILTIN_EBNF_TERM_VERBS.map((e) => e.term);
+  for (const r of extraRules) activeTerms.push(r.ruleName);
+  const activeSet = new Set(activeTerms);
+  const effectiveLine = activeTerms.length > 0 ? activeTerms.join(" | ") : '"idle" | "."';
+
+  const baseLines = SKYDIVE_DSL_EBNF_GRAMMAR.split("\n")
+    .map((ln) => (ln.startsWith("line ::= ") ? `line ::= ${effectiveLine}` : ln))
+    .filter((ln) => {
+      if (!isVerbActive) return true;
+      const ruleHead = ln.match(/^([a-z_]+)\s*::=/)?.[1];
+      if (!ruleHead || ruleHead === "root" || ruleHead === "think_block" || ruleHead === "line" || ruleHead === "coord") {
+        return true;
+      }
+      return activeSet.has(ruleHead);
+    });
+  for (const r of extraRules) {
+    baseLines.push(`${r.ruleName} ::= ${r.body}`);
+  }
+  return baseLines.join("\n");
+}
+
 /**
  * Stage-1 0ms Guardian safety probe (`computer.safety.started` / `finished`)
  * catching indirect prompt-injection payloads before browser execution.

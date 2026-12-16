@@ -129,7 +129,7 @@ export class SkydiveGatewaySession {
     viewportHeight: number,
     instantTyping: boolean
   ): DuplexAgent {
-    return new DuplexAgent({
+    const kernel = new DuplexAgent({
       idPrefix: "act",
       coordSpace,
       viewportWidth,
@@ -146,6 +146,13 @@ export class SkydiveGatewaySession {
         this.routeKernelUpdatesToClient(updates);
       },
     });
+    kernel.events.on("verbs:active_changed", () => {
+      this.adapter?.updateSessionInstructions?.(
+        kernel.buildSystemPrompt(),
+        kernel.buildEbnfGrammar()
+      );
+    });
+    return kernel;
   }
 
   /**

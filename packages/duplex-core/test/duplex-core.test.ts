@@ -297,3 +297,109 @@ test("Domain 3 (Stream Concurrency Torture): 1-byte chunk <think> splits & concu
   assert.equal(eventHits, 1, "Reload-safe DuplexEventBus cleaned up prior listeners (exact 1 hit)");
 });
 
+test("Domain 4 (pi Parity): Mount-Generation reload fencing, fault-isolated hooks (extensionErrors), and setActiveVerbs logit/stream scoping", async () => {
+  type Percept = { kind: "note"; text: string };
+  type Action = { kind: "read"; path: string } | { kind: "write"; path: string };
+
+  let resolveUnloadedAsyncVerb: ((p: Percept) => void) | undefined;
+  const receivedFeedback: string[] = [];
+
+  const v1Ext = defineCoreExtension<Percept, Action>((bus) => {
+    bus.name("v1:unloaded-async");
+    bus.registerVerb({
+      verb: "read",
+      aliases: ["r"],
+      syntax: "read <path>",
+      ebnfRule: '("read " | "r ") [^\\n]+',
+      parse: (rawArgs) => (rawArgs ? { action: { kind: "read", path: rawArgs } } : null),
+      execute: () =>
+        new Promise<Percept>((resolve) => {
+          resolveUnloadedAsyncVerb = resolve;
+        }),
+    });
+    bus.registerVerb({
+      verb: "write",
+      aliases: ["w"],
+      syntax: "write <path>",
+      ebnfRule: '("write " | "w ") [^\\n]+',
+      streamingDelta: true,
+      parse: (rawArgs) => (rawArgs ? { action: { kind: "write", path: rawArgs } } : null),
+    });
+    // Faulty synchronous hooks must be isolated without crashing ingest/prompt/events
+    bus.onPercept(() => {
+      throw new Error("Simulated buggy user onPercept filter");
+    });
+    bus.onPrompt(() => {
+      throw new Error("Simulated buggy user onPrompt mutator");
+    });
+    bus.events.on("boom", () => {
+      throw new Error("Simulated buggy event listener");
+    });
+  });
+
+  const watcherExt = defineCoreExtension<Percept, Action>((bus) => {
+    bus.name("watcher");
+    bus.onPercept((p) => {
+      if (p.text.startsWith("stale:")) receivedFeedback.push(p.text);
+      return p;
+    });
+  });
+
+  const bus = new DuplexBus<Percept, Action>({
+    basePrompt: "Base prompt",
+    extensions: [v1Ext, watcherExt],
+  });
+
+  // 1. Fault isolation on `onPercept`, `onPrompt`, and `events.emit`
+  const ing = bus.ingest({ kind: "note", text: "still-alive" });
+  assert.equal(ing.accepted, true);
+  assert.match(bus.buildSystemPrompt(), /Base prompt/);
+  bus.events.emit("boom");
+  assert.equal(bus.diagnostics().extensionErrors, 3);
+
+  // 2. Start async `read` in generation 1, then hot-reload WITHOUT advancing `epoch` -> generation fences stale feedback!
+  bus.feed("r README.md\n");
+  await new Promise((r) => setTimeout(r, 5));
+  assert.ok(resolveUnloadedAsyncVerb);
+  const epochBeforeReload = bus.epoch;
+  bus.reloadExtensions([watcherExt]);
+  assert.equal(bus.epoch, epochBeforeReload, "Causal epoch unchanged across /reload");
+  assert.equal(bus.generation, 2, "Mount generation advanced to 2");
+
+  resolveUnloadedAsyncVerb!({ kind: "note", text: "stale:from-unloaded-gen1" });
+  await new Promise((r) => setTimeout(r, 15));
+  assert.equal(receivedFeedback.length, 0, "Stale generation-1 async verb fenced after /reload");
+
+  // 3. Re-mount clean verbs and restrict via `setActiveVerbs(["read"])` -> prunes EBNF & gates `write` deltas/ready
+  const cleanVerbsExt = defineCoreExtension<Percept, Action>((b) => {
+    b.name("clean:verbs");
+    b.registerVerb({
+      verb: "read",
+      aliases: ["r"],
+      syntax: "read <path>",
+      ebnfRule: '("read " | "r ") [^\\n]+',
+      parse: (rawArgs) => (rawArgs ? { action: { kind: "read", path: rawArgs } } : null),
+    });
+    b.registerVerb({
+      verb: "write",
+      aliases: ["w"],
+      syntax: "write <path>",
+      ebnfRule: '("write " | "w ") [^\\n]+',
+      streamingDelta: true,
+      parse: (rawArgs) => (rawArgs ? { action: { kind: "write", path: rawArgs } } : null),
+    });
+  });
+  bus.reloadExtensions([cleanVerbsExt]);
+  bus.setActiveVerbs(["read"]);
+
+  assert.match(bus.buildEbnfGrammar(), /read_cmd/);
+  assert.doesNotMatch(bus.buildEbnfGrammar(), /write_cmd/);
+
+  const gated = bus.feed("w secret.txt\nr ok.txt\n");
+  assert.equal(gated.filter((u) => u.op === "delta").length, 0, "Inactive streaming verb leaked 0 deltas");
+  assert.ok(gated.some((u) => u.op === "cancelled" && /inactive/.test(u.reason ?? "")));
+  const okReady = gated.find((u) => u.op === "ready");
+  assert.deepEqual(okReady?.action, { kind: "read", path: "ok.txt" });
+});
+
+

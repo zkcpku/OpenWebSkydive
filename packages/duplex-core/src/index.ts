@@ -128,6 +128,7 @@ export interface DuplexCommandResult {
 
 export interface CoreBusContext<TPercept, TAction, TPreview = unknown> {
   readonly epoch: number;
+  readonly generation: number;
   readonly state: Map<string, unknown>;
   readonly events: DuplexEventBus;
   preempt: (reason: string) => CorePreemptEvent<TAction, TPreview>;
@@ -136,6 +137,9 @@ export interface CoreBusContext<TPercept, TAction, TPreview = unknown> {
     fenced: boolean;
   };
   emitDsl: (dslScript: string) => StreamActionUpdate<TAction, TPreview>[];
+  /** Restricts active verb vocabulary across EBNF logit grammar, prompt, & stream (`null` restores all). */
+  setActiveVerbs: (verbs: readonly string[] | null) => void;
+  getActiveVerbs: () => string[] | null;
 }
 
 export interface CoreEffectContext<TPercept, TAction, TPreview = unknown>
@@ -372,6 +376,7 @@ export class PrefixVerbStreamParser<TAction, TPreview = unknown> {
           if (!this.activeId) {
             out.push({
               update: { id, op: "begin", epoch, rawLine: trimmed, preview: parsed.preview },
+              spec: parsed.spec,
             });
           }
           out.push({
@@ -415,7 +420,10 @@ export class PrefixVerbStreamParser<TAction, TPreview = unknown> {
 
   private trySpeculative(
     epoch: number
-  ): Array<{ update: StreamActionUpdate<TAction, TPreview> }> | null {
+  ): Array<{
+    update: StreamActionUpdate<TAction, TPreview>;
+    spec?: CoreVerbSpec<TAction, any, TPreview, any>;
+  }> | null {
     const leading = this.lineBuf.trimStart();
     if (leading.length < 2) return null;
     const { verbLower, rawArgs } = splitVerbHead(leading);
@@ -424,15 +432,18 @@ export class PrefixVerbStreamParser<TAction, TPreview = unknown> {
     if (!spec) return null;
 
     if (spec.streamingDelta) {
-      const out: Array<{ update: StreamActionUpdate<TAction, TPreview> }> = [];
+      const out: Array<{
+        update: StreamActionUpdate<TAction, TPreview>;
+        spec?: CoreVerbSpec<TAction, any, TPreview, any>;
+      }> = [];
       if (!this.activeId) {
         this.activeId = `${this.idPrefix}_${++this.seq}`;
-        out.push({ update: { id: this.activeId, op: "begin", epoch } });
+        out.push({ update: { id: this.activeId, op: "begin", epoch }, spec });
       }
       if (rawArgs.length > this.emittedDeltaLen) {
         const delta = rawArgs.slice(this.emittedDeltaLen);
         this.emittedDeltaLen = rawArgs.length;
-        out.push({ update: { id: this.activeId, op: "delta", epoch, delta } });
+        out.push({ update: { id: this.activeId, op: "delta", epoch, delta }, spec });
       }
       return out.length > 0 ? out : null;
     }
@@ -441,7 +452,7 @@ export class PrefixVerbStreamParser<TAction, TPreview = unknown> {
       const pt = spec.preview(rawArgs);
       if (pt !== null && pt !== undefined) {
         this.activeId = `${this.idPrefix}_${++this.seq}`;
-        return [{ update: { id: this.activeId, op: "begin", epoch, preview: pt } }];
+        return [{ update: { id: this.activeId, op: "begin", epoch, preview: pt }, spec }];
       }
     }
     return null;
@@ -480,16 +491,20 @@ export class PrefixVerbStreamParser<TAction, TPreview = unknown> {
 
 export interface DuplexKernelEngineOptions {
   onTapError?: (channel: string, error: unknown, extensionName: string) => void;
+  onExtensionError?: (hook: string, error: unknown, extensionName: string) => void;
 }
 
 export interface DuplexKernelStats {
   epoch: number;
+  generation: number;
   extensions: string[];
   commands: string[];
+  activeVerbs: string[] | null;
   valveCalls: number;
   meanValveUs: number;
   maxValveUs: number;
   tapErrors: number;
+  extensionErrors: number;
 }
 
 /**
@@ -513,12 +528,14 @@ export class DuplexKernelEngine<
   TContext
 > {
   private currentEpoch = 1;
+  private currentGeneration = 1;
   readonly state = new Map<string, unknown>();
   readonly events: DuplexEventBus;
 
   private readonly eventMap = new Map<string, Set<(payload: any) => void>>();
   private extensionEventCleanups: Array<() => void> = [];
   private extensionNames: string[] = [];
+  private activeVerbSet: Set<string> | null = null;
   private filters: Array<{
     ext: string;
     fn: (percept: TPercept, ctx: TContext) => TPercept | null | undefined;
@@ -549,6 +566,7 @@ export class DuplexKernelEngine<
   private totalValveUs = 0;
   private maxValveUs = 0;
   private tapErrors = 0;
+  private extensionErrors = 0;
   private readonly opts: DuplexKernelEngineOptions;
 
   constructor(opts: DuplexKernelEngineOptions = {}) {
@@ -569,7 +587,12 @@ export class DuplexKernelEngine<
         const set = this.eventMap.get(event);
         if (!set) return;
         for (const fn of [...set]) {
-          fn(payload);
+          try {
+            fn(payload);
+          } catch (err) {
+            this.extensionErrors += 1;
+            this.opts.onExtensionError?.(`events:${event}`, err, "event_bus");
+          }
         }
       },
     };
@@ -579,10 +602,44 @@ export class DuplexKernelEngine<
     return this.currentEpoch;
   }
 
+  /** Monotonic extension mount generation (advances on `/reload`, fencing stale extension callbacks). */
+  get generation(): number {
+    return this.currentGeneration;
+  }
+
   advanceEpoch(): { previousEpoch: number; epoch: number } {
     const previousEpoch = this.currentEpoch;
     this.currentEpoch += 1;
     return { previousEpoch, epoch: this.currentEpoch };
+  }
+
+  setActiveVerbs(verbs: readonly string[] | null): void {
+    if (verbs === null) {
+      this.activeVerbSet = null;
+    } else {
+      const next = new Set<string>();
+      for (const v of verbs) {
+        const clean = v.trim().toLowerCase();
+        if (clean) next.add(clean);
+      }
+      this.activeVerbSet = next;
+    }
+    this.events.emit("verbs:active_changed", this.getActiveVerbs());
+  }
+
+  getActiveVerbs(): string[] | null {
+    return this.activeVerbSet ? [...this.activeVerbSet] : null;
+  }
+
+  isVerbActive(verb: string, aliases?: readonly string[]): boolean {
+    if (this.activeVerbSet === null) return true;
+    if (this.activeVerbSet.has(verb.trim().toLowerCase())) return true;
+    if (aliases) {
+      for (const a of aliases) {
+        if (this.activeVerbSet.has(a.trim().toLowerCase())) return true;
+      }
+    }
+    return false;
   }
 
   mountExtension(
@@ -637,6 +694,7 @@ export class DuplexKernelEngine<
   }
 
   clearExtensions(): void {
+    this.currentGeneration += 1;
     for (const off of this.extensionEventCleanups) off();
     this.extensionEventCleanups = [];
     this.extensionNames = [];
@@ -678,9 +736,14 @@ export class DuplexKernelEngine<
   ): { accepted: boolean; percept: TPercept | null; droppedBy?: string } {
     let cur: TPercept | null = percept;
     for (const f of this.filters) {
-      const next = f.fn(cur, ctx);
-      if (next === null) return { accepted: false, percept: null, droppedBy: f.ext };
-      if (next !== undefined) cur = next;
+      try {
+        const next = f.fn(cur, ctx);
+        if (next === null) return { accepted: false, percept: null, droppedBy: f.ext };
+        if (next !== undefined) cur = next;
+      } catch (err) {
+        this.extensionErrors += 1;
+        this.opts.onExtensionError?.("onPercept", err, f.ext);
+      }
     }
     if (cur === null || cur === undefined) {
       return { accepted: false, percept: null };
@@ -746,27 +809,40 @@ export class DuplexKernelEngine<
   applyPromptMutators(prompt: string, ctx: TContext): string {
     let out = prompt;
     for (const m of this.promptMutators) {
-      out = m.fn(out, ctx);
+      try {
+        out = m.fn(out, ctx);
+      } catch (err) {
+        this.extensionErrors += 1;
+        this.opts.onExtensionError?.("onPrompt", err, m.ext);
+      }
     }
     return out;
   }
 
   notifyPreempt(evt: TPreempt, ctx: TContext): void {
     for (const l of this.preemptListeners) {
-      l.fn(evt, ctx);
+      try {
+        l.fn(evt, ctx);
+      } catch (err) {
+        this.extensionErrors += 1;
+        this.opts.onExtensionError?.("onPreempt", err, l.ext);
+      }
     }
   }
 
   stats(): DuplexKernelStats {
     return {
       epoch: this.currentEpoch,
+      generation: this.currentGeneration,
       extensions: [...this.extensionNames],
       commands: [...this.commands.keys()],
+      activeVerbs: this.getActiveVerbs(),
       valveCalls: this.valveCalls,
       meanValveUs:
         this.valveCalls > 0 ? Number((this.totalValveUs / this.valveCalls).toFixed(2)) : 0,
       maxValveUs: Number(this.maxValveUs.toFixed(2)),
       tapErrors: this.tapErrors,
+      extensionErrors: this.extensionErrors,
     };
   }
 }
@@ -778,6 +854,7 @@ export interface DuplexBusOptions<TPercept, TAction, TPreview = unknown> {
   extensions?: CoreExtension<TPercept, TAction, TPreview>[];
   onActionUpdates?: (updates: StreamActionUpdate<TAction, TPreview>[], epoch: number) => void;
   onTapError?: (channel: CoreTapChannel, error: unknown, extensionName: string) => void;
+  onExtensionError?: (hook: string, error: unknown, extensionName: string) => void;
 }
 
 export interface DuplexBusDiagnostics extends DuplexKernelStats {
@@ -809,6 +886,7 @@ export class DuplexBus<TPercept, TAction, TPreview = unknown> {
     this.opts = opts;
     this.kernel = new DuplexKernelEngine({
       onTapError: (ch, err, ext) => opts.onTapError?.(ch as CoreTapChannel, err, ext),
+      onExtensionError: opts.onExtensionError,
     });
     this.state = this.kernel.state;
     this.events = this.kernel.events;
@@ -820,6 +898,19 @@ export class DuplexBus<TPercept, TAction, TPreview = unknown> {
 
   get epoch(): number {
     return this.kernel.epoch;
+  }
+
+  get generation(): number {
+    return this.kernel.generation;
+  }
+
+  setActiveVerbs(verbs: readonly string[] | null): this {
+    this.kernel.setActiveVerbs(verbs);
+    return this;
+  }
+
+  getActiveVerbs(): string[] | null {
+    return this.kernel.getActiveVerbs();
   }
 
   use(ext: CoreExtension<TPercept, TAction, TPreview>, fallbackName?: string): this {
@@ -858,23 +949,32 @@ export class DuplexBus<TPercept, TAction, TPreview = unknown> {
     return this;
   }
 
-  private createContext(boundEpoch: number): CoreBusContext<TPercept, TAction, TPreview> {
+  private createContext(
+    boundEpoch: number,
+    boundGeneration = this.kernel.generation
+  ): CoreBusContext<TPercept, TAction, TPreview> {
+    const isGenerationStale = () => boundGeneration !== this.kernel.generation;
     return {
       epoch: boundEpoch,
+      generation: boundGeneration,
       state: this.state,
       events: this.events,
       preempt: (reason) => this.preempt(reason),
       injectPercept: (percept, opts) => {
-        if (!opts?.allowAcrossEpochs && boundEpoch !== this.kernel.epoch) {
+        if (isGenerationStale() || (!opts?.allowAcrossEpochs && boundEpoch !== this.kernel.epoch)) {
           return { accepted: false, fenced: true };
         }
         const res = this.ingest(percept);
         return { accepted: res.accepted, fenced: false };
       },
       emitDsl: (dslScript) => {
-        if (boundEpoch !== this.kernel.epoch) return [];
+        if (isGenerationStale() || boundEpoch !== this.kernel.epoch) return [];
         return this.emitDsl(dslScript, { sourceEpoch: boundEpoch });
       },
+      setActiveVerbs: (verbs) => {
+        if (!isGenerationStale()) this.kernel.setActiveVerbs(verbs);
+      },
+      getActiveVerbs: () => this.kernel.getActiveVerbs(),
     };
   }
 
@@ -940,6 +1040,19 @@ export class DuplexBus<TPercept, TAction, TPreview = unknown> {
 
     for (const item of items) {
       if (blockedIds.has(item.update.id)) continue;
+
+      if (item.spec && !this.kernel.isVerbActive(item.spec.verb, item.spec.aliases)) {
+        blockedIds.add(item.update.id);
+        accepted.push({
+          id: item.update.id,
+          op: "cancelled",
+          epoch,
+          rawLine: item.update.rawLine,
+          reason: `Verb "${item.spec.verb}" is inactive in current mode`,
+        });
+        continue;
+      }
+
       const impulse: CoreImpulse<TAction, TPreview> = {
         epoch,
         seq: ++this.impulseSeq,
@@ -976,14 +1089,16 @@ export class DuplexBus<TPercept, TAction, TPreview = unknown> {
       if (impulse.update.op === "ready" && item.spec?.execute) {
         const spec = item.spec;
         const boundEpoch = epoch;
+        const boundGeneration = this.kernel.generation;
         const startMs = Date.now();
         const effectCtx: CoreEffectContext<TPercept, TAction, TPreview> = {
-          ...this.createContext(boundEpoch),
+          ...this.createContext(boundEpoch, boundGeneration),
           actionId: impulse.update.id,
-          isStale: () => boundEpoch !== this.kernel.epoch,
+          isStale: () =>
+            boundEpoch !== this.kernel.epoch || boundGeneration !== this.kernel.generation,
         };
         queueMicrotask(async () => {
-          const tapCtx = this.createContext(boundEpoch);
+          const tapCtx = this.createContext(boundEpoch, boundGeneration);
           try {
             const feedback = await spec.execute!(item.params ?? {}, effectCtx);
             const fenced = effectCtx.isStale();
@@ -1038,9 +1153,12 @@ export class DuplexBus<TPercept, TAction, TPreview = unknown> {
 
   buildSystemPrompt(baseOverride?: string): string {
     let prompt = baseOverride ?? this.opts.basePrompt ?? "";
-    if (this.verbSpecs.size > 0) {
+    const activeSpecs = [...this.verbSpecs.values()].filter((s) =>
+      this.kernel.isVerbActive(s.verb, s.aliases)
+    );
+    if (activeSpecs.length > 0) {
       const lines = ["DSL VERBS (1 command per line, zero JSON):"];
-      for (const s of this.verbSpecs.values()) {
+      for (const s of activeSpecs) {
         lines.push(s.guideline ? `- \`${s.syntax}\` — ${s.guideline}` : `- \`${s.syntax}\``);
       }
       prompt = prompt ? `${prompt}\n\n${lines.join("\n")}` : lines.join("\n");
@@ -1051,7 +1169,7 @@ export class DuplexBus<TPercept, TAction, TPreview = unknown> {
   buildEbnfGrammar(): string {
     const rules: Array<{ name: string; body: string }> = [];
     for (const s of this.verbSpecs.values()) {
-      if (s.ebnfRule?.trim()) {
+      if (s.ebnfRule?.trim() && this.kernel.isVerbActive(s.verb, s.aliases)) {
         rules.push({
           name: `${s.verb.replace(/[^a-zA-Z0-9_]/g, "_")}_cmd`,
           body: s.ebnfRule.trim(),

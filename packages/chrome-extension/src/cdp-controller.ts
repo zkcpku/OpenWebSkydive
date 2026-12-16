@@ -1643,7 +1643,7 @@ export class CdpTabController {
             clickCount: 1,
           });
 
-          for (let attempt = 0; attempt < 4; attempt++) {
+          for (let attempt = 0; attempt < 8; attempt++) {
             await new Promise((r) => setTimeout(r, 35));
             const optRes = await this.sendCdp<any>("Runtime.evaluate", {
               returnByValue: true,
@@ -1982,7 +1982,7 @@ export class CdpTabController {
    */
   private async captureAndEmitPrunedAXDiff(fullSnapshot = false): Promise<void> {
     const domMeta = await this.sendCdp<{
-      result?: { value?: { selectedText: string; fallbackTree: RawAXNode } };
+      result?: { value?: { cssW?: number; cssH?: number; selectedText: string; fallbackTree: RawAXNode } };
     }>("Runtime.evaluate", {
       returnByValue: true,
       expression: `(() => {
@@ -2085,6 +2085,8 @@ export class CdpTabController {
           };
         }
         return {
+          cssW: Math.round(window.innerWidth || 0),
+          cssH: Math.round(window.innerHeight || 0),
           selectedText: sel,
           fallbackTree: walk(document.body, 0, 0, 0) || { nodeId: "root", role: "WebArea", name: document.title, children: [] }
         };
@@ -2092,6 +2094,13 @@ export class CdpTabController {
     });
 
     const val = domMeta?.result?.value;
+    if (val && typeof val.cssW === "number" && typeof val.cssH === "number" && val.cssW > 0 && val.cssH > 0) {
+      if (val.cssW !== this.latestCssViewport.width || val.cssH !== this.latestCssViewport.height) {
+        this.latestCssViewport = { width: val.cssW, height: val.cssH };
+        const { maxWidth, maxHeight } = this.computeVisionScaleParams(val.cssW, val.cssH);
+        this.latestFrameImageSize = { width: maxWidth, height: maxHeight };
+      }
+    }
     const rawRoot: RawAXNode | null = val?.fallbackTree ?? null;
 
     // Scale CSS bounds into current frame image coordinates so `@(x,y)` matches DSL coordinate space!

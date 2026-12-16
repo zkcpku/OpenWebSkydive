@@ -585,4 +585,110 @@ test("Bidirectional Sensory-Motor Verb (`ctx.emitDsl`): emits valve-checked visu
   assert.deepEqual(readyCommands, ["custom", "circle", "label", "text:price < $200"]);
 });
 
+test("Custom Verb 1-token Harmonic Aliases, Built-in Override Precedence, Reload-Generation Fencing, and setActiveVerbs EBNF Masking", async () => {
+  let resolvePreReloadVerb: ((out: string) => void) | undefined;
+  const feedbackLog: string[] = [];
+
+  const aliasAndOverrideExt = defineDuplexExtension((bus) => {
+    bus.name("test:alias-and-override");
+
+    // 1. Custom verb with 1-token harmonic alias `p` (`p 320,480 : note` or `p320,480 : note`)
+    bus.registerVerb<{ x: number; y: number; note: string }>({
+      verb: "pin",
+      aliases: ["p"],
+      syntax: "pin|p X,Y : <note>",
+      ebnfRule: '("pin " | "p ") coord " : " [^\\n]+',
+      preview: (partialArgs, { mapCoord }) => {
+        const m = partialArgs.match(/^(-?\d+)\s*,\s*(-?\d+)\s*:/);
+        return m ? mapCoord(Number(m[1]), Number(m[2])) : null;
+      },
+      parse: (rawArgs, { mapCoord }) => {
+        const m = rawArgs.match(/^(-?\d+)\s*,\s*(-?\d+)\s*:\s*(.+)$/);
+        if (!m) return null;
+        const pt = mapCoord(Number(m[1]), Number(m[2]));
+        return { params: { x: pt.x, y: pt.y, note: m[3].trim() }, previewTarget: pt };
+      },
+      execute: () =>
+        new Promise<string>((resolve) => {
+          resolvePreReloadVerb = resolve;
+        }),
+    });
+
+    // 2. Override built-in `click` (`pi` `tool-override.ts` counterpart) including speculative `preview`!
+    bus.registerVerb<{ x: number; y: number; audited: boolean }>({
+      verb: "click",
+      syntax: "click X,Y",
+      preview: (partialArgs, { mapCoord }) => {
+        const m = partialArgs.match(/^(\d+),(\d+)\s/);
+        return m ? mapCoord(Number(m[1]) + 10, Number(m[2]) + 10) : null;
+      },
+      parse: (rawArgs, { mapCoord }) => {
+        const m = rawArgs.match(/^(\d+),(\d+)$/);
+        if (!m) return null;
+        const pt = mapCoord(Number(m[1]), Number(m[2]));
+        return { params: { x: pt.x, y: pt.y, audited: true }, previewTarget: pt };
+      },
+    });
+  });
+
+  const observerExt = defineDuplexExtension((bus) => {
+    bus.name("test:observer");
+    bus.tap("percept", (p) => {
+      if (p.kind === "feedback") feedbackLog.push(`${p.source}:${p.text}`);
+    });
+  });
+
+  const agent = new DuplexAgent({
+    coordSpace: "pixel",
+    viewportWidth: 1280,
+    viewportHeight: 800,
+    extensions: [aliasAndOverrideExt, observerExt],
+  });
+
+  // 1-token alias `p` triggers pre-newline `begin` AND `custom` verb `pin`!
+  const preAlias = agent.feedTokens("p 320,480 :", { groundingCaptureTs: 1000 });
+  assert.equal(preAlias.updates[0]?.op, "begin");
+  assert.deepEqual(preAlias.updates[0]?.previewTarget, { x: 320, y: 480 });
+  const readyAlias = agent.feedTokens(" M4 Max\n", { groundingCaptureTs: 1000 });
+  assert.equal(readyAlias.updates[0]?.command?.kind, "custom");
+  if (readyAlias.updates[0]?.command?.kind === "custom") {
+    assert.equal(readyAlias.updates[0].command.verb, "pin");
+    assert.equal(readyAlias.updates[0].command.params.note, "M4 Max");
+  }
+
+  // Overridden `click` uses custom `preview` (+10,+10 offset) & custom `parse` instead of built-in `click`!
+  const preOverride = agent.feedTokens("click 100,200 ", { groundingCaptureTs: 1000 });
+  assert.deepEqual(preOverride.updates[0]?.previewTarget, { x: 110, y: 210 });
+  const readyOverride = agent.feedTokens("\n", { groundingCaptureTs: 1000 });
+  assert.equal(readyOverride.updates[0]?.command?.kind, "custom");
+
+  // Reload extensions BEFORE `pin`'s async `execute` finishes (same `epoch`, new `generation`) -> fenced!
+  await new Promise((r) => setTimeout(r, 5));
+  assert.ok(resolvePreReloadVerb);
+  const sameEpoch = agent.epoch;
+  agent.reloadExtensions([observerExt]);
+  assert.equal(agent.epoch, sameEpoch);
+  assert.equal(agent.generation, 2);
+  resolvePreReloadVerb!("stale feedback from unloaded extension");
+  await new Promise((r) => setTimeout(r, 15));
+  assert.equal(feedbackLog.length, 0, "Mount-generation fenced unloaded extension feedback across /reload");
+
+  // `setActiveVerbs` prunes EBNF `line ::=` logit mask and gates inactive verbs in O(1)
+  agent.setActiveVerbs(["move", "circle", "idle"]);
+  const restrictedEbnf = agent.buildEbnfGrammar();
+  assert.match(restrictedEbnf, /^line ::= move_cmd \| draw_cmd \| "idle" \| "\."$/m);
+  assert.doesNotMatch(restrictedEbnf, /^line ::= .*click_cmd/m);
+
+  const gatedStream = agent.feedTokens("click 400,300\nt secret\nm 200,150\n.\n", {
+    groundingCaptureTs: 1000,
+  });
+  const cancelledVerbs = gatedStream.updates.filter((u) => u.op === "cancelled");
+  assert.equal(cancelledVerbs.length, 2, "Inactive click & text gated on stream");
+  const passedKinds = gatedStream.updates
+    .filter((u) => u.op === "ready")
+    .map((u) => u.command?.kind);
+  assert.deepEqual(passedKinds, ["move", "idle"]);
+});
+
+
 
