@@ -111,6 +111,21 @@ export const OPENSKYDIVE_MCP_TOOLS = [
       },
     },
   },
+  {
+    name: "openskydive_extensions",
+    description:
+      "Inspect or hot-reload Full-Duplex `DuplexExtension` plugins, custom DSL verbs, and causal epoch telemetry.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        action: {
+          type: "string",
+          enum: ["status", "reload"],
+          description: "Inspect mounted extensions & kernel diagnostics ('status') or hot-reload ('reload')",
+        },
+      },
+    },
+  },
 ] as const;
 
 /**
@@ -158,7 +173,7 @@ export async function handleMcpJsonRpcRequest(
         const toolName = String(req.params?.name ?? "");
         const args = (req.params?.arguments ?? {}) as Record<string, any>;
 
-        if (toolName !== "openskydive_preempt") {
+        if (toolName !== "openskydive_preempt" && toolName !== "openskydive_extensions") {
           await agent.connectCurrentTab({ timeout: connectTimeoutMs });
         }
 
@@ -212,6 +227,24 @@ export async function handleMcpJsonRpcRequest(
             textResult = JSON.stringify({ ok });
             break;
           }
+          case "openskydive_extensions": {
+            await agent.start();
+            if (args.action === "reload") {
+              const reloaded = await agent.reloadExtensions();
+              textResult = JSON.stringify({
+                ok: true,
+                ...reloaded,
+                duplexKernel: agent.getDuplexDiagnostics(),
+              });
+            } else {
+              textResult = JSON.stringify({
+                ok: true,
+                loadedPaths: agent.loadedExtensionPaths(),
+                duplexKernel: agent.getDuplexDiagnostics(),
+              });
+            }
+            break;
+          }
           default:
             return {
               jsonrpc: "2.0",
@@ -252,8 +285,12 @@ export async function handleMcpJsonRpcRequest(
  * Starts the standard newline-delimited JSON-RPC 2.0 MCP Server on `process.stdin` / `process.stdout`
  * (logging diagnostic status solely to `process.stderr` per MCP stdio specification).
  */
-export async function startOpenSkydiveMcpStdioServer(port = 8787, host = "127.0.0.1"): Promise<void> {
-  const agent = new AgentOverChromeBridge({ port, host });
+export async function startOpenSkydiveMcpStdioServer(
+  port = 8787,
+  host = "127.0.0.1",
+  extensionPaths?: string[]
+): Promise<void> {
+  const agent = new AgentOverChromeBridge({ port, host, extensionPaths });
   const wsUrl = await agent.start();
   process.stderr.write(`[OpenSkydive MCP] Bridge listening on ${wsUrl} (stdio JSON-RPC 2.0 ready)\n`);
 

@@ -24,14 +24,16 @@ function readSingleFlag(flag: string): string | undefined {
   return idx >= 0 && idx + 1 < args.length ? args[idx + 1] : undefined;
 }
 
+const cliExtensionPaths = collectFlagValues(["-e", "--extension"]);
+
 if (subcmd === "mcp") {
   const port = Number(readSingleFlag("--port") || process.env.PORT || 8787);
   const host = readSingleFlag("--host") || process.env.HOST || "127.0.0.1";
-  await startOpenSkydiveMcpStdioServer(port, host);
+  await startOpenSkydiveMcpStdioServer(port, host, cliExtensionPaths);
 } else if (subcmd === "run") {
   const workflowPath = args[1];
   if (!workflowPath) {
-    console.error("Usage: openskydive-gateway run <workflow.yaml|json> [--port 8787] [--output report.json]");
+    console.error("Usage: openskydive-gateway run <workflow.yaml|json> [--port 8787] [--output report.json] [-e ext.mjs]");
     process.exit(1);
   }
 
@@ -41,7 +43,12 @@ if (subcmd === "mcp") {
   const outPath = readSingleFlag("--output");
 
   const workflow = loadMidsceneWorkflowFile(workflowPath);
-  const agent = new AgentOverChromeBridge({ port, host, serverListeningTimeout: connectTimeoutMs });
+  const agent = new AgentOverChromeBridge({
+    port,
+    host,
+    serverListeningTimeout: connectTimeoutMs,
+    extensionPaths: cliExtensionPaths,
+  });
   const wsUrl = await agent.start();
   console.log(`[OpenSkydive CLI] Waiting for Chrome Extension Gateway Bridge on ${wsUrl} ...`);
 

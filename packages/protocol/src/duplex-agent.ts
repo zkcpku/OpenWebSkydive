@@ -3,7 +3,6 @@ import {
 } from "./context-window.js";
 import {
   StreamingDslParser,
-  parseDslLine,
   type CustomVerbDefinition,
 } from "./dsl.js";
 import type {
@@ -181,7 +180,11 @@ export interface DuplexHookContext {
    */
   emitDsl: (
     dslScript: string,
-    opts?: { coordSpace?: CoordinateSpace }
+    opts?: {
+      coordSpace?: CoordinateSpace;
+      groundingCaptureTs?: number;
+      tabGeneration?: number;
+    }
   ) => CommandStreamUpdate[];
 }
 
@@ -527,40 +530,49 @@ export class DuplexAgent {
         if (boundEpoch !== this.currentEpoch) {
           return [];
         }
-        const captureTs = this.currentFrame?.captureTs ?? Date.now();
-        const tabGen = this.currentFrame?.tabGeneration ?? this.fence.tabGeneration;
-        if (this.fence.check(captureTs, tabGen).stale) {
-          return [];
-        }
-        const parseCtx = {
-          coordSpace: emitOpts?.coordSpace ?? this.opts.coordSpace ?? "norm1000",
-          viewportWidth: this.currentFrame?.width ?? this.opts.viewportWidth ?? 1280,
-          viewportHeight: this.currentFrame?.height ?? this.opts.viewportHeight ?? 800,
-          customVerbs: this.customVerbs,
-        };
-        const rawUpdates: CommandStreamUpdate[] = [];
-        for (const rawLine of dslScript.split(/\r?\n/)) {
-          const trimmed = rawLine.trim();
-          if (!trimmed) continue;
-          const cmd = parseDslLine(rawLine, parseCtx);
-          if (!cmd) continue;
-          rawUpdates.push({
-            id: `${this.opts.idPrefix ?? "act"}_ext_${++this.macroSeq}`,
-            op: "ready",
-            rawLine: trimmed,
-            command: cmd,
-            inputFrameCaptureTs: captureTs,
-            tabGeneration: tabGen,
-          });
-        }
-        if (rawUpdates.length === 0) return [];
-        const res = this.processParsedUpdates(rawUpdates);
-        if (res.updates.length > 0) {
-          this.opts.onMotorUpdates?.(res.updates, boundEpoch);
-        }
-        return res.updates;
+        return this.emitDsl(dslScript, emitOpts);
       },
     };
+  }
+
+  /**
+   * Parses and dispatches a DSL script directly onto `S_out(t)`, passing every
+   * command through registered `customVerbs` and synchronous `onImpulse` valves.
+   */
+  emitDsl(
+    dslScript: string,
+    opts?: {
+      coordSpace?: CoordinateSpace;
+      groundingCaptureTs?: number;
+      tabGeneration?: number;
+      invokeOnMotorUpdates?: boolean;
+    }
+  ): CommandStreamUpdate[] {
+    const boundEpoch = this.currentEpoch;
+    const captureTs = opts?.groundingCaptureTs ?? this.currentFrame?.captureTs ?? Date.now();
+    const tabGen = opts?.tabGeneration ?? this.currentFrame?.tabGeneration ?? this.fence.tabGeneration;
+    if (this.fence.check(captureTs, tabGen).stale) {
+      return [];
+    }
+    const macroParser = new StreamingDslParser({
+      idPrefix: `${this.opts.idPrefix ?? "act"}_ext_${++this.macroSeq}`,
+      coordSpace: opts?.coordSpace ?? this.opts.coordSpace ?? "norm1000",
+      viewportWidth: this.currentFrame?.width ?? this.opts.viewportWidth ?? 1280,
+      viewportHeight: this.currentFrame?.height ?? this.opts.viewportHeight ?? 800,
+      enableLiveTyping: this.opts.instantTyping !== false,
+      customVerbs: this.customVerbs,
+    });
+    const normalized = dslScript.endsWith("\n") ? dslScript : `${dslScript}\n`;
+    const rawUpdates = [
+      ...macroParser.feed(normalized, captureTs, tabGen),
+      ...macroParser.flush(captureTs, tabGen),
+    ];
+    if (rawUpdates.length === 0) return [];
+    const res = this.processParsedUpdates(rawUpdates);
+    if (res.updates.length > 0 && opts?.invokeOnMotorUpdates !== false) {
+      this.opts.onMotorUpdates?.(res.updates, boundEpoch);
+    }
+    return res.updates;
   }
 
   private emitTap<K extends TapChannel>(channel: K, payload: TapEventMap[K], epoch: number): void {

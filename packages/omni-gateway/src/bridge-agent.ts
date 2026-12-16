@@ -1,3 +1,4 @@
+import type { DuplexDiagnostics, DuplexExtension } from "@openskydive/protocol";
 import {
   startOmniGatewayServer,
   type BridgeSessionSummary,
@@ -13,6 +14,12 @@ export interface AgentOverChromeBridgeOptions {
   allowRemoteAccess?: boolean;
   /** Default timeout in ms when waiting for Chrome Extension connection (default: 30000). */
   serverListeningTimeout?: number;
+  /** In-memory `DuplexExtension` plugins mounted onto every connected browser session. */
+  extensions?: DuplexExtension[];
+  /** File paths to `.mjs` / `.js` `DuplexExtension` modules (`-e ./ext.mjs`). */
+  extensionPaths?: string[];
+  /** Auto-discover `.openskydive/extensions/*.{mjs,js}` in `cwd` (default: true). */
+  autoDiscoverExtensions?: boolean;
 }
 
 export interface LocatedAXTarget {
@@ -54,7 +61,16 @@ export interface AiWaitForOptions {
  * at Skydive speed (~15ms/click, 9-step pruned AXTree, Dual-Cursor overlays).
  */
 export class AgentOverChromeBridge {
-  private opts: Required<AgentOverChromeBridgeOptions>;
+  private opts: Required<
+    Pick<
+      AgentOverChromeBridgeOptions,
+      "port" | "host" | "allowRemoteAccess" | "serverListeningTimeout"
+    >
+  > &
+    Pick<
+      AgentOverChromeBridgeOptions,
+      "extensions" | "extensionPaths" | "autoDiscoverExtensions"
+    >;
   private server: GatewayServerHandle | null = null;
   private boundSessionId: string | null = null;
 
@@ -65,6 +81,9 @@ export class AgentOverChromeBridge {
       host: options.host ?? (allowRemote ? "0.0.0.0" : "127.0.0.1"),
       allowRemoteAccess: allowRemote,
       serverListeningTimeout: options.serverListeningTimeout ?? 30_000,
+      extensions: options.extensions,
+      extensionPaths: options.extensionPaths,
+      autoDiscoverExtensions: options.autoDiscoverExtensions,
     };
   }
 
@@ -78,9 +97,44 @@ export class AgentOverChromeBridge {
 
   private async ensureServer(): Promise<GatewayServerHandle> {
     if (!this.server) {
-      this.server = await startOmniGatewayServer(this.opts.port, this.opts.host);
+      this.server = await startOmniGatewayServer(this.opts.port, this.opts.host, {
+        extensions: this.opts.extensions,
+        extensionPaths: this.opts.extensionPaths,
+        autoDiscoverExtensions: this.opts.autoDiscoverExtensions,
+      });
     }
     return this.server;
+  }
+
+  /**
+   * Lists file paths of currently loaded disk `DuplexExtension` modules.
+   */
+  loadedExtensionPaths(): string[] {
+    return this.server?.loadedExtensionPaths() ?? [];
+  }
+
+  /**
+   * Hot-reloads disk and in-memory `DuplexExtension` modules across all active sessions.
+   */
+  async reloadExtensions(
+    extraExtensions?: DuplexExtension[]
+  ): Promise<{ loadedPaths: string[]; updatedSessions: number }> {
+    if (extraExtensions) {
+      this.opts.extensions = extraExtensions;
+    }
+    const srv = await this.ensureServer();
+    return srv.reloadExtensions(this.opts.extensions);
+  }
+
+  /**
+   * Returns `DuplexAgent` kernel diagnostics for the bound (or latest) browser session.
+   */
+  getDuplexDiagnostics(): DuplexDiagnostics | null {
+    const sessions = this.server?.listSessions() ?? [];
+    const match = this.boundSessionId
+      ? sessions.find((s) => s.sessionId === this.boundSessionId)
+      : sessions[sessions.length - 1];
+    return match?.duplexKernel ?? null;
   }
 
   /**

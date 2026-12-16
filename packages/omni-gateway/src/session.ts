@@ -2,7 +2,6 @@ import { randomUUID } from "node:crypto";
 import type WebSocket from "ws";
 import {
   DuplexAgent,
-  StreamingDslParser,
   defineDuplexExtension,
   formatPromptMetadata,
   frameDedupeExtension,
@@ -661,44 +660,23 @@ export class SkydiveGatewaySession {
   }
 
   dispatchExternalDsl(dslScript: string): number {
-    // External Bridge SDK uses pixel coordinates directly; still runs through kernel valves & custom verbs
-    const normalized = dslScript.endsWith("\n") ? dslScript : `${dslScript}\n`;
-    const captureTs = Math.max(Date.now(), this.latestFrame?.captureTs ?? 0);
-    const tabGen = Math.max(this.kernel.fence.tabGeneration, this.latestFrame?.tabGeneration ?? 1);
-
-    const externalParser = new StreamingDslParser({
-      idPrefix: `bridge_${this.batchSeq + 1}`,
+    // External Bridge SDK & MCP use pixel coordinates directly while routing through
+    // `DuplexAgent` custom verbs and synchronous `onImpulse` safety valves!
+    const captureTs = Math.max(
+      Date.now(),
+      this.kernel.fence.retiredTs,
+      this.latestFrame?.captureTs ?? 0
+    );
+    const tabGen = Math.max(
+      this.kernel.fence.tabGeneration,
+      this.latestFrame?.tabGeneration ?? 1
+    );
+    const updates = this.kernel.emitDsl(dslScript, {
       coordSpace: "pixel",
-      viewportWidth: this.latestFrame?.width ?? 1280,
-      viewportHeight: this.latestFrame?.height ?? 800,
-      enableLiveTyping: true,
-    });
-    const prevSpace = this.config?.coordSpace;
-    if (prevSpace === "norm1000") {
-      // Parse in pixel space for AgentOverChromeBridge, then route via kernel
-      const updates = [
-        ...externalParser.feed(normalized, captureTs, tabGen),
-        ...externalParser.flush(captureTs, tabGen),
-      ];
-      if (updates.length > 0) {
-        this.routeKernelUpdatesToClient(updates);
-      }
-      return updates.filter((u) => u.op === "ready").length;
-    }
-
-    const fed = this.kernel.feedTokens(normalized, {
       groundingCaptureTs: captureTs,
       tabGeneration: tabGen,
     });
-    const flushed = this.kernel.flushTokens({
-      groundingCaptureTs: captureTs,
-      tabGeneration: tabGen,
-    });
-    const allUpdates = [...fed.updates, ...flushed.updates];
-    if (allUpdates.length > 0) {
-      this.routeKernelUpdatesToClient(allUpdates);
-    }
-    return allUpdates.filter((u) => u.op === "ready" && u.command).length;
+    return updates.filter((u) => u.op === "ready" && u.command).length;
   }
 
   async submitExternalPrompt(text: string): Promise<void> {

@@ -347,8 +347,15 @@ tasks:
   assert.match(wf.tasks[0].flow[3].dsl ?? "", /circle 200,200,40/);
 });
 
-test("MCP JSON-RPC 2.0 Server handles initialize, notifications, tools/list, and openskydive_preempt", async () => {
-  const agent = new AgentOverChromeBridge({ port: 0, host: "127.0.0.1" });
+test("MCP JSON-RPC 2.0 Server handles initialize, notifications, tools/list, openskydive_extensions, and openskydive_preempt", async () => {
+  const __dirname = path.dirname(fileURLToPath(import.meta.url));
+  const exampleExtPath = path.resolve(__dirname, "../../../../examples/extensions/pin-compare-extension.mjs");
+  const agent = new AgentOverChromeBridge({
+    port: 0,
+    host: "127.0.0.1",
+    extensionPaths: [exampleExtPath],
+    autoDiscoverExtensions: false,
+  });
   try {
     const initResp = await handleMcpJsonRpcRequest(agent, {
       jsonrpc: "2.0",
@@ -373,6 +380,27 @@ test("MCP JSON-RPC 2.0 Server handles initialize, notifications, tools/list, and
     const tools = (listResp?.result as any)?.tools ?? [];
     assert.ok(tools.some((t: any) => t.name === "openskydive_tap"));
     assert.ok(tools.some((t: any) => t.name === "openskydive_select"));
+    assert.ok(tools.some((t: any) => t.name === "openskydive_extensions"));
+
+    const extStatusResp = await handleMcpJsonRpcRequest(agent, {
+      jsonrpc: "2.0",
+      id: 21,
+      method: "tools/call",
+      params: { name: "openskydive_extensions", arguments: { action: "status" } },
+    });
+    const extStatusJson = JSON.parse((extStatusResp?.result as any)?.content?.[0]?.text ?? "{}");
+    assert.equal(extStatusJson.ok, true);
+    assert.equal(extStatusJson.loadedPaths?.length, 1);
+
+    const extReloadResp = await handleMcpJsonRpcRequest(agent, {
+      jsonrpc: "2.0",
+      id: 22,
+      method: "tools/call",
+      params: { name: "openskydive_extensions", arguments: { action: "reload" } },
+    });
+    const extReloadJson = JSON.parse((extReloadResp?.result as any)?.content?.[0]?.text ?? "{}");
+    assert.equal(extReloadJson.ok, true);
+    assert.equal(extReloadJson.loadedPaths?.length, 1);
 
     const preemptResp = await handleMcpJsonRpcRequest(agent, {
       jsonrpc: "2.0",
@@ -422,7 +450,7 @@ test("CLI `openskydive-gateway mcp --port 0` speaks clean newline-delimited JSON
     assert.equal(r1.id, 10);
     assert.equal(r1.result?.serverInfo?.name, "openskydive-browser-mcp");
     assert.equal(r2.id, 11);
-    assert.equal(r2.result?.tools?.length, 8);
+    assert.equal(r2.result?.tools?.length, 9);
   } finally {
     child.stdin.end();
     child.kill("SIGTERM");

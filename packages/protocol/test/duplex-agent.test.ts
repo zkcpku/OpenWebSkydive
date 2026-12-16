@@ -512,7 +512,9 @@ test("Bidirectional Sensory-Motor Verb (`ctx.emitDsl`): emits valve-checked visu
     onMotorUpdates: (updates, epoch) => {
       emittedBatches.push({
         epoch,
-        kinds: updates.map((u) => (u.op === "cancelled" ? "cancelled" : u.command?.kind ?? u.op)),
+        kinds: updates
+          .filter((u) => u.op !== "begin")
+          .map((u) => (u.op === "cancelled" ? "cancelled" : u.command?.kind ?? u.op)),
       });
     },
   });
