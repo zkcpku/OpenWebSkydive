@@ -430,11 +430,17 @@ export class BrowserOmniRuntime {
   }
 
   private async startDirectGeminiLive(systemPrompt: string): Promise<void> {
-    const rawModel = this.opts.model.trim() || "models/gemini-2.5-flash-native-audio-preview-12-2025";
+    const rawModel = this.opts.model.trim() || "models/gemini-2.5-flash-native-audio-latest";
     const normalizedModel =
       rawModel.startsWith("models/") || rawModel.startsWith("projects/")
         ? rawModel
         : `models/${rawModel}`;
+    const isTextOnlyLiveModel =
+      normalizedModel.includes("robotics") || normalizedModel.includes("transcribe");
+    // Native-audio Gemini Live models reject responseModalities: ["TEXT"] with 1007;
+    // always request ["AUDIO"] + skydive_dsl tool declaration, and mute local playback if Voice Out is off.
+    const useAudioModality = !isTextOnlyLiveModel;
+
     let endpoint =
       this.opts.omniEndpoint.trim() ||
       "wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent";
@@ -454,15 +460,48 @@ export class BrowserOmniRuntime {
           JSON.stringify({
             setup: {
               model: normalizedModel,
-              systemInstruction: { parts: [{ text: systemPrompt }] },
+              systemInstruction: {
+                parts: [
+                  {
+                    text: useAudioModality
+                      ? `${systemPrompt}\n\nIMPORTANT FOR GEMINI LIVE: Always execute browser actions by calling the \`skydive_dsl\` tool with exact newline-separated DSL commands (e.g. "click 320,240\\ntext hello"). Keep spoken replies brief.`
+                      : systemPrompt,
+                  },
+                ],
+              },
               generationConfig: {
-                responseModalities: [this.opts.audioOutput ? "AUDIO" : "TEXT"],
+                responseModalities: [useAudioModality ? "AUDIO" : "TEXT"],
                 temperature: 0.1,
                 mediaResolution:
                   this.opts.visionScale === "turbo" ? "MEDIA_RESOLUTION_LOW" : "MEDIA_RESOLUTION_MEDIUM",
               },
               inputAudioTranscription: {},
-              ...(this.opts.audioOutput ? { outputAudioTranscription: {} } : {}),
+              ...(useAudioModality
+                ? {
+                    outputAudioTranscription: {},
+                    tools: [
+                      {
+                        functionDeclarations: [
+                          {
+                            name: "skydive_dsl",
+                            description:
+                              "Execute OpenWebSkydive browser control DSL lines (1 command per line, e.g. 'click 320,240\\ntext hello').",
+                            parameters: {
+                              type: "OBJECT",
+                              properties: {
+                                dsl: {
+                                  type: "STRING",
+                                  description: "Newline-separated OpenWebSkydive DSL commands.",
+                                },
+                              },
+                              required: ["dsl"],
+                            },
+                          },
+                        ],
+                      },
+                    ],
+                  }
+                : {}),
             },
           })
         );
@@ -496,6 +535,29 @@ export class BrowserOmniRuntime {
           }
           return;
         }
+
+        // Handle structured `skydive_dsl` tool calls from native-audio Gemini Live models
+        if (Array.isArray(msg.toolCall?.functionCalls)) {
+          const responses: any[] = [];
+          for (const fc of msg.toolCall.functionCalls) {
+            if (fc?.name === "skydive_dsl" && typeof fc.args?.dsl === "string") {
+              const dslText = fc.args.dsl.endsWith("\n") ? fc.args.dsl : `${fc.args.dsl}\n`;
+              this.handleDirectTokenDelta(dslText);
+            }
+            if (fc?.id) {
+              responses.push({
+                id: fc.id,
+                name: fc.name || "skydive_dsl",
+                response: { result: "executed" },
+              });
+            }
+          }
+          if (responses.length > 0 && ws.readyState === WebSocket.OPEN) {
+            ws.send(JSON.stringify({ toolResponse: { functionResponses: responses } }));
+          }
+          this.handleDirectTurnDone();
+        }
+
         const sc = msg.serverContent;
         if (sc) {
           if (sc.interrupted) {
@@ -513,14 +575,26 @@ export class BrowserOmniRuntime {
             }
           }
           if (sc.outputTranscription?.text) {
-            this.handleDirectTokenDelta(String(sc.outputTranscription.text));
+            if (useAudioModality) {
+              this.onEvent({
+                type: "transcript.delta",
+                role: "assistant",
+                delta: String(sc.outputTranscription.text),
+              });
+            } else {
+              this.handleDirectTokenDelta(String(sc.outputTranscription.text));
+            }
           }
           if (Array.isArray(sc.modelTurn?.parts)) {
             for (const p of sc.modelTurn.parts) {
-              if (typeof p.text === "string" && p.text && !sc.outputTranscription?.text) {
+              if (typeof p.text === "string" && p.text && !useAudioModality) {
                 this.handleDirectTokenDelta(p.text);
               }
-              if (p.inlineData?.data && String(p.inlineData.mimeType || "").startsWith("audio/pcm")) {
+              if (
+                this.opts.audioOutput &&
+                p.inlineData?.data &&
+                String(p.inlineData.mimeType || "").startsWith("audio/pcm")
+              ) {
                 const m = String(p.inlineData.mimeType).match(/rate=(\d+)/);
                 this.onEvent({
                   type: "audio.output.delta",
@@ -539,7 +613,19 @@ export class BrowserOmniRuntime {
       ws.onerror = () => {
         if (!settled) {
           settled = true;
-          reject(new Error(`Failed to connect directly to Gemini Live API`));
+          reject(new Error(`Failed to connect directly to Gemini Live API (check API Key)`));
+        }
+      };
+      ws.onclose = (ev) => {
+        if (!settled) {
+          settled = true;
+          reject(new Error(`Gemini Live closed (${ev.code}): ${ev.reason || "check API key / model ID"}`));
+        } else if (ev.code !== 1000) {
+          this.onEvent({
+            type: "error",
+            code: `gemini_ws_${ev.code}`,
+            message: ev.reason || `Gemini Live WebSocket closed (${ev.code})`,
+          });
         }
       };
     });
@@ -664,10 +750,13 @@ export class BrowserOmniRuntime {
       const now = Date.now();
       const socketClear = this.directVllmWs.bufferedAmount < 512 * 1024;
       const isQwen = (this.opts.model || "").toLowerCase().includes("qwen");
+      const groundingChanged =
+        Boolean(this.latestFrame?.uiGrounding) &&
+        this.latestFrame?.uiGrounding !== this.lastGeminiGrounding;
       const attachVideo =
         socketClear &&
         this.latestFrame !== null &&
-        this.latestFrame.frameSeq !== this.lastInjectedFrameSeq &&
+        (this.latestFrame.frameSeq !== this.lastInjectedFrameSeq || groundingChanged) &&
         now - this.lastVideoInjectWallMs >= Math.max(400, this.vllmChunkPeriodMs * 0.8);
 
       const payload: Record<string, any> = {
@@ -676,12 +765,13 @@ export class BrowserOmniRuntime {
         input_audio_format: "pcm16",
         sample_rate_hz: sampleRate,
         duration_ms: durationMs,
-        is_speech: rms > 0.018,
+        is_speech: rms > 0.022,
       };
       if (attachVideo && this.latestFrame) {
         this.lastInjectedFrameSeq = this.latestFrame.frameSeq;
         this.lastVideoInjectWallMs = now;
         if (this.latestFrame.uiGrounding) {
+          this.lastGeminiGrounding = this.latestFrame.uiGrounding;
           payload.ui_grounding = this.latestFrame.uiGrounding;
         }
         if (!isQwen) {
@@ -690,6 +780,7 @@ export class BrowserOmniRuntime {
           this.directVllmWs.send(
             JSON.stringify({
               type: "conversation.item.create",
+              ui_grounding: this.latestFrame.uiGrounding || undefined,
               item: {
                 type: "message",
                 role: "user",
@@ -1090,6 +1181,8 @@ export class BrowserOmniRuntime {
       if (this.opts.apiKey.trim()) {
         headers.Authorization = `Bearer ${this.opts.apiKey.trim()}`;
       }
+      const isStrictCloudOpenAi =
+        endpoint.includes("googleapis.com") || endpoint.includes("openai.com");
       const res = await fetch(endpoint, {
         method: "POST",
         headers,
@@ -1099,10 +1192,12 @@ export class BrowserOmniRuntime {
           stream: true,
           temperature: 0.1,
           max_tokens: 256,
-          ...(this.opts.reasoningEffort === "none"
+          ...(this.opts.reasoningEffort === "none" && !isStrictCloudOpenAi
             ? { chat_template_kwargs: { enable_thinking: false } }
             : {}),
-          ...(this.opts.strictGrammar ? { guided_grammar: SKYDIVE_DSL_EBNF_GRAMMAR } : {}),
+          ...(this.opts.strictGrammar && !isStrictCloudOpenAi
+            ? { guided_grammar: SKYDIVE_DSL_EBNF_GRAMMAR }
+            : {}),
         }),
         signal: ac.signal,
       });

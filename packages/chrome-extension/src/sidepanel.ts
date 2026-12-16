@@ -337,6 +337,8 @@ function syncPresetBadgeFromMode(): void {
     presetSelect.value = mdl.toLowerCase().includes("minicpm") ? "mlx-minicpmo" : "mlx-qwen3vl";
   } else if (mode === "direct-gemini-live") {
     presetSelect.value = "gemini-live";
+  } else if (mode === "direct-openai-sse" && ep.includes("googleapis.com")) {
+    presetSelect.value = "gemini-flash";
   } else if (mode === "gateway-bridge" && ep.includes("dashscope")) {
     presetSelect.value = "dashscope-qwen";
   } else {
@@ -379,11 +381,21 @@ function applyQuickPreset(presetId: string): void {
       visionScaleSelect.value = "turbo";
       if (speechStrategySelect) speechStrategySelect.value = "co-speech";
       break;
+    case "gemini-flash":
+      modeSelect.value = "direct-openai-sse";
+      endpointInput.value = "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions";
+      modelInput.value = "gemini-2.5-flash";
+      coordSelect.value = "norm1000";
+      visionScaleSelect.value = "hd";
+      strictGrammarChk.checked = false;
+      zeroThinkChk.checked = true;
+      if (speechStrategySelect) speechStrategySelect.value = "co-speech";
+      break;
     case "gemini-live":
       modeSelect.value = "direct-gemini-live";
       endpointInput.value =
         "wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent";
-      modelInput.value = "models/gemini-2.5-flash-native-audio-preview-12-2025";
+      modelInput.value = "models/gemini-2.5-flash-native-audio-latest";
       coordSelect.value = "norm1000";
       visionScaleSelect.value = "turbo";
       if (speechStrategySelect) speechStrategySelect.value = "co-speech";
@@ -407,6 +419,19 @@ presetSelect?.addEventListener("change", () => {
     return;
   }
   applyQuickPreset(presetSelect.value);
+  const needsCloudKey =
+    presetSelect.value === "gemini-flash" ||
+    presetSelect.value === "gemini-live" ||
+    presetSelect.value === "dashscope-qwen";
+  if (needsCloudKey && !apiKeyInput.value.trim()) {
+    configPanel.classList.remove("hidden");
+    apiKeyInput.placeholder = presetSelect.value.startsWith("gemini")
+      ? "粘贴 Google AI Studio API Key (AIza...)"
+      : "粘贴 DashScope API Key (sk-...)";
+    apiKeyInput.focus();
+    appendDslLog(`🔑 请在上方 API Key 输入框填入密钥后再点击 Connect`, "delta");
+    return;
+  }
   if (runtime) {
     void (async () => {
       await disconnectSession();

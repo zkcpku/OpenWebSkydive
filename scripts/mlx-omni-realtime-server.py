@@ -81,7 +81,43 @@ confirm 5000 X,Y : <reason>
 click X,Y
 text <value>
 3. Execute ONLY the current spoken clause. NEVER repeat actions already listed in `Prior executed commands`.
-4. Match domain terms to exact vocabulary shown in `Visible UI Elements` (e.g. "算力")."""
+4. Match domain terms to exact vocabulary shown in `Visible UI Elements` (e.g. "算力", "步行街", "电竞").
+5. `Visible UI Elements` numbers main-feed posts/articles in reading order (`[link #1]`, `[link #2]`, ...). When asked to open the 1st/2nd post or a topic, click its exact `@(X,Y)`. NEVER guess `500,500`! On greetings, mic checks ("喂喂"), or filler, output `idle`."""
+
+
+NOISE_TRANSCRIPTS = {
+    "the",
+    "a",
+    "an",
+    "uh",
+    "um",
+    "hmm",
+    "hm",
+    "oh",
+    "ah",
+    "ok",
+    "okay",
+    "yeah",
+    "w wait",
+    "喂",
+    "喂喂",
+    "喂喂喂",
+    "喂喂喂喂",
+    "嗯",
+    "嗯嗯",
+    "啊",
+    "哦",
+    "呃",
+}
+
+
+def is_noise_or_filler_transcript(txt: str) -> bool:
+    stripped = re.sub(r"[\s\.,!\?;:。，！？；：…—\-·\"'（）\(\)\[\]【】]+", " ", txt).strip().lower()
+    if not stripped:
+        return True
+    if stripped in NOISE_TRANSCRIPTS:
+        return True
+    return False
 
 
 # Zero-dependency macOS CoreFoundation ICU Han->Tonal-Latin Pinyin helper (<0.01ms cached)
@@ -336,8 +372,8 @@ def write_pcm16_wav(path: str, pcm_frames: List[bytes], sample_rate: int = 16000
 @dataclass
 class ProsodicClauseSlicer:
     strategy: str = "co-speech"
-    rms_threshold: float = 0.016
-    min_speech_ms: float = 340.0
+    rms_threshold: float = 0.024
+    min_speech_ms: float = 380.0
     frames: List[bytes] = field(default_factory=list)
     speech_detected: bool = False
     speech_ms: float = 0.0
@@ -464,13 +500,13 @@ class LocalMlxOmniEngine:
         with Image.open(io.BytesIO(jpeg_bytes)) as im:
             rgb = im.convert("RGB")
             orig_w, orig_h = rgb.size
-            target_w = 448 if self.model_type == "minicpmo" else 616
+            target_w = 448 if self.model_type == "minicpmo" else 896
             if orig_w > target_w:
                 scale = float(target_w) / orig_w
                 align = 14 if self.model_type == "minicpmo" else 28
                 new_size = (target_w, max(align, int(round(orig_h * scale / align) * align)))
                 rgb = rgb.resize(new_size, Image.Resampling.BILINEAR)
-            rgb.save(cached_path, format="JPEG", quality=68)
+            rgb.save(cached_path, format="JPEG", quality=82)
             return cached_path, rgb.size
 
     def _warmup(self) -> None:
@@ -487,9 +523,9 @@ class LocalMlxOmniEngine:
                 dummy_pcm = mx.zeros((8000,), dtype=mx.float32)
                 _ = self.sensevoice.generate(dummy_pcm, language=self.stt_lang, use_itn=True)
 
-            warm_dims = (448, 280) if self.model_type == "minicpmo" else (616, 392)
+            warm_dims = (448, 280) if self.model_type == "minicpmo" else (896, 560)
             warm_img = os.path.join(self.frame_cache_dir, f"warmup_{warm_dims[0]}x{warm_dims[1]}.jpg")
-            Image.new("RGB", warm_dims, (11, 17, 32)).save(warm_img, quality=68)
+            Image.new("RGB", warm_dims, (11, 17, 32)).save(warm_img, quality=82)
 
             use_native = self.audio_mode == "native-omni" and self.supports_native_audio
             pre_prompt = format_turn_prompt(
@@ -628,6 +664,7 @@ class DuplexClientSession:
     clause_busy: bool = False
     sample_rate: int = 16000
     last_abort_mono: float = 0.0
+    last_prewarm_mono: float = 0.0
     clause_queue: asyncio.Queue = field(default_factory=asyncio.Queue)
     cancel_event: threading.Event = field(default_factory=threading.Event)
     prior_actions: List[str] = field(default_factory=list)
@@ -662,8 +699,13 @@ def schedule_speculative_prewarm(sess: DuplexClientSession) -> None:
         if sess.engine.model_type == "minicpmo"
         else 1850.0
     )
+    now_mono = time.monotonic()
     if sess.warmed_turn_seq == sess.completed_turn_seq:
-        if sess.slicer.speech_detected or sess.warmed_img_path == sess.latest_img_path:
+        if (
+            sess.slicer.speech_detected
+            or (sess.warmed_img_path == sess.latest_img_path and sess.warmed_ui_grounding == sess.ui_grounding)
+            or (now_mono - sess.last_prewarm_mono < 3.5)
+        ):
             return
     elif sess.slicer.speech_detected and sess.slicer.speech_ms > max_speech_window_ms:
         return
@@ -673,6 +715,7 @@ def schedule_speculative_prewarm(sess: DuplexClientSession) -> None:
     target_turn_seq = sess.completed_turn_seq
     prior_snapshot = list(sess.prior_actions)
     sess.prewarming = True
+    sess.last_prewarm_mono = now_mono
 
     async def _run() -> None:
         loop = asyncio.get_running_loop()
@@ -755,6 +798,13 @@ async def run_clause_worker(sess: DuplexClientSession) -> None:
                             )
                             await sess.send_json({"type": "response.done", "aborted": True})
                             continue
+                        if is_noise_or_filler_transcript(transcript_text):
+                            print(
+                                f"[mlx-omni] Ignored noise/filler clause #{clause_seq}: {transcript_text!r}",
+                                flush=True,
+                            )
+                            await sess.send_json({"type": "response.done"})
+                            continue
                     elif sess.engine.audio_mode == "whisper-omni":
                         await sess.send_json({"type": "response.listen"})
                         continue
@@ -765,10 +815,12 @@ async def run_clause_worker(sess: DuplexClientSession) -> None:
                 else:
                     transcript_text = str(payload)
 
-                # Prefer speculatively pre-warmed frame+UI prefix when causally valid for current `completed_turn_seq`!
+                # Only reuse speculatively pre-warmed KV when BOTH screenshot AND UI grounding match current page!
                 if (
                     sess.warmed_img_path is not None
                     and sess.warmed_turn_seq == sess.completed_turn_seq
+                    and sess.warmed_img_path == sess.latest_img_path
+                    and sess.warmed_ui_grounding == sess.ui_grounding
                 ):
                     img_path = sess.warmed_img_path
                     active_ui = sess.warmed_ui_grounding
@@ -974,6 +1026,8 @@ async def handle_ws_client(ws: Any, engine: LocalMlxOmniEngine) -> None:
                     await sess.clause_queue.put(("audio", sliced))
 
             elif etype == "conversation.item.create":
+                if evt.get("ui_grounding"):
+                    sess.ui_grounding = str(evt["ui_grounding"])
                 item = evt.get("item") or {}
                 for part in item.get("content") or []:
                     ptype = part.get("type")

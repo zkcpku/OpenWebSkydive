@@ -41,11 +41,14 @@ export class GeminiLiveAdapter implements OmniRealtimeAdapter {
     this.isCoSpeech = (config.speechStrategy ?? "co-speech") === "co-speech";
     this.coordSpace = config.coordSpace ?? "pixel";
 
-    const rawModel = config.model?.trim() || "models/gemini-2.5-flash-native-audio-preview-12-2025";
+    const rawModel = config.model?.trim() || "models/gemini-2.5-flash-native-audio-latest";
     const normalizedModel =
       rawModel.startsWith("models/") || rawModel.startsWith("projects/")
         ? rawModel
         : `models/${rawModel}`;
+    const isTextOnlyLiveModel =
+      normalizedModel.includes("robotics") || normalizedModel.includes("transcribe");
+    const useAudioModality = !isTextOnlyLiveModel;
 
     const apiKey = config.apiKey?.trim() || process.env.GEMINI_API_KEY || "";
     let endpoint =
@@ -79,16 +82,44 @@ export class GeminiLiveAdapter implements OmniRealtimeAdapter {
           setup: {
             model: normalizedModel,
             systemInstruction: {
-              parts: [{ text: systemPrompt }],
+              parts: [
+                {
+                  text: useAudioModality
+                    ? `${systemPrompt}\n\nIMPORTANT FOR GEMINI LIVE: Always execute browser actions by calling the \`skydive_dsl\` tool with exact newline-separated DSL commands.`
+                    : systemPrompt,
+                },
+              ],
             },
             generationConfig: {
-              responseModalities: [this.audioOutputEnabled ? "AUDIO" : "TEXT"],
+              responseModalities: [useAudioModality ? "AUDIO" : "TEXT"],
               temperature: 0.1,
               mediaResolution:
                 config.visionScale === "turbo" ? "MEDIA_RESOLUTION_LOW" : "MEDIA_RESOLUTION_MEDIUM",
             },
             inputAudioTranscription: {},
-            ...(this.audioOutputEnabled ? { outputAudioTranscription: {} } : {}),
+            ...(useAudioModality
+              ? {
+                  outputAudioTranscription: {},
+                  tools: [
+                    {
+                      functionDeclarations: [
+                        {
+                          name: "skydive_dsl",
+                          description:
+                            "Execute OpenWebSkydive browser control DSL commands (1 command per line).",
+                          parameters: {
+                            type: "OBJECT",
+                            properties: {
+                              dsl: { type: "STRING" },
+                            },
+                            required: ["dsl"],
+                          },
+                        },
+                      ],
+                    },
+                  ],
+                }
+              : {}),
           },
         };
         ws.send(JSON.stringify(setupPayload));
@@ -137,6 +168,27 @@ export class GeminiLiveAdapter implements OmniRealtimeAdapter {
   }
 
   private handleServerMessage(msg: Record<string, any>): void {
+    if (Array.isArray(msg.toolCall?.functionCalls)) {
+      const responses: any[] = [];
+      for (const fc of msg.toolCall.functionCalls) {
+        if (fc?.name === "skydive_dsl" && typeof fc.args?.dsl === "string") {
+          const dsl = fc.args.dsl.endsWith("\n") ? fc.args.dsl : `${fc.args.dsl}\n`;
+          this.callbacks?.onTokenDelta(dsl, this.activeGroundingTs || undefined);
+        }
+        if (fc?.id) {
+          responses.push({
+            id: fc.id,
+            name: fc.name || "skydive_dsl",
+            response: { result: "executed" },
+          });
+        }
+      }
+      if (responses.length > 0 && this.ws?.readyState === WebSocket.OPEN) {
+        this.ws.send(JSON.stringify({ toolResponse: { functionResponses: responses } }));
+      }
+      this.callbacks?.onTurnCompleted();
+    }
+
     const sc = msg.serverContent;
     if (sc) {
       if (sc.interrupted) {
@@ -153,7 +205,7 @@ export class GeminiLiveAdapter implements OmniRealtimeAdapter {
           this.callbacks?.onServerInterjection?.("semantic_voice_abort");
         }
       }
-      if (sc.outputTranscription?.text) {
+      if (sc.outputTranscription?.text && !Array.isArray(sc.modelTurn?.parts)) {
         this.callbacks?.onTokenDelta(
           String(sc.outputTranscription.text),
           this.activeGroundingTs || undefined
@@ -166,7 +218,11 @@ export class GeminiLiveAdapter implements OmniRealtimeAdapter {
             this.callbacks?.onTokenDelta(p.text, this.activeGroundingTs || undefined);
           }
           const inline = p.inlineData;
-          if (inline?.data && String(inline.mimeType || "").startsWith("audio/pcm")) {
+          if (
+            this.audioOutputEnabled &&
+            inline?.data &&
+            String(inline.mimeType || "").startsWith("audio/pcm")
+          ) {
             const rateMatch = String(inline.mimeType).match(/rate=(\d+)/);
             const rate = rateMatch ? Number(rateMatch[1]) : 24000;
             this.callbacks?.onAudioOutputDelta?.(String(inline.data), rate);

@@ -180,6 +180,8 @@ export class OpenAICompatSseAdapter implements OmniRealtimeAdapter {
     this.inFlight = true;
     let assistantReply = "";
 
+    const isStrictCloudOpenAi =
+      endpoint.includes("googleapis.com") || endpoint.includes("openai.com");
     try {
       const res = await fetch(endpoint, {
         method: "POST",
@@ -193,10 +195,10 @@ export class OpenAICompatSseAdapter implements OmniRealtimeAdapter {
           stream: true,
           temperature: 0.1,
           max_tokens: 256,
-          ...(this.config.reasoningEffort === "none"
+          ...(this.config.reasoningEffort === "none" && !isStrictCloudOpenAi
             ? { chat_template_kwargs: { enable_thinking: false } }
             : {}),
-          ...(this.config.strictGrammar
+          ...(this.config.strictGrammar && !isStrictCloudOpenAi
             ? { guided_grammar: SKYDIVE_DSL_EBNF_GRAMMAR }
             : {}),
         }),

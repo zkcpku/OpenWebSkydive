@@ -128,6 +128,8 @@ export class CdpTabController {
   private cachedTabMeta = { url: "", title: "", incognito: false };
   private cachedOpenTabs: PeekTabSummary[] = [];
   private cachedUiGrounding = "";
+  private lastUiGroundingWallMs = 0;
+  private uiGroundingInFlight = false;
   private cachedDpr = 1;
   private activeTaskBadgeText: string | null = null;
   private emitToPanel: (evt: BgToPanelEvent) => void;
@@ -146,6 +148,9 @@ export class CdpTabController {
         this.lastDispatchedMouseCss = null;
         void this.refreshTabCache();
         void this.refreshUiGrounding();
+        // Re-sample UI grounding after SPA / XHR feed hydration settles (e.g. hupu / zhihu / github)
+        setTimeout(() => void this.refreshUiGrounding(), 650);
+        setTimeout(() => void this.refreshUiGrounding(), 1600);
         if (this.activeTaskBadgeText) {
           setTimeout(() => {
             if (this.activeTaskBadgeText) {
@@ -201,7 +206,7 @@ export class CdpTabController {
 
     // Midscene-style Popup / `target="_blank"` Auto-Follow (with OAuth popup close auto-return!)
     chrome.tabs.onCreated.addListener((tab) => {
-      const openedByAiClick = tab.active !== false && Date.now() - this.lastActionWallMs < 1800;
+      const openedByAiClick = Date.now() - this.lastActionWallMs < 2200;
       if (
         this.attachedTabId !== null &&
         tab.id !== undefined &&
@@ -211,6 +216,9 @@ export class CdpTabController {
         const previousParentTabId = this.attachedTabId;
         this.pendingChildFollowTabId = tab.id;
         this.fence.advanceTabGeneration(Date.now());
+        if (tab.active === false) {
+          void chrome.tabs.update(tab.id, { active: true }).catch(() => {});
+        }
         void this.followOpenedChildTab(tab.id, previousParentTabId);
       }
     });
@@ -569,6 +577,11 @@ export class CdpTabController {
     const unchanged = fp !== 0 && fp === this.lastFrameFingerprint;
     this.lastFrameFingerprint = fp;
 
+    // Keep UI grounding synced on user scroll, SPA tab switches, and async feed renders
+    if (!unchanged && Date.now() - this.lastUiGroundingWallMs >= 700) {
+      void this.refreshUiGrounding();
+    }
+
     const captureTs = meta.timestamp ? Math.round(meta.timestamp * 1000) : Date.now();
     // Guard against monotonic vs wall clock skew in Chromium screencast metadata
     const normalizedCaptureTs =
@@ -595,34 +608,105 @@ export class CdpTabController {
   }
 
   /**
-   * Fast (<1.5ms) DOM interactive & heading map in `0..1000` normalized viewport space.
-   * Pre-cached outside the 60fps screencast hot path so small 4B Omni models get both
-   * pixel-exact `@(nx,ny)` targets and visible page vocabulary for ASR homophone correction.
+   * Fast (<3ms) Stratified Portal-Grade DOM Interactive & Feed Map in `0..1000` viewport space.
+   * Balances inputs/buttons, top navbar links (`<=16`), and main-content feed/post links (`<=48`,
+   * numbered `#1, #2...` in visual reading order with exact visible-text click coordinates) so
+   * dense portals like `hupu.com` / `zhihu.com` / `github.com` never truncate main-body posts!
    */
   private async refreshUiGrounding(): Promise<void> {
-    if (!this.attachedTabId) return;
+    if (!this.attachedTabId || this.uiGroundingInFlight) return;
+    this.uiGroundingInFlight = true;
+    this.lastUiGroundingWallMs = Date.now();
     try {
       const res = await this.sendCdp<{ result?: { value?: { text?: string; dpr?: number } } }>("Runtime.evaluate", {
         returnByValue: true,
         expression: `(() => {
           const vw = Math.max(1, window.innerWidth);
           const vh = Math.max(1, window.innerHeight);
-          const out = [];
-          if (document.title) {
-            out.push("[page] \\"" + document.title.replace(/\\s+/g, " ").trim().slice(0, 56) + "\\"");
+          const headerLine = document.title
+            ? "[page] \\"" + document.title.replace(/\\s+/g, " ").trim().slice(0, 60) + "\\""
+            : "";
+
+          function firstVisibleTextPoint(el, fallbackRect) {
+            const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
+            let node;
+            while ((node = walker.nextNode())) {
+              const txt = (node.nodeValue || "").trim();
+              if (txt.length < 1) continue;
+              const range = document.createRange();
+              range.selectNodeContents(node);
+              const rects = range.getClientRects();
+              for (let i = 0; i < rects.length; i++) {
+                const rc = rects[i];
+                if (rc.width >= 3 && rc.height >= 6 && rc.bottom > 0 && rc.top < vh && rc.right > 0 && rc.left < vw) {
+                  return {
+                    x: Math.max(2, Math.min(vw - 2, rc.left + Math.min(rc.width * 0.45, 90))),
+                    y: Math.max(2, Math.min(vh - 2, rc.top + rc.height / 2)),
+                  };
+                }
+              }
+            }
+            return {
+              x: Math.max(2, Math.min(vw - 2, fallbackRect.left + Math.min(fallbackRect.width / 2, 120))),
+              y: Math.max(2, Math.min(vh - 2, fallbackRect.top + Math.min(fallbackRect.height / 2, 24))),
+            };
           }
-          const nodes = document.querySelectorAll("h1,h2,h3,input,textarea,select,button,a,[role='button']");
-          for (const el of nodes) {
-            if (out.length >= 28) break;
+
+          const candidates = document.querySelectorAll(
+            "input,textarea,select,button,a,[role='button'],[role='link'],[role='tab'],[role='menuitem'],[role='combobox'],h1,h2,h3,h4,li,div,span"
+          );
+
+          const controls = [];
+          const navLinks = [];
+          const bodyItems = [];
+          const seenPoints = [];
+
+          function isNearExisting(px, py, label) {
+            for (let i = 0; i < seenPoints.length; i++) {
+              const s = seenPoints[i];
+              if (Math.abs(s.x - px) < 18 && Math.abs(s.y - py) < 14) return true;
+              if (s.label === label && Math.abs(s.y - py) < 22) return true;
+            }
+            return false;
+          }
+
+          for (let idx = 0; idx < candidates.length; idx++) {
+            if (controls.length + navLinks.length + bodyItems.length >= 130) break;
+            const el = candidates[idx];
             if (el.closest && el.closest("#openskydive-shadow-host")) continue;
-            const st = window.getComputedStyle(el);
-            if (st.display === "none" || st.visibility === "hidden") continue;
-            const r = el.getBoundingClientRect();
-            if (r.width < 4 || r.height < 4 || r.bottom < 0 || r.top > vh) continue;
             const tag = el.tagName.toLowerCase();
             if (tag === "input" && el.type === "password") continue;
-            const nx = Math.round(((r.left + r.width / 2) / vw) * 1000);
-            const ny = Math.round(((r.top + r.height / 2) / vh) * 1000);
+
+            const r = el.getBoundingClientRect();
+            if (r.width < 6 || r.height < 6 || r.bottom <= 2 || r.top >= vh - 2 || r.right <= 2 || r.left >= vw - 2) {
+              continue;
+            }
+
+            const roleAttr = el.getAttribute("role") || "";
+            const isNativeInteractive =
+              tag === "input" ||
+              tag === "textarea" ||
+              tag === "select" ||
+              tag === "button" ||
+              tag === "a" ||
+              roleAttr === "button" ||
+              roleAttr === "link" ||
+              roleAttr === "tab" ||
+              roleAttr === "menuitem" ||
+              roleAttr === "combobox";
+            const isHeading = /^h[1-4]$/.test(tag);
+
+            const st = window.getComputedStyle(el);
+            if (st.display === "none" || st.visibility === "hidden" || Number(st.opacity) === 0) continue;
+
+            // Support SPA post/article cards implemented as <div/li/span style="cursor:pointer">
+            let isPointerCard = false;
+            if (!isNativeInteractive && !isHeading) {
+              if (st.cursor !== "pointer" || r.height > 110) continue;
+              if (el.querySelector("a,button,input,select,textarea,[role='button'],[role='link']")) continue;
+              isPointerCard = true;
+            }
+
             const lbl = el.id ? document.querySelector('label[for="' + CSS.escape(el.id) + '"]') : null;
             const labelledByText = (el.getAttribute("aria-labelledby") || "")
               .split(/\\s+/)
@@ -634,37 +718,115 @@ export class CdpTabController {
               .filter(Boolean)
               .join(" ");
             const rawPlaceholder = (el.getAttribute("placeholder") || "").replace(/\\s+/g, " ").trim().slice(0, 36);
+
+            // Prefer nested heading/title text on multi-line feed cards over noisy metadata counters
+            const innerHeading =
+              (tag === "a" || isPointerCard) && r.height > 44
+                ? el.querySelector("h1,h2,h3,h4,[class*='title'],[class*='Title']")
+                : null;
+            const rawText = (innerHeading ? innerHeading.textContent : el.innerText || el.textContent || "")
+              .replace(/\\s+/g, " ")
+              .trim();
+
             const name = (
               el.getAttribute("aria-label") ||
               labelledByText ||
               (lbl ? lbl.textContent : "") ||
               rawPlaceholder ||
-              el.textContent ||
+              rawText ||
               ""
-            ).replace(/\\s+/g, " ").trim().slice(0, 48);
-            if (/^h[1-3]$/.test(tag)) {
-              if (name) out.push("[heading] \\"" + name + "\\"");
+            )
+              .replace(/\\s+/g, " ")
+              .trim()
+              .slice(0, 58);
+
+            if (!name && tag !== "input" && tag !== "textarea" && tag !== "select") continue;
+            if (isPointerCard && name.length < 3) continue;
+
+            const pt =
+              tag === "input" || tag === "textarea" || tag === "select" || tag === "button" || r.width < 180
+                ? {
+                    x: Math.max(2, Math.min(vw - 2, r.left + r.width / 2)),
+                    y: Math.max(2, Math.min(vh - 2, r.top + r.height / 2)),
+                  }
+                : firstVisibleTextPoint(innerHeading || el, innerHeading ? innerHeading.getBoundingClientRect() : r);
+
+            if (isNearExisting(pt.x, pt.y, name)) continue;
+            seenPoints.push({ x: pt.x, y: pt.y, label: name });
+
+            const nx = Math.round((pt.x / vw) * 1000);
+            const ny = Math.round((pt.y / vh) * 1000);
+
+            if (isHeading && st.cursor !== "pointer" && !el.closest("a,button")) {
+              if (bodyItems.length < 52) {
+                bodyItems.push({ ny, nx, isPost: false, line: "[heading] \\"" + name + "\\" @(" + nx + "," + ny + ")" });
+              }
+              continue;
+            }
+
+            const baseRole =
+              tag === "input" || tag === "textarea"
+                ? "textbox"
+                : tag === "select" || roleAttr === "combobox"
+                ? "combobox"
+                : tag === "a" || roleAttr === "link" || isPointerCard
+                ? "link"
+                : "button";
+
+            const isHighRisk =
+              (el.classList && el.classList.contains("btn-danger")) ||
+              el.getAttribute("data-skydive-guardian") === "confirm" ||
+              /永久删除|删除重复|删除账单|确认删除|立即删除|销毁|清空数据|确认转账|立即支付|确认支付|delete\\s+permanently|delete\\s+duplicate|destroy|wire\\s+transfer|pay\\s+now|confirm\\s+payment/i.test(name);
+            const role = isHighRisk ? baseRole + ":HIGH_RISK_USE_CONFIRM" : baseRole;
+            const hint = rawPlaceholder && rawPlaceholder !== name ? " hint=\\"" + rawPlaceholder + "\\"" : "";
+            const opts =
+              tag === "select"
+                ? " options=\\"" +
+                  Array.from(el.options || [])
+                    .slice(0, 8)
+                    .map((o) => (o.textContent || o.value || "").trim())
+                    .filter(Boolean)
+                    .join("|")
+                    .slice(0, 64) +
+                  "\\""
+                : "";
+            const val = "value" in el && typeof el.value === "string" && el.value ? " val=\\"" + el.value.slice(0, 24) + "\\"" : "";
+
+            if (baseRole === "textbox" || baseRole === "combobox" || isHighRisk || (baseRole === "button" && ny >= 115)) {
+              if (controls.length < 24) {
+                controls.push({ ny, nx, line: "[" + role + "] \\"" + name + "\\" @(" + nx + "," + ny + ")" + hint + opts + val });
+              }
+            } else if (ny < 135 && r.height < 46 && name.length <= 12) {
+              if (navLinks.length < 18) {
+                navLinks.push({ ny, nx, line: "[nav] \\"" + name + "\\" @(" + nx + "," + ny + ")" });
+              }
             } else {
-              const baseRole = tag === "input" || tag === "textarea" ? "textbox" : tag === "a" ? "link" : tag;
-              const isHighRisk =
-                (el.classList && el.classList.contains("btn-danger")) ||
-                el.getAttribute("data-skydive-guardian") === "confirm" ||
-                /永久删除|删除重复|删除账单|确认删除|立即删除|销毁|清空数据|确认转账|立即支付|确认支付|delete\\s+permanently|delete\\s+duplicate|destroy|wire\\s+transfer|pay\\s+now|confirm\\s+payment/i.test(name);
-              const role = isHighRisk ? baseRole + ":HIGH_RISK_USE_CONFIRM" : baseRole;
-              const hint = rawPlaceholder && rawPlaceholder !== name ? " hint=\\"" + rawPlaceholder + "\\"" : "";
-              const opts =
-                tag === "select"
-                  ? " options=\\"" +
-                    Array.from(el.options || [])
-                      .slice(0, 8)
-                      .map((o) => (o.textContent || o.value || "").trim())
-                      .filter(Boolean)
-                      .join("|")
-                      .slice(0, 64) +
-                    "\\""
-                  : "";
-              const val = ("value" in el && typeof el.value === "string" && el.value) ? " val=\\"" + el.value.slice(0, 24) + "\\"" : "";
-              out.push("[" + role + "] \\"" + name + "\\" @(" + nx + "," + ny + ")" + hint + opts + val);
+              const isPostLike = ny >= 135 && name.length >= 6;
+              bodyItems.push({
+                ny,
+                nx,
+                isPost: isPostLike,
+                role,
+                name,
+                suffix: " @(" + nx + "," + ny + ")" + hint + opts + val,
+              });
+            }
+          }
+
+          bodyItems.sort((a, b) => (Math.abs(a.ny - b.ny) > 14 ? a.ny - b.ny : a.nx - b.nx));
+          const out = headerLine ? [headerLine] : [];
+          for (const c of controls) out.push(c.line);
+          for (const n of navLinks) out.push(n.line);
+
+          let postIdx = 0;
+          for (const b of bodyItems.slice(0, 46)) {
+            if (b.line) {
+              out.push(b.line);
+            } else if (b.isPost) {
+              postIdx += 1;
+              out.push("[" + b.role + " #" + postIdx + "] \\"" + b.name + "\\" " + b.suffix.trim());
+            } else {
+              out.push("[" + b.role + "] \\"" + b.name + "\\" " + b.suffix.trim());
             }
           }
           return { text: out.join("\\n"), dpr: window.devicePixelRatio || 1 };
@@ -679,6 +841,8 @@ export class CdpTabController {
       }
     } catch {
       // Ignore transient navigation errors
+    } finally {
+      this.uiGroundingInFlight = false;
     }
   }
 
@@ -1125,6 +1289,7 @@ export class CdpTabController {
           this.lastDispatchedMouseCss = target;
         }
 
+        const btnMask = cmd.button === "right" ? 2 : cmd.button === "middle" ? 4 : 1;
         for (let c = 1; c <= cmd.count; c++) {
           const pressStep: Promise<unknown>[] = [...cdpPipeline];
           cdpPipeline.length = 0;
@@ -1134,6 +1299,8 @@ export class CdpTabController {
               x: target.x,
               y: target.y,
               button: cmd.button,
+              buttons: btnMask,
+              pointerType: "mouse",
               clickCount: c,
               modifiers: modMask,
             })
@@ -1144,6 +1311,8 @@ export class CdpTabController {
             x: target.x,
             y: target.y,
             button: cmd.button,
+            buttons: 0,
+            pointerType: "mouse",
             clickCount: c,
             modifiers: modMask,
           });
