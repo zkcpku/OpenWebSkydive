@@ -66,11 +66,12 @@ JSON Tool Call 将模型视为“发 RPC 请求的客户端”，而全双工 Ag
 | 扩展原语 | 所在流向 | 耗时预算与执行契约 | 工程职责与典型场景 |
 | :--- | :--- | :--- | :--- |
 | **`bus.onPercept(filter)`** | 传入流 $S_{\text{in}}(t)$ | 同步 `< 1 ms`；返回 `null` 即刻丢弃 | **传入滤镜**：密码库/无痕页屏蔽（`vaultShield`）、FNV-1a 静态帧去重（`frameDedupe`）、同音词纠偏、「不对/停一下」`0 ms` 反射式打断（`bargeInReflex`） |
-| **`bus.onImpulse(valve)`** | 传出流 $S_{\text{out}}(t)$ | **严格同步 `< 0.1 ms`**（运行时检测到返回 `Promise` 直接抛 `TypeError`） | **传出阀门**：安全拦截（`block`）或**动作嬗变（`rewrite`）**——例如结账页不挂起流等待确认，而是把瞬时 `click 820,740` 实时改写为时间态指令 `confirm 4000 820,740` |
+| **`bus.onImpulse(valve)`** | 传出流 $S_{\text{out}}(t)$ | **严格同步 `< 0.1 ms`**（返回 `Promise` 抛 `TypeError`；运行时异常按 Fail-Closed 拦截单条指令且不断流） | **传出阀门**：安全拦截（`block`）或**动作嬗变（`rewrite`）**——例如结账页不挂起流等待确认，而是把瞬时 `click 820,740` 实时改写为时间态指令 `confirm 4000 820,740` |
 | **`bus.tap(channel, fn)`** | 旁路隔离通道 | `queueMicrotask` 异步调度 + `try/catch` 异常隔离 | **旁路探针**：订阅 `percept` / `impulse` / `preempt` / `verb_result`；即使日志落盘慢 100ms 或远端上报抛错，对主干流的延迟影响严格为 **`0 ms`** |
 | **`bus.registerVerb(spec)` / `ctx.registerVerb(spec)`** | 双向感觉—运动环 | 同步解析 `< 0.05 ms` + `ctx.signal` 抢占中止与顺序/并发 `execute` | **单行双向新动词、运行时动态挂载与串并控制**（对标 `pi.registerTool`、`dynamic-tools` 与 `executionMode`）：支持 `aliases` 单字符谐波别名、内置动词覆写、运行时随域名/场景按需挂载（自动触发 `verbs:registered` 推送 `session.update`），以及 `executionMode: "parallel" \| "sequential"` 严格保序执行；`ctx.signal`（`AbortSignal`）在 `preempt()` 或 `/reload` 瞬间 `0 ms` 主动中止在途异步 I/O |
-| **`bus.registerCommand(name, spec)`** | 交互控制面 | 按需触发（零推理轮次开销） | **扩展斜杠命令**（对标 `pi.registerCommand`）：在 Chrome 侧边栏输入框、Bridge SDK、MCP 或网关 `/api/commands` 直接执行 `/pins`、`/guide on` 等指令，随 `/reload` 自动重绑 |
-| **`ctx.setActiveVerbs(verbs)`** | Logit 空间 + 传出流 | $O(1)$ 动态剪枝 EBNF `line ::=` + 流式门控 | **双层词表收敛**（对标 `pi.setActiveTools`）：在解码端实时剪枝受限解码 EBNF Logit 掩码并同步推送上游 `session.update`，在运动端 $O(1)$ 拦截非活动动词 |
+| **`bus.registerCommand(name, spec)`** | 交互控制面 | 按需触发（同名命令自动保留 `name:1`/`name:2` 别名且异常隔离） | **扩展斜杠命令**（对标 `pi.registerCommand`）：在 Chrome 侧边栏输入框、Bridge SDK、MCP 或网关 `/api/commands` 直接执行 `/pins`、`/guide on` 等指令，随 `/reload` 自动重绑 |
+| **`bus.setActiveVerbs(verbs)` / `ctx.setActiveVerbs(verbs)`** | 挂载期 + Logit + 传出流 | $O(1)$ 动态剪枝 EBNF `line ::=` + 流式门控 | **零回合渐进激活与词表收敛**（对标 `pi.setActiveTools` + `kimi-deferred-tools`）：支持挂载期掩码低频动词并由 `onPercept` 域名感知 `< 0.05 ms` 自动解掩码 |
+| **`bus.onCompact(mutator)` / `bus.onDispose(fn)`** | 窗口压缩 / 热重载生命周期 | `< 0.5 ms` 零阻塞摘要结转 + LIFO 确定性资源回收 | **无损状态结转与生命周期清理**（对标 `pi` `session_before_compact` + `session_shutdown`）：`/compact` 跨窗口保留结构化记忆；`/reload` 或关闭会话时按 LIFO 逆序释放定时器/句柄；网关端还支持 `bus.registerProvider` 热插拔全双工模型后端 |
 | **`bus.events` (`DuplexEventBus`)** | 扩展间通信总线 | 同步内存发布订阅（`/reload` 自动退订防泄漏） | **跨插件解耦总线**（对标 `pi.events`）：如 `pin` 动词发出 `pin:added`，飞行记录仪或提示插件零耦合订阅 |
 
 其中最具哲学意味的演进体现在两个经典 `pi` 插件的全双工重写上：

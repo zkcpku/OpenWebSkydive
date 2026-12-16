@@ -18,7 +18,11 @@ import {
   type GatewayToClientEvent,
   type OmniSessionConfig,
 } from "@openskydive/protocol";
-import type { OmniRealtimeAdapter, VideoFramePacket } from "./providers/types.js";
+import type {
+  OmniProviderFactory,
+  OmniRealtimeAdapter,
+  VideoFramePacket,
+} from "./providers/types.js";
 import { VllmOmniDuplexAdapter } from "./providers/vllm-omni-duplex.js";
 import { DashScopeOmniAdapter } from "./providers/dashscope-omni.js";
 import { GeminiLiveAdapter } from "./providers/gemini-live.js";
@@ -26,6 +30,11 @@ import { OpenAICompatSseAdapter } from "./providers/openai-compat-sse.js";
 import { MockOmniAdapter } from "./providers/mock-omni.js";
 
 const HIGH_RISK_KEYWORDS = /(delete|remove|pay|transfer|purchase|checkout|wipe|转账|支付|删除|注销)/i;
+
+export interface GatewaySessionHostOptions {
+  resolveProvider?: (kind: string) => OmniProviderFactory | undefined;
+  extensionHostBindings?: Record<string, unknown>;
+}
 
 /**
  * Stateful `Open-IAPI` Session Coordinator (`SkydiveGatewaySession`)
@@ -37,6 +46,7 @@ export class SkydiveGatewaySession {
   private adapter: OmniRealtimeAdapter | null = null;
   private kernel: DuplexAgent;
   private userExtensions: DuplexExtension[];
+  private hostOpts: GatewaySessionHostOptions;
   private config: OmniSessionConfig | null = null;
   private latestFrame: (VideoFramePacket & { incognito?: boolean; openTabs?: any[] }) | null = null;
   private latestInspectViewport?: { width: number; height: number };
@@ -55,9 +65,14 @@ export class SkydiveGatewaySession {
   >();
   private pendingInspectWaiters: Array<(res: { diffMarkdown: string; nodeCount: number }) => void> = [];
 
-  constructor(ws: WebSocket, userExtensions: DuplexExtension[] = []) {
+  constructor(
+    ws: WebSocket,
+    userExtensions: DuplexExtension[] = [],
+    hostOpts: GatewaySessionHostOptions = {}
+  ) {
     this.ws = ws;
     this.userExtensions = [...userExtensions];
+    this.hostOpts = hostOpts;
     this.kernel = this.createKernel("pixel", 1280, 800, true);
   }
 
@@ -143,6 +158,7 @@ export class SkydiveGatewaySession {
       reasoningEffort: this.config?.reasoningEffort,
       customInstructions: this.config?.customInstructions,
       extensions: this.buildCoreExtensions(),
+      extensionHostBindings: this.hostOpts.extensionHostBindings,
       onThinkingDelta: (delta: string) => {
         this.send({ type: "transcript.delta", role: "thinking", delta });
       },
@@ -195,7 +211,12 @@ export class SkydiveGatewaySession {
   }
 
   private createAdapter(kind: OmniSessionConfig["provider"]): OmniRealtimeAdapter {
-    switch (kind) {
+    const clean = String(kind ?? "mock").trim().toLowerCase();
+    const customFactory = this.hostOpts.resolveProvider?.(clean);
+    if (customFactory) {
+      return customFactory();
+    }
+    switch (clean) {
       case "vllm-omni-duplex":
         return new VllmOmniDuplexAdapter();
       case "dashscope-omni":
@@ -205,8 +226,11 @@ export class SkydiveGatewaySession {
       case "openai-compat-sse":
         return new OpenAICompatSseAdapter();
       case "mock":
-      default:
         return new MockOmniAdapter();
+      default:
+        throw new Error(
+          `Unknown Omni provider "${kind}". Register custom full-duplex providers via gateway.registerProvider() or bus.registerProvider().`
+        );
     }
   }
 
@@ -242,6 +266,7 @@ export class SkydiveGatewaySession {
         this.sessionStartWallMs = Date.now();
         const coordSpace = evt.config.coordSpace ?? "pixel";
 
+        this.kernel.dispose();
         this.kernel = this.createKernel(
           coordSpace,
           evt.config.viewportWidth,
@@ -813,6 +838,7 @@ export class SkydiveGatewaySession {
   }
 
   async close(): Promise<void> {
+    this.kernel.dispose();
     await this.adapter?.close();
     this.adapter = null;
   }

@@ -866,6 +866,85 @@ test("DuplexAgent zero-blocking `bus.onCompact`, `compactWindow`, and `/compact`
   assert.match(entries[0].text ?? "", /win#1->saved=\[RTX-5090,M4-Max\]/);
 });
 
+test("DuplexAgent live DuplexHookContext getters, fail-closed onImpulse isolation, and LIFO onDispose teardown", async () => {
+  const tapSeenUrls: Array<string | undefined> = [];
+  let asyncExecSeenLatestUrl: string | undefined;
+  const disposed: string[] = [];
+
+  const ext = defineDuplexExtension((bus) => {
+    bus.name("test:live-ctx-and-dispose");
+    bus.tap("percept", (p, ctx) => {
+      if (p.kind === "frame") {
+        tapSeenUrls.push(ctx.latestFrame?.url);
+      }
+    });
+    bus.registerVerb<{ tag: string }>({
+      verb: "watch_frame",
+      syntax: "watch_frame <tag>",
+      parse: (raw) => (raw.trim() ? { params: { tag: raw.trim() } } : null),
+      execute: async (_params, ctx) => {
+        await new Promise((r) => setTimeout(r, 25));
+        asyncExecSeenLatestUrl = ctx.latestFrame?.url;
+      },
+    });
+    bus.onImpulse((imp) => {
+      if (imp.update.op === "ready" && imp.update.command?.kind === "click" && imp.update.command.x === 999) {
+        throw new Error("guard runtime fault");
+      }
+    });
+    bus.onDispose(() => {
+      disposed.push("hook");
+    });
+    return () => {
+      disposed.push("return");
+    };
+  });
+
+  const agent = new DuplexAgent({ coordSpace: "pixel", extensions: [ext] });
+
+  agent.ingestPercept({
+    kind: "frame",
+    frameSeq: 1,
+    captureTs: 1000,
+    tabGeneration: 1,
+    width: 1280,
+    height: 800,
+    jpegBase64: "AAA=",
+    url: "https://example.com/step-1",
+  });
+  await new Promise((r) => setTimeout(r, 5));
+  assert.deepEqual(tapSeenUrls, ["https://example.com/step-1"]);
+
+  // Start async verb at step-1, then ingest step-2 while async execute is in-flight
+  const feedOut = agent.feedTokens("watch_frame check\nclick 999,500\nclick 200,300\n", {
+    groundingCaptureTs: 1000,
+  });
+  // Fail-closed valve cancels click 999,500 without dropping click 200,300!
+  assert.equal(feedOut.blocked.length, 1);
+  assert.match(feedOut.blocked[0].reason, /guard runtime fault/);
+  assert.equal(
+    feedOut.updates.filter((u) => u.op === "ready" && u.command?.kind === "click").length,
+    1
+  );
+
+  agent.ingestPercept({
+    kind: "frame",
+    frameSeq: 2,
+    captureTs: 1010,
+    tabGeneration: 1,
+    width: 1280,
+    height: 800,
+    jpegBase64: "BBB=",
+    url: "https://example.com/step-2",
+  });
+  await new Promise((r) => setTimeout(r, 40));
+  assert.equal(asyncExecSeenLatestUrl, "https://example.com/step-2");
+
+  agent.dispose();
+  assert.deepEqual(disposed, ["return", "hook"]);
+});
+
+
 
 
 

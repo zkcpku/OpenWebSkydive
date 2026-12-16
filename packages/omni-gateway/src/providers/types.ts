@@ -51,3 +51,5 @@ export interface OmniRealtimeAdapter {
   interrupt(reason: string): void;
   close(): Promise<void>;
 }
+
+export type OmniProviderFactory = () => OmniRealtimeAdapter;

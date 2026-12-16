@@ -206,12 +206,14 @@ export interface SpokenTaskState {
   createdAt: number;
 }
 
-export type OmniProviderKind =
+export type BuiltinOmniProviderKind =
   | "vllm-omni-duplex"
   | "dashscope-omni"
   | "gemini-live"
   | "openai-compat-sse"
   | "mock";
+
+export type OmniProviderKind = BuiltinOmniProviderKind | (string & {});
 
 export type CursorSpeedPreset = "deliberate" | "balanced" | "fast";
 export type ReasoningEffort = "none" | "brief";

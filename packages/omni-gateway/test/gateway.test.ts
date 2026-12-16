@@ -13,6 +13,7 @@ import {
 } from "@openskydive/protocol";
 import {
   AgentOverChromeBridge,
+  defineGatewayExtension,
   handleMcpJsonRpcRequest,
   loadDuplexExtensions,
   parseMidsceneWorkflowYaml,
@@ -1020,6 +1021,95 @@ test("TypeScript (.ts) DuplexExtension loader: loads deferred-verbs-extension.ts
     fs.rmSync(tmpRoot, { recursive: true, force: true });
   }
 });
+
+test("Pluggable Full-Duplex Provider Extension (`registerProvider` + `/reload` lifecycle)", async () => {
+  let disposedCount = 0;
+  const customProviderExt = defineGatewayExtension((bus) => {
+    bus.name("ext:custom-moshi-provider");
+    bus.registerProvider("moshi-duplex", () => ({
+      async connect(_cfg, _prompt, callbacks) {
+        queueMicrotask(() => {
+          callbacks.onTokenDelta("m 410,290\nc 410,290\n", 1000);
+          callbacks.onTurnCompleted();
+        });
+        return {
+          model: "kyutai/moshi-2-duplex",
+          nativeFullDuplex: true,
+          videoInterleaved: true,
+        };
+      },
+      pushVideoFrame() {},
+      pushAudioChunk() {},
+      commitAudio() {},
+      pushTextTurn() {},
+      interrupt() {},
+      async close() {},
+    }));
+    bus.onDispose(() => {
+      disposedCount += 1;
+    });
+  });
+
+  const gateway = await startOmniGatewayServer(0, "127.0.0.1", {
+    autoDiscoverExtensions: false,
+    extensions: [customProviderExt],
+  });
+
+  try {
+    assert.ok(gateway.listProviders().includes("moshi-duplex"));
+
+    const events: any[] = [];
+    const client = new WebSocket(gateway.url);
+    await new Promise<void>((resolve, reject) => {
+      client.once("open", () => resolve());
+      client.once("error", reject);
+    });
+    client.on("message", (raw) => events.push(JSON.parse(raw.toString())));
+
+    client.send(
+      JSON.stringify({
+        type: "session.bootstrap",
+        config: {
+          provider: "moshi-duplex",
+          viewportWidth: 1280,
+          viewportHeight: 800,
+          coordSpace: "pixel",
+        },
+      })
+    );
+
+    const deadline = Date.now() + 3000;
+    while (
+      Date.now() < deadline &&
+      !events.some(
+        (e) =>
+          e.type === "computer.commands" &&
+          e.updates?.some((u: any) => u.op === "ready" && u.command?.kind === "click")
+      )
+    ) {
+      await new Promise((r) => setTimeout(r, 15));
+    }
+
+    const created = events.find((e) => e.type === "session.created");
+    assert.equal(created?.model, "kyutai/moshi-2-duplex");
+    assert.ok(
+      events.some(
+        (e) =>
+          e.type === "computer.commands" &&
+          e.updates?.some((u: any) => u.op === "ready" && u.command?.kind === "click")
+      )
+    );
+    client.close();
+
+    // Hot-reload with empty extensions removes extension-registered provider & runs onDispose!
+    await gateway.reloadExtensions([]);
+    assert.ok(!gateway.listProviders().includes("moshi-duplex"));
+    assert.ok(disposedCount >= 1);
+  } finally {
+    await gateway.close();
+  }
+});
+
 
 
 

@@ -6,9 +6,34 @@ import {
   type ClientToGatewayEvent,
   type DuplexDiagnostics,
   type DuplexExtension,
+  type DuplexExtensionAPI,
 } from "@openskydive/protocol";
 import { loadDuplexExtensions } from "./extension-loader.js";
+import type { OmniProviderFactory } from "./providers/types.js";
 import { SkydiveGatewaySession } from "./session.js";
+
+const BUILTIN_PROVIDER_NAMES = [
+  "vllm-omni-duplex",
+  "dashscope-omni",
+  "gemini-live",
+  "openai-compat-sse",
+  "mock",
+] as const;
+
+export interface GatewayExtensionAPI extends DuplexExtensionAPI {
+  /** Register or override a full-duplex `OmniRealtimeAdapter` provider (`pi.registerProvider` counterpart). */
+  registerProvider: (name: string, factory: OmniProviderFactory) => void;
+  /** Remove a dynamically registered provider (`pi.unregisterProvider` counterpart). */
+  unregisterProvider: (name: string) => boolean;
+  /** List all currently available full-duplex provider IDs. */
+  listProviders: () => string[];
+}
+
+export function defineGatewayExtension(
+  ext: (bus: GatewayExtensionAPI) => void | (() => void)
+): DuplexExtension {
+  return ext as unknown as DuplexExtension;
+}
 
 export interface BridgeSessionSummary {
   sessionId: string;
@@ -26,10 +51,12 @@ export interface BridgeSessionSummary {
 export interface StartOmniGatewayOptions {
   /** In-memory `DuplexExtension` instances mounted onto every Gateway session. */
   extensions?: DuplexExtension[];
-  /** File paths to `.mjs` / `.js` extension modules (`-e ./ext.mjs`). */
+  /** File paths to `.ts`, `.mts`, `.mjs`, or `.js` extension modules (`-e ./ext.ts`). */
   extensionPaths?: string[];
-  /** Auto-discover `.openskydive/extensions/*.{mjs,js}` in `cwd` (default: `true`). */
+  /** Auto-discover `~/.openskydive/extensions` & `.openskydive/extensions` (default: `true`). */
   autoDiscoverExtensions?: boolean;
+  /** Custom full-duplex `OmniRealtimeAdapter` provider factories (`pi` custom provider counterpart). */
+  providers?: Record<string, OmniProviderFactory>;
   cwd?: string;
 }
 
@@ -37,6 +64,12 @@ export interface GatewayServerHandle {
   port: number;
   url: string;
   loadedExtensionPaths: () => string[];
+  /** Register or override a full-duplex `OmniRealtimeAdapter` provider at runtime. */
+  registerProvider: (name: string, factory: OmniProviderFactory) => void;
+  /** Remove a custom provider registered via `registerProvider` or `options.providers`. */
+  unregisterProvider: (name: string) => boolean;
+  /** List all available built-in + custom full-duplex provider IDs. */
+  listProviders: () => string[];
   /** Hot-reloads disk & in-memory `DuplexExtension` modules across all active sessions (`pi /reload` equivalent). */
   reloadExtensions: (extraExtensions?: DuplexExtension[]) => Promise<{
     loadedPaths: string[];
@@ -92,6 +125,38 @@ export async function startOmniGatewayServer(
 ): Promise<GatewayServerHandle> {
   const sessions = new Map<string, SkydiveGatewaySession>();
   const requiredToken = process.env.OPENSKYDIVE_BRIDGE_TOKEN?.trim();
+  const sdkProviders = new Map<string, OmniProviderFactory>();
+  const extensionProviders = new Map<string, OmniProviderFactory>();
+  if (options.providers) {
+    for (const [k, fn] of Object.entries(options.providers)) {
+      const clean = k.trim().toLowerCase();
+      if (clean && typeof fn === "function") sdkProviders.set(clean, fn);
+    }
+  }
+
+  const listProviders = (): string[] => {
+    const merged = new Set<string>(BUILTIN_PROVIDER_NAMES);
+    for (const k of extensionProviders.keys()) merged.add(k);
+    for (const k of sdkProviders.keys()) merged.add(k);
+    return [...merged];
+  };
+
+  const resolveProvider = (kind: string): OmniProviderFactory | undefined => {
+    const clean = kind.trim().toLowerCase();
+    return sdkProviders.get(clean) ?? extensionProviders.get(clean);
+  };
+
+  const extensionHostBindings = {
+    registerProvider: (name: string, factory: OmniProviderFactory) => {
+      const clean = name.trim().toLowerCase();
+      if (!clean || /\s/.test(clean)) {
+        throw new Error(`Invalid Omni provider "${name}": provider name must be a single token.`);
+      }
+      extensionProviders.set(clean, factory);
+    },
+    unregisterProvider: (name: string) => extensionProviders.delete(name.trim().toLowerCase()),
+    listProviders,
+  };
 
   const initialLoaded = await loadDuplexExtensions(options.extensionPaths ?? [], {
     cwd: options.cwd,
@@ -103,7 +168,10 @@ export async function startOmniGatewayServer(
     ...initialLoaded.extensions,
     ...(options.extensions ?? []),
   ];
-  const headlessKernel = new DuplexAgent({ extensions: activeExtensions });
+  const headlessKernel = new DuplexAgent({
+    extensions: activeExtensions,
+    extensionHostBindings,
+  });
 
   const reloadAllExtensions = async (extraExtensions?: DuplexExtension[]) => {
     const reloaded = await loadDuplexExtensions(options.extensionPaths ?? [], {
@@ -116,6 +184,7 @@ export async function startOmniGatewayServer(
       ...reloaded.extensions,
       ...(extraExtensions ?? options.extensions ?? []),
     ];
+    extensionProviders.clear();
     headlessKernel.reloadExtensions(activeExtensions);
     for (const session of sessions.values()) {
       session.reloadExtensions(activeExtensions);
@@ -184,7 +253,7 @@ export async function startOmniGatewayServer(
         paradigm: "full-duplex-bus",
         connectedSessions: sessions.size,
         loadedExtensions: activeLoadedPaths,
-        providers: ["vllm-omni-duplex", "dashscope-omni", "gemini-live", "openai-compat-sse", "mock"],
+        providers: listProviders(),
       });
       return;
     }
@@ -219,6 +288,7 @@ export async function startOmniGatewayServer(
             commands: activeDiag.commands,
             customVerbs: activeDiag.customVerbs,
             activeVerbs: activeDiag.activeVerbs,
+            providers: listProviders(),
             activeSessions: sessions.size,
           });
           return;
@@ -304,7 +374,10 @@ export async function startOmniGatewayServer(
       return;
     }
 
-    const session = new SkydiveGatewaySession(ws, activeExtensions);
+    const session = new SkydiveGatewaySession(ws, activeExtensions, {
+      resolveProvider,
+      extensionHostBindings,
+    });
     sessions.set(session.id, session);
 
     ws.on("message", (raw) => {
@@ -340,6 +413,15 @@ export async function startOmniGatewayServer(
     port: actualPort,
     url: `ws://${host}:${actualPort}/realtime/sd?protocol=openskydive-v1`,
     loadedExtensionPaths: () => [...activeLoadedPaths],
+    registerProvider: (name: string, factory: OmniProviderFactory) => {
+      const clean = name.trim().toLowerCase();
+      if (!clean || /\s/.test(clean)) {
+        throw new Error(`Invalid Omni provider "${name}": provider name must be a single token.`);
+      }
+      sdkProviders.set(clean, factory);
+    },
+    unregisterProvider: (name: string) => sdkProviders.delete(name.trim().toLowerCase()),
+    listProviders,
     reloadExtensions: reloadAllExtensions,
     listSessions: () => Array.from(sessions.values()).map((s) => s.getSummary()),
     dispatchDsl: (dslScript: string, sessionId?: string) => {
@@ -372,6 +454,7 @@ export async function startOmniGatewayServer(
       }
     },
     close: async () => {
+      headlessKernel.dispose();
       await Promise.allSettled(Array.from(sessions.values()).map((s) => s.close()));
       sessions.clear();
       for (const client of wss.clients) {

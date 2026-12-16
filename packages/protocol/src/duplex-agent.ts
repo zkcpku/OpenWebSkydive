@@ -310,9 +310,11 @@ export interface DuplexExtensionAPI {
   onCompact: (mutator: CompactMutator) => void;
   /** Synchronous cleanup hook fired immediately when causal `epoch` advances. */
   onPreempt: (listener: PreemptListener) => void;
+  /** Teardown hook invoked in LIFO order on `/reload` (`reloadExtensions`) or `dispose()` (`pi` `session_shutdown` counterpart). */
+  onDispose: (cleanup: () => void) => void;
 }
 
-export type DuplexExtension = (bus: DuplexExtensionAPI) => void;
+export type DuplexExtension = (bus: DuplexExtensionAPI) => void | (() => void);
 
 /**
  * Identity helper for authoring typed single-file Full-Duplex Extensions
@@ -333,6 +335,8 @@ export interface DuplexAgentOptions {
   customInstructions?: string;
   ledgerOptions?: { maxWindowTokens?: number; contextResetPercent?: number };
   extensions?: DuplexExtension[];
+  /** Optional host-level extension bindings (e.g. `OmniGateway` `registerProvider` / `unregisterProvider`). */
+  extensionHostBindings?: Record<string, unknown>;
   onThinkingDelta?: (delta: string) => void;
   onMotorUpdates?: (updates: CommandStreamUpdate[], epoch: number) => void;
   onTapError?: (channel: TapChannel, error: unknown, extensionName: string) => void;
@@ -500,22 +504,28 @@ export class DuplexAgent {
    * Mounts a `DuplexExtension` onto the live `@openskydive/duplex-core` sensory-motor bus.
    */
   use(extension: DuplexExtension, fallbackName?: string): this {
-    this.kernel.mountExtension(fallbackName || extension.name, (reg) => {
-      extension({
-        name: reg.setName,
-        events: reg.events,
-        onPercept: reg.addFilter,
-        onImpulse: reg.addValve,
-        tap: reg.addTap,
-        registerVerb: (spec) => this.mountVerbSpec(spec, false),
-        registerCommand: reg.addCommand,
-        setActiveVerbs: (verbs) => this.setActiveVerbs(verbs),
-        getActiveVerbs: () => this.getActiveVerbs(),
-        onPrompt: reg.addPromptMutator,
-        onCompact: reg.addCompactMutator,
-        onPreempt: reg.addPreemptListener,
-      });
-    });
+    this.kernel.mountExtension(fallbackName || extension.name, (reg) =>
+      extension(
+        Object.assign(
+          {
+            name: reg.setName,
+            events: reg.events,
+            onPercept: reg.addFilter,
+            onImpulse: reg.addValve,
+            tap: reg.addTap,
+            registerVerb: (spec: DuplexVerbSpec<any>) => this.mountVerbSpec(spec, false),
+            registerCommand: reg.addCommand,
+            setActiveVerbs: (verbs: readonly string[] | null) => this.setActiveVerbs(verbs),
+            getActiveVerbs: () => this.getActiveVerbs(),
+            onPrompt: reg.addPromptMutator,
+            onCompact: reg.addCompactMutator,
+            onPreempt: reg.addPreemptListener,
+            onDispose: reg.addDisposeCleanup,
+          },
+          this.opts.extensionHostBindings ?? {}
+        )
+      )
+    );
     return this;
   }
 
@@ -562,6 +572,15 @@ export class DuplexAgent {
     return this;
   }
 
+  /** Tears down all mounted extensions (aborting in-flight signals & firing LIFO `onDispose` hooks). */
+  dispose(): void {
+    this.kernel.clearExtensions();
+    this.customVerbs.clear();
+    this.primaryCustomVerbs.clear();
+    this.verbSequentialTails.clear();
+    this.parser.updateContext({ customVerbs: this.customVerbs });
+  }
+
   updateViewport(
     viewportWidth: number,
     viewportHeight: number,
@@ -583,6 +602,7 @@ export class DuplexAgent {
   ): DuplexHookContext {
     let activeEpoch = boundEpoch;
     const isGenStale = () => boundGeneration !== this.kernel.generation;
+    const self = this;
     return {
       get epoch() {
         return activeEpoch;
@@ -595,9 +615,13 @@ export class DuplexAgent {
       state: this.state,
       events: this.events,
       activeTasks: this.activeTasks,
-      latestFrame: this.currentFrame,
-      lastUserIntentText: this.recentUserIntentText,
-      isHighRiskIntent: () => DEFAULT_HIGH_RISK_REGEX.test(this.recentUserIntentText),
+      get latestFrame() {
+        return self.currentFrame;
+      },
+      get lastUserIntentText() {
+        return self.recentUserIntentText;
+      },
+      isHighRiskIntent: () => DEFAULT_HIGH_RISK_REGEX.test(self.recentUserIntentText),
       preempt: (reason, scope = "system", retiredFrameTs) => {
         if (isGenStale()) {
           return {

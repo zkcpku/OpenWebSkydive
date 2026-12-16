@@ -558,6 +558,84 @@ test("Domain 6 (pi Deferred Tools & Zero-Blocking Compaction): mount-time bus.se
   assert.equal(bus.diagnostics().extensionErrors, 1, "Faulty onCompact isolated without breaking summary");
 });
 
+test("Domain 7 (pi Architecture Parity): fail-closed onImpulse error isolation, LIFO onDispose teardown, & /command:N disambiguation", async () => {
+  type Percept = { kind: "tick" };
+  type Action = { kind: "fire"; id: string };
+
+  const teardownOrder: string[] = [];
+
+  const extA = defineCoreExtension<Percept, Action>((bus) => {
+    bus.name("ext-a");
+    bus.registerVerb({
+      verb: "fire",
+      syntax: "fire <id>",
+      parse: (raw) => (raw ? { action: { kind: "fire", id: raw } } : null),
+    });
+    bus.registerCommand("status", {
+      description: "Primary status",
+      handler: () => "status-from-A",
+    });
+    bus.registerCommand("boom_cmd", {
+      handler: () => {
+        throw new Error("command exploded");
+      },
+    });
+    bus.onDispose(() => {
+      teardownOrder.push("dispose:A:hook");
+    });
+    return () => {
+      teardownOrder.push("dispose:A:return");
+    };
+  });
+
+  const extB = defineCoreExtension<Percept, Action>((bus) => {
+    bus.name("ext-b-buggy-guard");
+    bus.registerCommand("status", {
+      description: "Secondary status",
+      handler: () => "status-from-B",
+    });
+    bus.onImpulse((imp) => {
+      if (imp.update.op === "ready" && imp.update.action?.id === "trigger_bug") {
+        throw new Error("unexpected null deref in guard");
+      }
+    });
+    bus.onDispose(() => {
+      teardownOrder.push("dispose:B:hook");
+      throw new Error("dispose error isolated");
+    });
+  });
+
+  const bus = new DuplexBus<Percept, Action>({ extensions: [extA, extB] });
+
+  // 1. Duplicate `/status` preserves both `status:1` and `status:2`, while `/status` resolves first-wins (`ext-a`)
+  assert.deepEqual(
+    bus.getCommands().map((c) => `${c.name}@${c.extension}`),
+    ["status:1@ext-a", "boom_cmd@ext-a", "status:2@ext-b-buggy-guard"]
+  );
+  assert.equal((await bus.executeCommand("/status")).output, "status-from-A");
+  assert.equal((await bus.executeCommand("/status:1")).output, "status-from-A");
+  assert.equal((await bus.executeCommand("/status:2")).output, "status-from-B");
+
+  // 2. Fault-isolated throwing slash command returns structured error without unhandled rejection
+  const boomRes = await bus.executeCommand("/boom_cmd");
+  assert.equal(boomRes.handled, true);
+  assert.match(boomRes.error ?? "", /command exploded/);
+
+  // 3. Synchronous runtime exception inside `onImpulse` fails closed (`op: "cancelled"`) without crashing `feed()`
+  const updates = bus.feed("fire ok_1\nfire trigger_bug\nfire ok_2\n");
+  const readyIds = updates.filter((u) => u.op === "ready").map((u) => u.action?.id);
+  const cancelled = updates.filter((u) => u.op === "cancelled");
+  assert.deepEqual(readyIds, ["ok_1", "ok_2"]);
+  assert.equal(cancelled.length, 1);
+  assert.match(cancelled[0].reason ?? "", /ext-b-buggy-guard.*unexpected null deref/);
+
+  // 4. Reload / dispose executes `onDispose` + returned cleanups in LIFO order and isolates dispose throws
+  bus.dispose();
+  assert.deepEqual(teardownOrder, ["dispose:B:hook", "dispose:A:return", "dispose:A:hook"]);
+  assert.equal(bus.diagnostics().extensionErrors, 3);
+});
+
+
 
 
 

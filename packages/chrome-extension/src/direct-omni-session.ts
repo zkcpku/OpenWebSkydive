@@ -320,6 +320,7 @@ export class BrowserOmniRuntime {
     const vpH = this.latestFrame?.height ?? viewportHeight;
 
     // Initialize zero-Node-dep DuplexAgent kernel for Direct Browser Mode
+    this.kernel.dispose();
     this.kernel = this.createDirectKernel(vpW, vpH);
 
     const systemPrompt = this.kernel.buildSystemPrompt({
@@ -1825,6 +1826,7 @@ export class BrowserOmniRuntime {
       this.sendGateway({ type: "session.stop" });
       this.gatewayWs?.close();
       this.gatewayWs = null;
+      this.kernel.dispose();
       return;
     }
     this.preemptDirect("stopped");
@@ -1833,5 +1835,6 @@ export class BrowserOmniRuntime {
     this.directGeminiWs?.close();
     this.directGeminiWs = null;
     this.geminiSetupDone = false;
+    this.kernel.dispose();
   }
 }

@@ -131,6 +131,7 @@ export interface DuplexCommandResult {
   handled: boolean;
   name: string;
   output?: string;
+  error?: string;
 }
 
 export interface CoreBusContext<TPercept, TAction, TPreview = unknown> {
@@ -211,11 +212,13 @@ export interface CoreExtensionAPI<TPercept, TAction, TPreview = unknown> {
       ctx: CoreBusContext<TPercept, TAction, TPreview>
     ) => void
   ) => void;
+  /** Teardown hook invoked in LIFO order on `/reload` (`reloadExtensions`) or `dispose()` (`pi` `session_shutdown` counterpart). */
+  onDispose: (cleanup: () => void) => void;
 }
 
 export type CoreExtension<TPercept, TAction, TPreview = unknown> = (
   bus: CoreExtensionAPI<TPercept, TAction, TPreview>
-) => void;
+) => void | (() => void);
 
 export function defineCoreExtension<TPercept, TAction, TPreview = unknown>(
   ext: CoreExtension<TPercept, TAction, TPreview>
@@ -589,10 +592,12 @@ export class DuplexKernelEngine<
     channel: string;
     fn: (payload: any, ctx: TContext) => void | Promise<void>;
   }> = [];
-  private commands = new Map<
-    string,
-    { ext: string; description?: string; handler: (args: string, ctx: TContext) => string | void | Promise<string | void> }
-  >();
+  private commandList: Array<{
+    baseName: string;
+    ext: string;
+    description?: string;
+    handler: (args: string, ctx: TContext) => string | void | Promise<string | void>;
+  }> = [];
   private promptMutators: Array<{
     ext: string;
     fn: (prompt: string, ctx: TContext) => string;
@@ -604,6 +609,10 @@ export class DuplexKernelEngine<
   private preemptListeners: Array<{
     ext: string;
     fn: (evt: TPreempt, ctx: TContext) => void;
+  }> = [];
+  private disposeCleanups: Array<{
+    ext: string;
+    fn: () => void;
   }> = [];
 
   private valveCalls = 0;
@@ -709,7 +718,8 @@ export class DuplexKernelEngine<
       addPromptMutator: (fn: (prompt: string, ctx: TContext) => string) => void;
       addCompactMutator: (fn: (info: any, ctx: TContext) => string | void | undefined) => void;
       addPreemptListener: (fn: (evt: TPreempt, ctx: TContext) => void) => void;
-    }) => void
+      addDisposeCleanup: (fn: () => void) => void;
+    }) => void | (() => void)
   ): string {
     let extName = fallbackName || `ext_${this.extensionNames.length + 1}`;
     const scopedEvents: DuplexEventBus = {
@@ -720,7 +730,7 @@ export class DuplexKernelEngine<
       },
       emit: (event, payload) => this.events.emit(event, payload),
     };
-    mountFn({
+    const returnedCleanup = mountFn({
       setName: (n) => {
         if (n.trim()) extName = n.trim();
       },
@@ -733,7 +743,8 @@ export class DuplexKernelEngine<
         if (!clean || /\s/.test(clean)) {
           throw new Error(`Invalid Duplex command "${name}": command name must be a single token.`);
         }
-        this.commands.set(clean, {
+        this.commandList.push({
+          baseName: clean,
           ext: extName,
           description: spec.description,
           handler: spec.handler,
@@ -742,7 +753,11 @@ export class DuplexKernelEngine<
       addPromptMutator: (fn) => this.promptMutators.push({ ext: extName, fn }),
       addCompactMutator: (fn) => this.compactMutators.push({ ext: extName, fn }),
       addPreemptListener: (fn) => this.preemptListeners.push({ ext: extName, fn }),
+      addDisposeCleanup: (fn) => this.disposeCleanups.push({ ext: extName, fn }),
     });
+    if (typeof returnedCleanup === "function") {
+      this.disposeCleanups.push({ ext: extName, fn: returnedCleanup });
+    }
     this.extensionNames.push(extName);
     return extName;
   }
@@ -751,13 +766,24 @@ export class DuplexKernelEngine<
     this.currentGeneration += 1;
     this.scopeAbortController.abort("extension_reloaded");
     this.scopeAbortController = new AbortController();
+    const cleanups = this.disposeCleanups;
+    this.disposeCleanups = [];
+    for (let i = cleanups.length - 1; i >= 0; i--) {
+      const item = cleanups[i];
+      try {
+        item.fn();
+      } catch (err) {
+        this.extensionErrors += 1;
+        this.opts.onExtensionError?.("onDispose", err, item.ext);
+      }
+    }
     for (const off of this.extensionEventCleanups) off();
     this.extensionEventCleanups = [];
     this.extensionNames = [];
     this.filters = [];
     this.valves = [];
     this.taps = [];
-    this.commands.clear();
+    this.commandList = [];
     this.promptMutators = [];
     this.compactMutators = [];
     this.preemptListeners = [];
@@ -779,9 +805,44 @@ export class DuplexKernelEngine<
     return notes;
   }
 
+  private resolveRegisteredCommands(): Array<{
+    name: string;
+    baseName: string;
+    ext: string;
+    description?: string;
+    handler: (args: string, ctx: TContext) => string | void | Promise<string | void>;
+  }> {
+    const counts = new Map<string, number>();
+    for (const cmd of this.commandList) {
+      counts.set(cmd.baseName, (counts.get(cmd.baseName) ?? 0) + 1);
+    }
+    const seen = new Map<string, number>();
+    const taken = new Set<string>();
+    return this.commandList.map((cmd) => {
+      const occ = (seen.get(cmd.baseName) ?? 0) + 1;
+      seen.set(cmd.baseName, occ);
+      let invName = (counts.get(cmd.baseName) ?? 0) > 1 ? `${cmd.baseName}:${occ}` : cmd.baseName;
+      if (taken.has(invName)) {
+        let suffix = occ;
+        do {
+          suffix += 1;
+          invName = `${cmd.baseName}:${suffix}`;
+        } while (taken.has(invName));
+      }
+      taken.add(invName);
+      return {
+        name: invName,
+        baseName: cmd.baseName,
+        ext: cmd.ext,
+        description: cmd.description,
+        handler: cmd.handler,
+      };
+    });
+  }
+
   getCommands(): DuplexCommandInfo[] {
-    return Array.from(this.commands.entries()).map(([name, entry]) => ({
-      name,
+    return this.resolveRegisteredCommands().map((entry) => ({
+      name: entry.name,
       description: entry.description,
       extension: entry.ext,
     }));
@@ -793,14 +854,29 @@ export class DuplexKernelEngine<
     const spaceIdx = trimmed.search(/\s/);
     const name = (spaceIdx === -1 ? trimmed : trimmed.slice(0, spaceIdx)).toLowerCase();
     const args = spaceIdx === -1 ? "" : trimmed.slice(spaceIdx + 1).trim();
-    const entry = this.commands.get(name);
+    const resolved = this.resolveRegisteredCommands();
+    // Exact invocation match (`foo` or `foo:2`) first; fallback to first-mounted `baseName` (`pi` first-wins)
+    const entry =
+      resolved.find((c) => c.name === name) ?? resolved.find((c) => c.baseName === name);
     if (!entry) return { handled: false, name };
-    const out = await entry.handler(args, ctx);
-    return {
-      handled: true,
-      name,
-      output: typeof out === "string" ? out : undefined,
-    };
+    try {
+      const out = await entry.handler(args, ctx);
+      return {
+        handled: true,
+        name: entry.name,
+        output: typeof out === "string" ? out : undefined,
+      };
+    } catch (err: any) {
+      this.extensionErrors += 1;
+      this.opts.onExtensionError?.(`command:${entry.name}`, err, entry.ext);
+      const errMsg = String(err?.message ?? err);
+      return {
+        handled: true,
+        name: entry.name,
+        error: errMsg,
+        output: `[Command Error (${entry.ext})]: ${errMsg}`,
+      };
+    }
   }
 
   runFilters(
@@ -831,7 +907,22 @@ export class DuplexKernelEngine<
   ): { blockedReason?: string; preempt?: boolean } {
     for (const valve of this.valves) {
       const t0 = nowMicros();
-      const decision = valve.fn(impulse, ctx);
+      let decision: CoreValveDecision<TCommand>;
+      try {
+        decision = valve.fn(impulse, ctx);
+      } catch (err: any) {
+        const us = Math.max(0, nowMicros() - t0);
+        this.valveCalls += 1;
+        this.totalValveUs += us;
+        if (us > this.maxValveUs) this.maxValveUs = us;
+        this.extensionErrors += 1;
+        this.opts.onExtensionError?.("onImpulse", err, valve.ext);
+        // Fail-safe (`pi` tool_call error policy): block unverified impulse without crashing the live stream
+        return {
+          blockedReason: `ImpulseValve "${valve.ext}" threw: ${String(err?.message ?? err)}`,
+          preempt: false,
+        };
+      }
       if (decision && typeof (decision as unknown as Promise<unknown>).then === "function") {
         throw new TypeError(
           `Duplex ImpulseValve "${valve.ext}" returned a Promise. Full-duplex efferent valves MUST be synchronous (< 0.1ms) so token decoding never stalls; rewrite risky actions into temporal confirmations or move async work to bus.tap().`
@@ -908,7 +999,7 @@ export class DuplexKernelEngine<
       epoch: this.currentEpoch,
       generation: this.currentGeneration,
       extensions: [...this.extensionNames],
-      commands: [...this.commands.keys()],
+      commands: this.resolveRegisteredCommands().map((c) => c.name),
       activeVerbs: this.getActiveVerbs(),
       valveCalls: this.valveCalls,
       meanValveUs:
@@ -1000,7 +1091,7 @@ export class DuplexBus<TPercept, TAction, TPreview = unknown> {
   }
 
   use(ext: CoreExtension<TPercept, TAction, TPreview>, fallbackName?: string): this {
-    this.kernel.mountExtension(fallbackName || ext.name, (reg) => {
+    this.kernel.mountExtension(fallbackName || ext.name, (reg) =>
       ext({
         name: reg.setName,
         events: reg.events,
@@ -1014,8 +1105,9 @@ export class DuplexBus<TPercept, TAction, TPreview = unknown> {
         onPrompt: reg.addPromptMutator,
         onCompact: reg.addCompactMutator,
         onPreempt: reg.addPreemptListener,
-      });
-    });
+        onDispose: reg.addDisposeCleanup,
+      })
+    );
     return this;
   }
 
@@ -1044,6 +1136,14 @@ export class DuplexBus<TPercept, TAction, TPreview = unknown> {
     this.parser.clearVerbs();
     for (const ext of extensions) this.use(ext);
     return this;
+  }
+
+  /** Tears down all mounted extensions (aborting in-flight signals & firing LIFO `onDispose` hooks). */
+  dispose(): void {
+    this.kernel.clearExtensions();
+    this.verbSpecs.clear();
+    this.verbSequentialTails.clear();
+    this.parser.clearVerbs();
   }
 
   private createContext(
