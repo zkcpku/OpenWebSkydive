@@ -180,13 +180,14 @@ export default defineDuplexExtension((bus) => {
 
 ## 四、内置标准扩展与验证方式
 
-框架自身的核心能力同样遵循“自身即扩展”的原则，拆解为 5 个独立的内置 `DuplexExtension`（见 [`duplex-extensions.ts`](../packages/protocol/src/duplex-extensions.ts)）：
+框架自身的核心能力同样遵循“自身即扩展”的原则，拆解为 6 个独立的内置 `DuplexExtension`（见 [`duplex-extensions.ts`](../packages/protocol/src/duplex-extensions.ts)）：
 
 1. `core:vault-shield`（`onPercept`）：屏蔽 `1Password`、`Bitwarden`、密码设置页与无痕窗口，触发 `0 ms` 纪元抢占。
 2. `core:frame-dedupe`（`onPercept`）：计算 `O(1)` 跨步 FNV-1a 指纹，标记静态重复帧跳过冗余视觉编码。
-3. `core:barge-in-reflex`（`onPercept`）：识别中英文语义中止词（`"不对"`、`"停一下"`、`"cancel"`），无需等待模型推理即可在 `0 ms` 内推进 `epoch++`。
+3. `core:barge-in-reflex`（`onPercept`）：识别中英文语义中止词（`"不对"`、`"停一下"`、`"cancel"`），无需等待模型推理即可在 `0 ms` 内推进 `epoch++`；自定义 `onPercept` 反射亦可通过 `ctx.emitDsl(...)` + `return null` 本地闭环响应并跳过上游 LLM 推理往返。
 4. `core:guardian-valve`（`onImpulse`）：同步拦截 `javascript:` 注入与敏感凭据外泄链接，并在高风险意图下自动将裸 `click` 嬗变为 `confirm`。
-5. `core:workspace-state`（`onImpulse`）：处理 `task.*` 语音任务别名、`vfs.*` / `*** Begin Patch` 虚拟文件系统与 `context.new` 窗口压缩。
+5. `core:workspace-state`（`onImpulse` + `tap`）：处理 `task.*` 语音任务别名、`vfs.*` / `*** Begin Patch` 虚拟文件系统与 `context.new` 窗口压缩。
+6. `core:co-pilot-guide`（`registerCommand` + `onImpulse` + `setActiveVerbs`）：浏览器端开箱即用的共览领航扩展，在侧边栏直接输入 `/guide on`、`/guide strict` 或 `/guide off` 即可切换动作嬗变或 EBNF Logit 掩码收敛。
 
 可通过以下命令在本地直接运行演示与全套单元/端到端测试（单文件扩展样例见 [`examples/extensions/`](../examples/extensions/) 下的 `pin-compare-extension.mjs`、`domain-reflex-extension.mjs`、`flight-recorder-extension.mjs`、`guide-mode-extension.mjs`）：
 
