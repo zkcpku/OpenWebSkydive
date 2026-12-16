@@ -62,8 +62,9 @@ Pausing $S_{\text{out}}(t)$ behind an async hook stalls downstream tokens, TTS a
 | **`bus.tap(channel, fn)`** | Side-channel | `queueMicrotask` + `try/catch` + `.catch()` isolated | **Zero-Backpressure Tap**: JSONL flight recorders, metrics, tracing (`0 ms` impact even on slow I/O or exceptions) |
 | **`bus.registerVerb(spec)` / `ctx.registerVerb(spec)`** | Bidirectional | Sync parse `< 0.05 ms` + `ctx.signal` abort & `executionMode` | **1-Line Verb, Progressive Runtime Registration & Concurrency Control** (`pi.registerTool` + `dynamic-tools` + `executionMode` counterpart): supports 1-token `aliases`, built-in override precedence, runtime domain-triggered registration (`verbs:registered` -> live `session.update`), `executionMode: "parallel" \| "sequential"`, and `ctx.signal: AbortSignal` (`0 ms` cancellation on `preempt()` or `/reload`) |
 | **`bus.registerCommand(name, spec)`** | Control Plane | Zero LLM round-trip | **Interactive Slash Command** (`pi.registerCommand` counterpart): `/pins`, `/guide on` across Chrome SidePanel, Bridge SDK, MCP, and Gateway `/api/commands` |
-| **`ctx.setActiveVerbs(verbs)`** | Logit + Stream | $O(1)$ live EBNF `line ::=` pruning + stream gate | **Two-Stage Vocabulary Control** (`pi.setActiveTools` counterpart): prunes constrained-decoding EBNF logit masks (pushing live `session.update`) and gates inactive verbs in $O(1)$ |
-| **`bus.events` (`DuplexEventBus`)** | Inter-Extension | Sync pub/sub (auto-unsubscribed on `/reload`) | **Decoupled Extension Bus** (`pi.events` counterpart): e.g. `pin:added`, `guide:toggled` |
+| **`bus.setActiveVerbs(verbs)` / `ctx.setActiveVerbs(verbs)`** | Mount + Logit + Stream | $O(1)$ live EBNF `line ::=` pruning + stream gate | **Zero-Turn Deferred & Mode Vocabulary Control** (`pi.setActiveTools` + `kimi-deferred-tools` counterpart): masks specialized verbs at mount time and unmasks them in `< 0.05 ms` via `onPercept` domain detection (zero extra `tool_search` turns!) or `use <domain>` |
+| **`bus.onCompact(mutator)` / `/compact`** | Rolling Window | Sync `< 0.5 ms`, fault-isolated | **Zero-Blocking Sliding-Window Compaction** (`pi` `session_before_compact` counterpart without stream stall): carries structured extension state digests across `window_id` resets while `60fps` media keeps flowing |
+| **`bus.events` (`DuplexEventBus`)** | Inter-Extension | Sync pub/sub (auto-unsubscribed on `/reload`) | **Decoupled Extension Bus** (`pi.events` counterpart): e.g. `pin:added`, `guide:toggled`, `window:compacted` |
 
 Two classic `pi` extensions illustrate continuous-time control in Full-Duplex:
 1. **`permission-gate.ts` + `timed-confirm.ts` $\to$ Temporal Confirmation (`confirm 4000 X,Y`)**: Instead of halting the stream with `await ctx.ui.confirm()`, a checkout valve rewrites an instantaneous `click 820,675` into a temporal `confirm 4000 820,675 : Order Checkout` countdown ring in `< 0.05 ms`. The model keeps listening; saying *"wait, cancel"* aborts it via the afferent reflex in `0 ms`.
@@ -75,17 +76,17 @@ Every voice barge-in (`"不对，停一下"`), physical mouse `NACK`, or cross-o
 
 ---
 
-## 3. Single-File Extensions & Live `/reload` (Across CLI, Gateway, MCP & Chrome MV3)
+## 3. Single-File `.ts` / `.mjs` Extensions & Live `/reload` (Across CLI, Gateway, MCP & Chrome MV3)
 
-See [`examples/extensions/`](../examples/extensions/) (`pin-compare-extension.mjs`, `domain-reflex-extension.mjs`, `flight-recorder-extension.mjs`, `guide-mode-extension.mjs`):
+See [`examples/extensions/`](../examples/extensions/) (`deferred-verbs-extension.ts`, `pin-compare-extension.mjs`, `domain-reflex-extension.mjs`, `flight-recorder-extension.mjs`, `guide-mode-extension.mjs`):
 
 ```bash
 pnpm demo:duplex       # BPE token-tax, 1.5M lines/s parser, valve transmutation & tap fault isolation
 pnpm test              # @openskydive/duplex-core (robotics/coding/torture) + protocol + gateway + MV3 E2E
 pnpm eval:duplex-live  # Live local Qwen3-VL-4B zero-shot custom `pin` verb + checkout transmutation
 
-# Mount via CLI or auto-discover `.openskydive/extensions/*.mjs`, and hot-reload via HTTP, MCP, or SidePanel `/reload`:
-npx openskydive-gateway --port 8787 -e ./examples/extensions/pin-compare-extension.mjs
+# Mount native TypeScript (.ts) or ESM (.mjs) extensions from ~/.openskydive/extensions/, .openskydive/extensions/, or -e:
+npx openskydive-gateway --port 8787 -e ./examples/extensions/deferred-verbs-extension.ts
 ```
 
-Inside the Chrome MV3 SidePanel steering bar, type `/extensions` to inspect live `DuplexKernelEngine` diagnostics (`epoch`, `generation`, `activeVerbs`, valve latency, isolated fault counters), `/guide on | strict | off` to toggle built-in `core:co-pilot-guide` Co-Pilot Guide Mode out of the box, or `/reload` to hot-swap extensions while preserving `VirtualFileSystem` memory and `epoch`.
+Inside the Chrome MV3 SidePanel steering bar, type `/extensions` to inspect live `DuplexKernelEngine` diagnostics (`epoch`, `generation`, `activeVerbs`, valve latency, isolated fault counters), `/guide on | strict | off` to toggle built-in `core:co-pilot-guide` Co-Pilot Guide Mode out of the box, `/compact [focus]` for zero-blocking window compaction, or `/reload` to hot-swap extensions while preserving `VirtualFileSystem` memory and `epoch`.

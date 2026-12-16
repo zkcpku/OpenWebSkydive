@@ -165,16 +165,19 @@ export default defineDuplexExtension((bus) => {
 });
 ```
 
-### 加载方式与在线热重载（`pi /reload` 等价机制）
+### 加载方式与在线热重载（原生 `.ts` 支持 + `pi /reload` 等价机制）
 
-1. **自动发现目录**：将 `*.mjs` 或 `*.js` 放入工作区 `.openskydive/extensions/` 目录，网关启动时自动按字典序挂载。
-2. **CLI 显式挂载**：
+1. **自动发现目录（对标 `~/.pi/agent/extensions` 与 `.pi/extensions`）**：将单文件 `*.ts`、`*.mjs`、`*.js`（或子目录 `*/index.ts`）放入全局 `~/.openskydive/extensions/` 或项目 `.openskydive/extensions/` 目录，网关启动时无需手工预编译即可零临时文件按序挂载。
+2. **CLI 显式挂载（直接支持 `.ts` 与 `.mjs`）**：
    ```bash
-   npx openskydive-gateway --port 8787 -e ./examples/extensions/pin-compare-extension.mjs
+   npx openskydive-gateway --port 8787 -e ./examples/extensions/deferred-verbs-extension.ts
    ```
-3. **零停机热重载（保留会话 VFS 记忆与因果纪元 `epoch`，对标 `pi /reload`）**：
-   - **Chrome 侧边栏交互式斜杠命令**：直接在侧边栏底部输入框输入 `/extensions` 查看当前挂载的扩展、自定义动词与微秒级阀门耗时，或输入 `/reload` 原地热重载浏览器端与网关端扩展（保留 `VirtualFileSystem` 笔记与 `epoch`）。
-   - **网关 HTTP / MCP 热重载**：调用 `POST http://127.0.0.1:8787/api/extensions/reload` 或 MCP 工具 `openskydive_extensions`（`action: "reload"`），即可在不中断 WebSocket 会话的前提下热更新所有活动会话并向上游实时推送最新 `session.update` 语法与提示词。
+3. **零回合感知域渐进激活与零阻塞窗口压缩（对标 `pi` `kimi-deferred-tools` + `custom-compaction`）**：
+   - `bus.setActiveVerbs(...)` 支持挂载期默认掩码低频领域动词，再由 `onPercept` 在页面进入目标域名（如 `arxiv.org`）瞬间 `< 0.05 ms` 自动解掩码 EBNF 语法（相比半双工 `tool_search` 省去整整一轮额外 LLM 往返），或由 1-Token `use <domain>` 按需激活。
+   - `bus.onCompact((evt, ctx) => summary)` 与 `/compact [focus]` 在不暂停 `60fps` 双工音视频流的前提下，以 `< 0.5 ms` 同步摘要形式把扩展结构化状态跨 `window_id` 结转。
+4. **零停机热重载（保留会话 VFS 记忆与因果纪元 `epoch`，对标 `pi /reload`）**：
+   - **Chrome 侧边栏交互式斜杠命令**：直接在侧边栏底部输入框输入 `/extensions` 查看当前挂载的扩展、自定义动词与微秒级阀门耗时，输入 `/compact` 零阻塞压缩滚动上下文窗口，或输入 `/reload` 原地热重载浏览器端与网关端扩展（保留 `VirtualFileSystem` 笔记与 `epoch`）。
+   - **网关 HTTP / MCP 热重载**：调用 `POST http://127.0.0.1:8787/api/extensions/reload`、发送 `/reload` 命令或调用 MCP 工具 `openskydive_extensions`（`action: "reload"`），即可在不中断 WebSocket 会话的前提下热更新所有活动会话并向上游实时推送最新 `session.update` 语法与提示词。
 
 ---
 
