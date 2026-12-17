@@ -1220,6 +1220,56 @@ test("Real Chromium MV3 Extension E2E: CDP Screencast, 9-step AXTree inspect, Du
       await yamlAgent.destroy();
     }
 
+    // --- PHASE G: Verify real Chrome MV3 SidePanel DuplexExtension mount, /help, /verbs, /compact, custom /command & /reload ---
+    const sidepanelDuplexCheck = await panelPage.evaluate(async () => {
+      const api = window.__OPENSKYDIVE_PANEL_API__;
+      const ext = api.defineDuplexExtension((bus) => {
+        bus.name("e2e:sidepanel-audit");
+        bus.registerVerb({
+          verb: "flag",
+          syntax: "flag <note>",
+          parse: (rawArgs) => (rawArgs ? { params: { note: rawArgs } } : null),
+          execute: async (params) => `flagged:${params.note}`,
+        });
+        bus.registerCommand("audit_status", {
+          description: "Check sidepanel audit status",
+          handler: (_args, ctx) => `audit-ok:gen=${ctx.generation}`,
+        });
+      });
+      const mountedDiag = api.useExtension(ext);
+      await api.submitPromptText("/help");
+      await api.submitPromptText("/verbs move,click,flag,idle");
+      const maskedVerbs = api.getActiveVerbs();
+      await api.submitPromptText("/verbs all");
+      const restoredVerbs = api.getActiveVerbs();
+      await api.submitPromptText("/audit_status");
+      await api.submitPromptText("/extensions");
+      await api.submitPromptText("/reload");
+      const afterReloadDiag = api.getDuplexDiagnostics();
+      const chatText = document.getElementById("pane-chat")?.textContent ?? "";
+      return {
+        mountedDiag,
+        maskedVerbs,
+        restoredVerbs,
+        afterReloadDiag,
+        chatText,
+      };
+    });
+    assert.ok(
+      sidepanelDuplexCheck.mountedDiag.extensions.includes("e2e:sidepanel-audit"),
+      "Mounted custom DuplexExtension inside live Chrome MV3 SidePanel"
+    );
+    assert.deepEqual(sidepanelDuplexCheck.maskedVerbs, ["move", "click", "flag", "idle"]);
+    assert.equal(sidepanelDuplexCheck.restoredVerbs, null);
+    assert.ok(
+      sidepanelDuplexCheck.afterReloadDiag.generation > sidepanelDuplexCheck.mountedDiag.generation,
+      "/reload incremented DuplexKernelEngine mount generation without dropping session"
+    );
+    assert.equal(sidepanelDuplexCheck.afterReloadDiag.extensionErrors, 0);
+    assert.match(sidepanelDuplexCheck.chatText, /\[DuplexBus Commands\]/);
+    assert.match(sidepanelDuplexCheck.chatText, /\[\/audit_status\] audit-ok:gen=/);
+    assert.match(sidepanelDuplexCheck.chatText, /\[DuplexBus \/reload\] Hot-reloaded/);
+
     const htmlReport = await panelPage.evaluate(() =>
       window.__OPENSKYDIVE_PANEL_API__.getHtmlTraceReport()
     );
