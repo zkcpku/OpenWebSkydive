@@ -1233,7 +1233,12 @@ test("Real Chromium MV3 Extension E2E: CDP Screencast, 9-step AXTree inspect, Du
         });
         bus.registerCommand("audit_status", {
           description: "Check sidepanel audit status",
-          handler: (_args, ctx) => `audit-ok:gen=${ctx.generation}`,
+          handler: (_args, ctx) => {
+            ctx.appendEntry("sidepanel-audit", { checked: true });
+            ctx.ui.setStatus("audit", "Audit: READY");
+            ctx.ui.notify("SidePanel UI bridge verified", "info");
+            return `audit-ok:hasUI=${ctx.hasUI}:entries=${ctx.getEntries("sidepanel-audit").length}:gen=${ctx.generation}`;
+          },
         });
       });
       const mountedDiag = api.useExtension(ext);
@@ -1267,7 +1272,8 @@ test("Real Chromium MV3 Extension E2E: CDP Screencast, 9-step AXTree inspect, Du
     );
     assert.equal(sidepanelDuplexCheck.afterReloadDiag.extensionErrors, 0);
     assert.match(sidepanelDuplexCheck.chatText, /\[DuplexBus Commands\]/);
-    assert.match(sidepanelDuplexCheck.chatText, /\[\/audit_status\] audit-ok:gen=/);
+    assert.match(sidepanelDuplexCheck.chatText, /\[\/audit_status\] audit-ok:hasUI=true:entries=1:gen=/);
+    assert.match(sidepanelDuplexCheck.chatText, /SidePanel UI bridge verified/);
     assert.match(sidepanelDuplexCheck.chatText, /\[DuplexBus \/reload\] Hot-reloaded/);
 
     const htmlReport = await panelPage.evaluate(() =>

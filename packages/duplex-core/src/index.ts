@@ -151,17 +151,60 @@ export interface DuplexCommandResult {
   error?: string;
 }
 
+export interface DuplexJournalEntry<TData = unknown> {
+  id: string;
+  customType: string;
+  data: TData;
+  extension: string;
+  epoch: number;
+  generation: number;
+  ts: number;
+}
+
+export type DuplexUILevel = "info" | "warning" | "error";
+
+export interface DuplexUIBindings {
+  hasUI?: boolean;
+  notify?: (message: string, level: DuplexUILevel, extensionName: string) => void;
+  onStatusChange?: (statuses: Record<string, string>) => void;
+}
+
+export interface DuplexUIFacade {
+  /** Whether an interactive host UI (e.g. Chrome MV3 SidePanel) is attached (`false` in headless/CLI/MCP modes, `pi` `ctx.hasUI` counterpart). */
+  readonly hasUI: boolean;
+  /** Non-blocking host notification (`0 ms`, safe no-op in headless mode, `pi` `ctx.ui.notify` counterpart). */
+  notify: (message: string, level?: DuplexUILevel) => void;
+  /** Keyed status indicator allowing multiple extensions to coexist cleanly (`pi` `ctx.ui.setStatus` counterpart). Pass `undefined` to clear. */
+  setStatus: (key: string, text: string | undefined) => void;
+  /** Snapshot of all active extension status indicators. */
+  getStatuses: () => Record<string, string>;
+}
+
+export interface DuplexVerbConflict {
+  verb: string;
+  winner: string;
+  ignored: string;
+}
+
 export interface CoreBusContext<TPercept, TAction, TPreview = unknown> {
   readonly epoch: number;
   readonly generation: number;
   readonly state: Map<string, unknown>;
   readonly events: DuplexEventBus;
+  /** Whether an interactive UI adapter is bound (`pi` `ctx.hasUI` counterpart). */
+  readonly hasUI: boolean;
+  /** Mode-adaptive non-blocking UI facade (`pi` `ctx.ui` counterpart; safe no-op in headless mode). */
+  readonly ui: DuplexUIFacade;
   preempt: (reason: string) => CorePreemptEvent<TAction, TPreview>;
   injectPercept: (percept: TPercept, opts?: { allowAcrossEpochs?: boolean }) => {
     accepted: boolean;
     fenced: boolean;
   };
   emitDsl: (dslScript: string) => StreamActionUpdate<TAction, TPreview>[];
+  /** Appends an immutable event-sourced state record without entering the LLM context (`pi.appendEntry` counterpart). */
+  appendEntry: <TData = unknown>(customType: string, data: TData) => DuplexJournalEntry<TData>;
+  /** Reads persisted event-sourced entries for replay across `/reload` or session restore (`pi` `sessionManager.getEntries` counterpart). */
+  getEntries: <TData = unknown>(customType?: string) => DuplexJournalEntry<TData>[];
   /** Restricts active verb vocabulary across EBNF logit grammar, prompt, & stream (`null` restores all). */
   setActiveVerbs: (verbs: readonly string[] | null) => void;
   getActiveVerbs: () => string[] | null;
@@ -208,6 +251,12 @@ export interface CoreExtensionAPI<TPercept, TAction, TPreview = unknown> {
   name: (extensionName: string) => void;
   /** Reload-safe inter-extension pub/sub bus (`pi.events` counterpart). */
   readonly events: DuplexEventBus;
+  /** Mode-adaptive non-blocking UI facade (`pi` `ctx.ui` counterpart). */
+  readonly ui: DuplexUIFacade;
+  /** Appends an event-sourced record that survives `/reload` without entering model context (`pi.appendEntry` counterpart). */
+  appendEntry: <TData = unknown>(customType: string, data: TData) => DuplexJournalEntry<TData>;
+  /** Reads persisted event-sourced records during mount or `/reload` (`pi` `getEntries` counterpart). */
+  getEntries: <TData = unknown>(customType?: string) => DuplexJournalEntry<TData>[];
   onPercept: (
     filter: (
       percept: TPercept,
@@ -579,6 +628,7 @@ export class PrefixVerbStreamParser<TAction, TPreview = unknown> {
 }
 
 export interface DuplexKernelEngineOptions {
+  ui?: DuplexUIBindings;
   onTapError?: (channel: string, error: unknown, extensionName: string) => void;
   onExtensionError?: (hook: string, error: unknown, extensionName: string) => void;
 }
@@ -594,6 +644,13 @@ export interface DuplexKernelStats {
   maxValveUs: number;
   tapErrors: number;
   extensionErrors: number;
+  errorsByExtension: Record<string, number>;
+  entryCount: number;
+  statuses: Record<string, string>;
+}
+
+interface ExtensionSourceMeta {
+  name: string;
 }
 
 /**
@@ -621,49 +678,58 @@ export class DuplexKernelEngine<
   readonly state = new Map<string, unknown>();
   readonly events: DuplexEventBus;
 
-  private readonly eventMap = new Map<string, Set<(payload: any) => void>>();
+  private readonly eventMap = new Map<
+    string,
+    Set<{ meta?: ExtensionSourceMeta; fn: (payload: any) => void }>
+  >();
   private extensionEventCleanups: Array<() => void> = [];
-  private extensionNames: string[] = [];
+  private extensionMetas: ExtensionSourceMeta[] = [];
   private activeVerbSet: Set<string> | null = null;
   private filters: Array<{
-    ext: string;
+    meta: ExtensionSourceMeta;
     fn: (percept: TPercept, ctx: TContext) => TPercept | null | undefined;
   }> = [];
   private valves: Array<{
-    ext: string;
+    meta: ExtensionSourceMeta;
     fn: (impulse: TImpulse, ctx: TContext) => CoreValveDecision<TCommand>;
   }> = [];
   private verbResultMutators: Array<{
-    ext: string;
+    meta: ExtensionSourceMeta;
     fn: (event: any, ctx: TContext) => any;
   }> = [];
   private taps: Array<{
-    ext: string;
+    meta: ExtensionSourceMeta;
     channel: string;
     fn: (payload: any, ctx: TContext) => void | Promise<void>;
   }> = [];
   private commandList: Array<{
     baseName: string;
-    ext: string;
+    meta: ExtensionSourceMeta;
     description?: string;
     handler: (args: string, ctx: TContext) => string | void | Promise<string | void>;
   }> = [];
   private promptMutators: Array<{
-    ext: string;
+    meta: ExtensionSourceMeta;
     fn: (prompt: string, ctx: TContext) => string;
   }> = [];
   private compactMutators: Array<{
-    ext: string;
+    meta: ExtensionSourceMeta;
     fn: (info: any, ctx: TContext) => string | void | undefined;
   }> = [];
   private preemptListeners: Array<{
-    ext: string;
+    meta: ExtensionSourceMeta;
     fn: (evt: TPreempt, ctx: TContext) => void;
   }> = [];
   private disposeCleanups: Array<{
-    ext: string;
+    meta: ExtensionSourceMeta;
     fn: () => void;
   }> = [];
+
+  private journalEntries: DuplexJournalEntry<any>[] = [];
+  private entrySeq = 0;
+  private statusMap = new Map<string, string>();
+  private uiBindings: DuplexUIBindings;
+  private readonly errorsByExt = new Map<string, number>();
 
   private valveCalls = 0;
   private totalValveUs = 0;
@@ -675,31 +741,154 @@ export class DuplexKernelEngine<
 
   constructor(opts: DuplexKernelEngineOptions = {}) {
     this.opts = opts;
+    this.uiBindings = opts.ui ?? {};
     this.events = {
-      on: (event, handler) => {
-        let set = this.eventMap.get(event);
-        if (!set) {
-          set = new Set();
-          this.eventMap.set(event, set);
-        }
-        set.add(handler);
-        return () => {
-          set?.delete(handler);
-        };
-      },
+      on: (event, handler) => this.subscribeEvent(event, handler),
       emit: (event, payload) => {
         const set = this.eventMap.get(event);
         if (!set) return;
-        for (const fn of [...set]) {
+        for (const entry of [...set]) {
           try {
-            fn(payload);
+            entry.fn(payload);
           } catch (err) {
-            this.extensionErrors += 1;
-            this.opts.onExtensionError?.(`events:${event}`, err, "event_bus");
+            this.recordExtensionError(entry.meta?.name ?? "event_bus", `events:${event}`, err);
           }
         }
       },
     };
+  }
+
+  private subscribeEvent(
+    event: string,
+    handler: (payload: any) => void,
+    meta?: ExtensionSourceMeta
+  ): () => void {
+    let set = this.eventMap.get(event);
+    if (!set) {
+      set = new Set();
+      this.eventMap.set(event, set);
+    }
+    const item = { meta, fn: handler };
+    set.add(item);
+    return () => {
+      set?.delete(item);
+    };
+  }
+
+  private recordExtensionError(extName: string, hook: string, err: unknown): void {
+    this.extensionErrors += 1;
+    this.errorsByExt.set(extName, (this.errorsByExt.get(extName) ?? 0) + 1);
+    this.opts.onExtensionError?.(hook, err, extName);
+  }
+
+  setUIBindings(ui: DuplexUIBindings): void {
+    this.uiBindings = ui;
+  }
+
+  get hasUI(): boolean {
+    if (typeof this.uiBindings.hasUI === "boolean") return this.uiBindings.hasUI;
+    return Boolean(this.uiBindings.notify || this.uiBindings.onStatusChange);
+  }
+
+  createUIFacade(
+    sourceName = "runtime",
+    boundGeneration = this.currentGeneration
+  ): DuplexUIFacade {
+    const self = this;
+    return {
+      get hasUI() {
+        return self.hasUI;
+      },
+      notify: (message, level = "info") => {
+        if (boundGeneration !== self.currentGeneration) return;
+        try {
+          self.uiBindings.notify?.(message, level, sourceName);
+        } catch (err) {
+          self.recordExtensionError(sourceName, "ui.notify", err);
+        }
+      },
+      setStatus: (key, text) => {
+        if (boundGeneration !== self.currentGeneration) return;
+        const cleanKey = key.trim();
+        if (!cleanKey) return;
+        if (text === undefined || text === "") {
+          self.statusMap.delete(cleanKey);
+        } else {
+          self.statusMap.set(cleanKey, text);
+        }
+        try {
+          self.uiBindings.onStatusChange?.(self.getStatuses());
+        } catch (err) {
+          self.recordExtensionError(sourceName, "ui.setStatus", err);
+        }
+      },
+      getStatuses: () => self.getStatuses(),
+    };
+  }
+
+  getStatuses(): Record<string, string> {
+    const out: Record<string, string> = {};
+    for (const [k, v] of this.statusMap.entries()) out[k] = v;
+    return out;
+  }
+
+  appendEntry<TData = unknown>(
+    customType: string,
+    data: TData,
+    extensionName = "runtime"
+  ): DuplexJournalEntry<TData> {
+    const cleanType = customType.trim();
+    if (!cleanType) {
+      throw new Error("Duplex appendEntry requires a non-empty customType.");
+    }
+    const entry: DuplexJournalEntry<TData> = {
+      id: `entry_${++this.entrySeq}`,
+      customType: cleanType,
+      data,
+      extension: extensionName,
+      epoch: this.currentEpoch,
+      generation: this.currentGeneration,
+      ts: Date.now(),
+    };
+    this.journalEntries.push(entry);
+    this.events.emit("journal:appended", entry);
+    return entry;
+  }
+
+  getEntries<TData = unknown>(customType?: string): DuplexJournalEntry<TData>[] {
+    const filterType = customType?.trim();
+    const matched = filterType
+      ? this.journalEntries.filter((e) => e.customType === filterType)
+      : this.journalEntries;
+    return matched.map((e) => ({ ...e }));
+  }
+
+  exportEntriesJsonl(): string {
+    return this.journalEntries.map((e) => JSON.stringify(e)).join("\n");
+  }
+
+  importEntriesJsonl(jsonl: string): number {
+    let imported = 0;
+    for (const rawLine of jsonl.split(/\r?\n/)) {
+      const trimmed = rawLine.trim();
+      if (!trimmed) continue;
+      const parsed = JSON.parse(trimmed) as DuplexJournalEntry<any>;
+      if (parsed && typeof parsed.customType === "string" && parsed.customType.trim()) {
+        this.entrySeq += 1;
+        this.journalEntries.push({
+          id: parsed.id || `entry_${this.entrySeq}`,
+          customType: parsed.customType.trim(),
+          data: parsed.data,
+          extension: parsed.extension || "restored",
+          epoch: typeof parsed.epoch === "number" ? parsed.epoch : this.currentEpoch,
+          generation:
+            typeof parsed.generation === "number" ? parsed.generation : this.currentGeneration,
+          ts: typeof parsed.ts === "number" ? parsed.ts : Date.now(),
+        });
+        imported += 1;
+      }
+    }
+    return imported;
   }
 
   get epoch(): number {
@@ -756,8 +945,12 @@ export class DuplexKernelEngine<
   mountExtension(
     fallbackName: string | undefined,
     mountFn: (reg: {
+      meta: ExtensionSourceMeta;
       setName: (name: string) => void;
       events: DuplexEventBus;
+      ui: DuplexUIFacade;
+      appendEntry: <TData = unknown>(customType: string, data: TData) => DuplexJournalEntry<TData>;
+      getEntries: <TData = unknown>(customType?: string) => DuplexJournalEntry<TData>[];
       addFilter: (fn: (percept: TPercept, ctx: TContext) => TPercept | null | undefined) => void;
       addValve: (fn: (impulse: TImpulse, ctx: TContext) => CoreValveDecision<TCommand>) => void;
       addVerbResultMutator: (fn: (event: any, ctx: TContext) => any) => void;
@@ -768,25 +961,43 @@ export class DuplexKernelEngine<
       addPreemptListener: (fn: (evt: TPreempt, ctx: TContext) => void) => void;
       addDisposeCleanup: (fn: () => void) => void;
     }) => void | (() => void)
-  ): string {
-    let extName = fallbackName || `ext_${this.extensionNames.length + 1}`;
+  ): ExtensionSourceMeta {
+    const meta: ExtensionSourceMeta = {
+      name: fallbackName || `ext_${this.extensionMetas.length + 1}`,
+    };
+    const mountGeneration = this.currentGeneration;
     const scopedEvents: DuplexEventBus = {
       on: (event, handler) => {
-        const off = this.events.on(event, handler);
+        const off = this.subscribeEvent(event, handler, meta);
         this.extensionEventCleanups.push(off);
         return off;
       },
       emit: (event, payload) => this.events.emit(event, payload),
     };
+    const self = this;
+    const scopedUI: DuplexUIFacade = {
+      get hasUI() {
+        return self.hasUI;
+      },
+      notify: (msg, level = "info") =>
+        self.createUIFacade(meta.name, mountGeneration).notify(msg, level),
+      setStatus: (key, text) =>
+        self.createUIFacade(meta.name, mountGeneration).setStatus(key, text),
+      getStatuses: () => self.getStatuses(),
+    };
     const returnedCleanup = mountFn({
+      meta,
       setName: (n) => {
-        if (n.trim()) extName = n.trim();
+        if (n.trim()) meta.name = n.trim();
       },
       events: scopedEvents,
-      addFilter: (fn) => this.filters.push({ ext: extName, fn }),
-      addValve: (fn) => this.valves.push({ ext: extName, fn }),
-      addVerbResultMutator: (fn) => this.verbResultMutators.push({ ext: extName, fn }),
-      addTap: (channel, fn) => this.taps.push({ ext: extName, channel, fn }),
+      ui: scopedUI,
+      appendEntry: (customType, data) => this.appendEntry(customType, data, meta.name),
+      getEntries: (customType) => this.getEntries(customType),
+      addFilter: (fn) => this.filters.push({ meta, fn }),
+      addValve: (fn) => this.valves.push({ meta, fn }),
+      addVerbResultMutator: (fn) => this.verbResultMutators.push({ meta, fn }),
+      addTap: (channel, fn) => this.taps.push({ meta, channel, fn }),
       addCommand: (name, spec) => {
         const clean = name.trim().replace(/^\/+/, "").toLowerCase();
         if (!clean || /\s/.test(clean)) {
@@ -794,21 +1005,21 @@ export class DuplexKernelEngine<
         }
         this.commandList.push({
           baseName: clean,
-          ext: extName,
+          meta,
           description: spec.description,
           handler: spec.handler,
         });
       },
-      addPromptMutator: (fn) => this.promptMutators.push({ ext: extName, fn }),
-      addCompactMutator: (fn) => this.compactMutators.push({ ext: extName, fn }),
-      addPreemptListener: (fn) => this.preemptListeners.push({ ext: extName, fn }),
-      addDisposeCleanup: (fn) => this.disposeCleanups.push({ ext: extName, fn }),
+      addPromptMutator: (fn) => this.promptMutators.push({ meta, fn }),
+      addCompactMutator: (fn) => this.compactMutators.push({ meta, fn }),
+      addPreemptListener: (fn) => this.preemptListeners.push({ meta, fn }),
+      addDisposeCleanup: (fn) => this.disposeCleanups.push({ meta, fn }),
     });
     if (typeof returnedCleanup === "function") {
-      this.disposeCleanups.push({ ext: extName, fn: returnedCleanup });
+      this.disposeCleanups.push({ meta, fn: returnedCleanup });
     }
-    this.extensionNames.push(extName);
-    return extName;
+    this.extensionMetas.push(meta);
+    return meta;
   }
 
   clearExtensions(): void {
@@ -822,13 +1033,12 @@ export class DuplexKernelEngine<
       try {
         item.fn();
       } catch (err) {
-        this.extensionErrors += 1;
-        this.opts.onExtensionError?.("onDispose", err, item.ext);
+        this.recordExtensionError(item.meta.name, "onDispose", err);
       }
     }
     for (const off of this.extensionEventCleanups) off();
     this.extensionEventCleanups = [];
-    this.extensionNames = [];
+    this.extensionMetas = [];
     this.filters = [];
     this.valves = [];
     this.verbResultMutators = [];
@@ -837,6 +1047,14 @@ export class DuplexKernelEngine<
     this.promptMutators = [];
     this.compactMutators = [];
     this.preemptListeners = [];
+    if (this.statusMap.size > 0) {
+      this.statusMap.clear();
+      try {
+        this.uiBindings.onStatusChange?.({});
+      } catch {
+        // Ignore host UI listener errors during teardown
+      }
+    }
   }
 
   runCompactMutators<TInfo>(info: TInfo, ctx: TContext): string[] {
@@ -848,8 +1066,7 @@ export class DuplexKernelEngine<
           notes.push(out.trim());
         }
       } catch (err) {
-        this.extensionErrors += 1;
-        this.opts.onExtensionError?.("onCompact", err, m.ext);
+        this.recordExtensionError(m.meta.name, "onCompact", err);
       }
     }
     return notes;
@@ -883,7 +1100,7 @@ export class DuplexKernelEngine<
       return {
         name: invName,
         baseName: cmd.baseName,
-        ext: cmd.ext,
+        ext: cmd.meta.name,
         description: cmd.description,
         handler: cmd.handler,
       };
@@ -917,8 +1134,7 @@ export class DuplexKernelEngine<
         output: typeof out === "string" ? out : undefined,
       };
     } catch (err: any) {
-      this.extensionErrors += 1;
-      this.opts.onExtensionError?.(`command:${entry.name}`, err, entry.ext);
+      this.recordExtensionError(entry.ext, `command:${entry.name}`, err);
       const errMsg = String(err?.message ?? err);
       return {
         handled: true,
@@ -937,11 +1153,10 @@ export class DuplexKernelEngine<
     for (const f of this.filters) {
       try {
         const next = f.fn(cur, ctx);
-        if (next === null) return { accepted: false, percept: null, droppedBy: f.ext };
+        if (next === null) return { accepted: false, percept: null, droppedBy: f.meta.name };
         if (next !== undefined) cur = next;
       } catch (err) {
-        this.extensionErrors += 1;
-        this.opts.onExtensionError?.("onPercept", err, f.ext);
+        this.recordExtensionError(f.meta.name, "onPercept", err);
       }
     }
     if (cur === null || cur === undefined) {
@@ -965,17 +1180,16 @@ export class DuplexKernelEngine<
         this.valveCalls += 1;
         this.totalValveUs += us;
         if (us > this.maxValveUs) this.maxValveUs = us;
-        this.extensionErrors += 1;
-        this.opts.onExtensionError?.("onImpulse", err, valve.ext);
+        this.recordExtensionError(valve.meta.name, "onImpulse", err);
         // Fail-safe (`pi` tool_call error policy): block unverified impulse without crashing the live stream
         return {
-          blockedReason: `ImpulseValve "${valve.ext}" threw: ${String(err?.message ?? err)}`,
+          blockedReason: `ImpulseValve "${valve.meta.name}" threw: ${String(err?.message ?? err)}`,
           preempt: false,
         };
       }
       if (decision && typeof (decision as unknown as Promise<unknown>).then === "function") {
         throw new TypeError(
-          `Duplex ImpulseValve "${valve.ext}" returned a Promise. Full-duplex efferent valves MUST be synchronous (< 0.1ms) so token decoding never stalls; rewrite risky actions into temporal confirmations or move async work to bus.tap().`
+          `Duplex ImpulseValve "${valve.meta.name}" returned a Promise. Full-duplex efferent valves MUST be synchronous (< 0.1ms) so token decoding never stalls; rewrite risky actions into temporal confirmations or move async work to bus.tap().`
         );
       }
       const us = Math.max(0, nowMicros() - t0);
@@ -1010,8 +1224,7 @@ export class DuplexKernelEngine<
           curEvent = { ...curEvent, [resultKey]: out };
         }
       } catch (err) {
-        this.extensionErrors += 1;
-        this.opts.onExtensionError?.("onVerbResult", err, m.ext);
+        this.recordExtensionError(m.meta.name, "onVerbResult", err);
       }
     }
     return { value: curEvent[resultKey] as TResult | undefined, suppressed: false };
@@ -1033,12 +1246,12 @@ export class DuplexKernelEngine<
           if (out && typeof (out as Promise<void>).catch === "function") {
             (out as Promise<void>).catch((err) => {
               this.tapErrors += 1;
-              this.opts.onTapError?.(channel, err, entry.ext);
+              this.opts.onTapError?.(channel, err, entry.meta.name);
             });
           }
         } catch (err) {
           this.tapErrors += 1;
-          this.opts.onTapError?.(channel, err, entry.ext);
+          this.opts.onTapError?.(channel, err, entry.meta.name);
         }
       });
     }
@@ -1050,8 +1263,7 @@ export class DuplexKernelEngine<
       try {
         out = m.fn(out, ctx);
       } catch (err) {
-        this.extensionErrors += 1;
-        this.opts.onExtensionError?.("onPrompt", err, m.ext);
+        this.recordExtensionError(m.meta.name, "onPrompt", err);
       }
     }
     return out;
@@ -1062,17 +1274,20 @@ export class DuplexKernelEngine<
       try {
         l.fn(evt, ctx);
       } catch (err) {
-        this.extensionErrors += 1;
-        this.opts.onExtensionError?.("onPreempt", err, l.ext);
+        this.recordExtensionError(l.meta.name, "onPreempt", err);
       }
     }
   }
 
   stats(): DuplexKernelStats {
+    const errorsByExtension: Record<string, number> = {};
+    for (const [k, v] of this.errorsByExt.entries()) {
+      errorsByExtension[k] = v;
+    }
     return {
       epoch: this.currentEpoch,
       generation: this.currentGeneration,
-      extensions: [...this.extensionNames],
+      extensions: this.extensionMetas.map((m) => m.name),
       commands: this.resolveRegisteredCommands().map((c) => c.name),
       activeVerbs: this.getActiveVerbs(),
       valveCalls: this.valveCalls,
@@ -1081,6 +1296,9 @@ export class DuplexKernelEngine<
       maxValveUs: Number(this.maxValveUs.toFixed(2)),
       tapErrors: this.tapErrors,
       extensionErrors: this.extensionErrors,
+      errorsByExtension,
+      entryCount: this.journalEntries.length,
+      statuses: this.getStatuses(),
     };
   }
 }
@@ -1089,6 +1307,7 @@ export interface DuplexBusOptions<TPercept, TAction, TPreview = unknown> {
   idPrefix?: string;
   basePrompt?: string;
   baseEbnf?: string;
+  ui?: DuplexUIBindings;
   extensions?: CoreExtension<TPercept, TAction, TPreview>[];
   onActionUpdates?: (updates: StreamActionUpdate<TAction, TPreview>[], epoch: number) => void;
   onTapError?: (channel: CoreTapChannel, error: unknown, extensionName: string) => void;
@@ -1098,6 +1317,7 @@ export interface DuplexBusOptions<TPercept, TAction, TPreview = unknown> {
 export interface DuplexBusDiagnostics extends DuplexKernelStats {
   seq: number;
   verbs: string[];
+  verbConflicts: DuplexVerbConflict[];
 }
 
 /**
@@ -1119,11 +1339,18 @@ export class DuplexBus<TPercept, TAction, TPreview = unknown> {
   readonly parser: PrefixVerbStreamParser<TAction, TPreview>;
   private readonly opts: DuplexBusOptions<TPercept, TAction, TPreview>;
   private verbSpecs = new Map<string, CoreVerbSpec<TAction, TPercept, TPreview, any>>();
+  private verbOwners = new Map<string, ExtensionSourceMeta>();
+  private verbConflicts: Array<{
+    verb: string;
+    winner: ExtensionSourceMeta;
+    ignored: ExtensionSourceMeta;
+  }> = [];
   private verbSequentialTails = new Map<string, Promise<void>>();
 
   constructor(opts: DuplexBusOptions<TPercept, TAction, TPreview> = {}) {
     this.opts = opts;
     this.kernel = new DuplexKernelEngine({
+      ui: opts.ui,
       onTapError: (ch, err, ext) => opts.onTapError?.(ch as CoreTapChannel, err, ext),
       onExtensionError: opts.onExtensionError,
     });
@@ -1143,6 +1370,11 @@ export class DuplexBus<TPercept, TAction, TPreview = unknown> {
     return this.kernel.generation;
   }
 
+  setUIBindings(ui: DuplexUIBindings): this {
+    this.kernel.setUIBindings(ui);
+    return this;
+  }
+
   setActiveVerbs(verbs: readonly string[] | null): this {
     this.kernel.setActiveVerbs(verbs);
     return this;
@@ -1152,14 +1384,42 @@ export class DuplexBus<TPercept, TAction, TPreview = unknown> {
     return this.kernel.getActiveVerbs();
   }
 
+  appendEntry<TData = unknown>(
+    customType: string,
+    data: TData,
+    extensionName = "runtime"
+  ): DuplexJournalEntry<TData> {
+    return this.kernel.appendEntry(customType, data, extensionName);
+  }
+
+  getEntries<TData = unknown>(customType?: string): DuplexJournalEntry<TData>[] {
+    return this.kernel.getEntries(customType);
+  }
+
+  exportEntriesJsonl(): string {
+    return this.kernel.exportEntriesJsonl();
+  }
+
+  importEntriesJsonl(jsonl: string): number {
+    return this.kernel.importEntriesJsonl(jsonl);
+  }
+
   private mountVerbSpec(
     spec: CoreVerbSpec<TAction, TPercept, TPreview, any>,
-    emitEvent: boolean
+    owner: ExtensionSourceMeta,
+    isRuntimeUpdate: boolean
   ): void {
     const key = spec.verb.trim().toLowerCase();
+    const existingOwner = this.verbOwners.get(key);
+    if (!isRuntimeUpdate && existingOwner && existingOwner !== owner) {
+      // `pi` ExtensionRunner tool registry rule: when two extensions register the same verb, first-loaded wins!
+      this.verbConflicts.push({ verb: key, winner: existingOwner, ignored: owner });
+      return;
+    }
+    this.verbOwners.set(key, owner);
     this.verbSpecs.set(key, spec);
     this.parser.registerVerb(spec);
-    if (emitEvent) {
+    if (isRuntimeUpdate) {
       this.events.emit("verbs:registered", { verb: key });
     }
   }
@@ -1169,11 +1429,14 @@ export class DuplexBus<TPercept, TAction, TPreview = unknown> {
       ext({
         name: reg.setName,
         events: reg.events,
+        ui: reg.ui,
+        appendEntry: reg.appendEntry,
+        getEntries: reg.getEntries,
         onPercept: reg.addFilter,
         onImpulse: reg.addValve,
         onVerbResult: reg.addVerbResultMutator,
         tap: reg.addTap as CoreTapObserverFn<TPercept, TAction, TPreview>,
-        registerVerb: (spec) => this.mountVerbSpec(spec, false),
+        registerVerb: (spec) => this.mountVerbSpec(spec, reg.meta, false),
         registerCommand: reg.addCommand,
         setActiveVerbs: (verbs) => this.setActiveVerbs(verbs),
         getActiveVerbs: () => this.getActiveVerbs(),
@@ -1207,6 +1470,8 @@ export class DuplexBus<TPercept, TAction, TPreview = unknown> {
   reloadExtensions(extensions: CoreExtension<TPercept, TAction, TPreview>[]): this {
     this.kernel.clearExtensions();
     this.verbSpecs.clear();
+    this.verbOwners.clear();
+    this.verbConflicts = [];
     this.verbSequentialTails.clear();
     this.parser.clearVerbs();
     for (const ext of extensions) this.use(ext);
@@ -1217,16 +1482,21 @@ export class DuplexBus<TPercept, TAction, TPreview = unknown> {
   dispose(): void {
     this.kernel.clearExtensions();
     this.verbSpecs.clear();
+    this.verbOwners.clear();
+    this.verbConflicts = [];
     this.verbSequentialTails.clear();
     this.parser.clearVerbs();
   }
 
   private createContext(
     boundEpoch: number,
-    boundGeneration = this.kernel.generation
+    boundGeneration = this.kernel.generation,
+    sourceName = "runtime"
   ): CoreBusContext<TPercept, TAction, TPreview> {
     let activeEpoch = boundEpoch;
     const isGenerationStale = () => boundGeneration !== this.kernel.generation;
+    const uiFacade = this.kernel.createUIFacade(sourceName, boundGeneration);
+    const self = this;
     return {
       get epoch() {
         return activeEpoch;
@@ -1234,6 +1504,10 @@ export class DuplexBus<TPercept, TAction, TPreview = unknown> {
       generation: boundGeneration,
       state: this.state,
       events: this.events,
+      get hasUI() {
+        return self.kernel.hasUI;
+      },
+      ui: uiFacade,
       preempt: (reason) => {
         if (isGenerationStale()) {
           return {
@@ -1258,13 +1532,15 @@ export class DuplexBus<TPercept, TAction, TPreview = unknown> {
         if (isGenerationStale() || activeEpoch !== this.kernel.epoch) return [];
         return this.emitDsl(dslScript, { sourceEpoch: activeEpoch });
       },
+      appendEntry: (customType, data) => this.kernel.appendEntry(customType, data, sourceName),
+      getEntries: (customType) => this.kernel.getEntries(customType),
       setActiveVerbs: (verbs) => {
         if (!isGenerationStale()) this.kernel.setActiveVerbs(verbs);
       },
       getActiveVerbs: () => this.kernel.getActiveVerbs(),
       registerVerb: (spec) => {
         if (!isGenerationStale()) {
-          this.mountVerbSpec(spec, true);
+          this.mountVerbSpec(spec, { name: sourceName }, true);
         }
       },
     };
@@ -1390,7 +1666,9 @@ export class DuplexBus<TPercept, TAction, TPreview = unknown> {
           parentSignal.aborted ||
           boundEpoch !== this.kernel.epoch ||
           boundGeneration !== this.kernel.generation;
-        const baseCtx = this.createContext(boundEpoch, boundGeneration);
+        const ownerName =
+          this.verbOwners.get(spec.verb.trim().toLowerCase())?.name ?? "runtime";
+        const baseCtx = this.createContext(boundEpoch, boundGeneration, ownerName);
         const effectCtx: CoreEffectContext<TPercept, TAction, TPreview> = Object.assign(
           baseCtx,
           {
@@ -1610,6 +1888,11 @@ export class DuplexBus<TPercept, TAction, TPreview = unknown> {
       ...this.kernel.stats(),
       seq: this.impulseSeq,
       verbs: [...this.verbSpecs.keys()],
+      verbConflicts: this.verbConflicts.map((c) => ({
+        verb: c.verb,
+        winner: c.winner.name,
+        ignored: c.ignored.name,
+      })),
     };
   }
 }

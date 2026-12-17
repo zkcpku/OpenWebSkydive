@@ -16,6 +16,7 @@ import {
   type CommandStreamUpdate,
   type DuplexDiagnostics,
   type DuplexExtension,
+  type DuplexUIBindings,
   type GatewayToClientEvent,
   type OmniSessionConfig,
   type ReasoningEffort,
@@ -50,6 +51,7 @@ export interface ExtensionSessionOptions {
   followActiveTab?: boolean;
   customInstructions: string;
   extensions?: DuplexExtension[];
+  ui?: DuplexUIBindings;
 }
 
 function arrayBufferToBase64(buf: ArrayBuffer): string {
@@ -310,6 +312,7 @@ export class BrowserOmniRuntime {
       cursorPreset: this.opts.cursorPreset,
       reasoningEffort: this.opts.reasoningEffort,
       customInstructions: this.opts.customInstructions,
+      ui: this.opts.ui,
       extensions: this.buildDirectExtensions(),
       onThinkingDelta: (delta) => this.onEvent({ type: "transcript.delta", role: "thinking", delta }),
       onMotorUpdates: (updates) => this.dispatchDirectUpdates(updates),

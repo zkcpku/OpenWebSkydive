@@ -869,7 +869,21 @@ async function connectSession(): Promise<void> {
 
   runtime?.stop();
   runtime = new BrowserOmniRuntime(
-    { ...opts, extensions: [...mountedUserExtensions] },
+    {
+      ...opts,
+      extensions: [...mountedUserExtensions],
+      ui: {
+        hasUI: true,
+        notify: (message, level, extensionName) => {
+          const prefix = level === "error" ? "⚠ " : level === "warning" ? "! " : "";
+          appendChatLog("system", `${prefix}[${extensionName}] ${message}`);
+          appendDslLog(`${prefix}[${extensionName}] ${message}`, level === "error" ? "cancelled" : "ready");
+        },
+        onStatusChange: () => {
+          if (latestTiming) renderTimingPane(latestTiming);
+        },
+      },
+    },
     handleRuntimeEvent
   );
 

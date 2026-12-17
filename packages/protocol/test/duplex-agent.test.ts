@@ -4,6 +4,7 @@ import { performance } from "node:perf_hooks";
 import {
   DuplexAgent,
   StreamingDslParser,
+  coPilotGuideExtension,
   createStandardDuplexExtensions,
   defineDuplexExtension,
   frameDedupeExtension,
@@ -1072,4 +1073,70 @@ test("DuplexAgent supports onVerbResult redaction/suppression, invocation-scoped
 
   agent.dispose();
 });
+
+test("DuplexAgent supports event-sourced coPilotGuideExtension replay across /reload & JSONL restore, verbConflicts, and ctx.ui", async () => {
+  const uiNotes: string[] = [];
+  let latestStatuses: Record<string, string> = {};
+
+  const extPrimary = defineDuplexExtension((bus) => {
+    bus.registerVerb({
+      verb: "bookmark",
+      syntax: "bookmark <tag>",
+      parse: (rawArgs) => (rawArgs ? { params: { tag: rawArgs.trim() } } : null),
+      execute: (params, ctx) => {
+        ctx.ui.notify(`Bookmarked ${params.tag}`, "info");
+      },
+    });
+    bus.name("ext:bookmark-primary");
+  });
+
+  const extDuplicate = defineDuplexExtension((bus) => {
+    bus.name("ext:bookmark-duplicate");
+    bus.registerVerb({
+      verb: "bookmark",
+      syntax: "bookmark <tag>",
+      parse: () => ({ params: { tag: "wrong" } }),
+    });
+  });
+
+  const agent = new DuplexAgent({
+    ui: {
+      hasUI: true,
+      notify: (msg, level, ext) => uiNotes.push(`${ext}:${level}:${msg}`),
+      onStatusChange: (s) => {
+        latestStatuses = s;
+      },
+    },
+    extensions: [coPilotGuideExtension(), extPrimary, extDuplicate],
+  });
+
+  assert.deepEqual(agent.diagnostics().verbConflicts, [
+    { verb: "bookmark", winner: "ext:bookmark-primary", ignored: "ext:bookmark-duplicate" },
+  ]);
+
+  agent.feedTokens("bookmark qwen3\n");
+  await new Promise((r) => setTimeout(r, 20));
+  assert.equal(uiNotes.length, 1);
+  assert.match(uiNotes[0], /Bookmarked qwen3/);
+
+  // Enable `/guide strict` -> appends event-sourced entry without polluting VFS digest!
+  const vfsDigestBefore = agent.diagnostics().vfsDigest;
+  await agent.executeCommand("/guide strict");
+  assert.equal(latestStatuses.guide, "Guide: STRICT");
+  assert.equal(agent.diagnostics().vfsDigest, vfsDigestBefore);
+  assert.ok(!agent.diagnostics().vfsDigest.includes("guide-mode"));
+  assert.equal(agent.getEntries("guide-mode").length, 1);
+
+  // Export JSONL & import into a fresh DuplexAgent before mounting `coPilotGuideExtension` -> replays STRICT mode!
+  const jsonl = agent.exportEntriesJsonl();
+  const restored = new DuplexAgent();
+  restored.importEntriesJsonl(jsonl);
+  restored.use(coPilotGuideExtension());
+  assert.deepEqual(restored.getActiveVerbs(), ["move", "scroll", "draw", "say", "idle", "pin"]);
+  assert.equal(restored.diagnostics().statuses.guide, "Guide: STRICT");
+
+  agent.dispose();
+  restored.dispose();
+});
+
 

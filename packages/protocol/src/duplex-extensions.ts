@@ -297,21 +297,41 @@ export function coPilotGuideExtension(opts: CoPilotGuideOptions = {}): DuplexExt
 
   return defineDuplexExtension((bus) => {
     bus.name(extName);
+    let currentMode: "off" | "on" | "strict" = "off";
+
+    // Event-sourced replay (`pi` `plan-mode` `getEntries()` counterpart):
+    // Reconstruct active guide mode & status pill across `/reload` or journal import without polluting LLM context!
+    const history = bus.getEntries<{ mode: "off" | "on" | "strict" }>("guide-mode");
+    if (history.length > 0) {
+      currentMode = history[history.length - 1].data.mode;
+      if (currentMode === "strict") {
+        bus.setActiveVerbs(strictVerbs);
+        bus.ui.setStatus("guide", "Guide: STRICT");
+      } else if (currentMode === "on") {
+        bus.ui.setStatus("guide", "Guide: ON");
+      }
+    }
 
     bus.registerCommand("guide", {
       description: "Toggle Co-Pilot Guide Mode (/guide [on|strict|off])",
       handler: (args, ctx) => {
         const arg = args.trim().toLowerCase();
         if (arg === "strict") {
+          currentMode = "strict";
           ctx.state.set("guideMode", true);
+          ctx.appendEntry("guide-mode", { mode: "strict" });
           ctx.setActiveVerbs(strictVerbs);
+          ctx.ui.setStatus("guide", "Guide: STRICT");
           ctx.events.emit("guide:toggled", { enabled: true, strict: true });
           return "Guide Mode STRICT (EBNF logit mask pruned to non-mutating verbs)";
         }
-        const prev = ctx.state.get("guideMode") === true;
+        const prev = currentMode !== "off" || ctx.state.get("guideMode") === true;
         const next = arg === "on" ? true : arg === "off" ? false : !prev;
+        currentMode = next ? "on" : "off";
         ctx.state.set("guideMode", next);
+        ctx.appendEntry("guide-mode", { mode: currentMode });
         ctx.setActiveVerbs(null);
+        ctx.ui.setStatus("guide", next ? "Guide: ON" : undefined);
         ctx.events.emit("guide:toggled", { enabled: next, strict: false });
         return `Guide Mode ${next ? "ON (clicks transmuted to visual highlights)" : "OFF (autonomous motor active)"}`;
       },
@@ -319,7 +339,7 @@ export function coPilotGuideExtension(opts: CoPilotGuideOptions = {}): DuplexExt
 
     bus.onImpulse((impulse, ctx) => {
       if (
-        ctx.state.get("guideMode") === true &&
+        (currentMode !== "off" || ctx.state.get("guideMode") === true) &&
         impulse.update.op === "ready" &&
         impulse.update.command?.kind === "click"
       ) {

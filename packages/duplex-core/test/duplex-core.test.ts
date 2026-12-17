@@ -733,3 +733,101 @@ test("Domain 8 (pi Closed-Loop Feedback Parity): onVerbResult patch/suppression/
 
   bus.dispose();
 });
+
+test("Domain 9 (pi Source Scope, Verb Precedence, Event-Sourced Journal & Mode UI): late-bound name, verbConflicts, appendEntry & ui", async () => {
+  type Percept = { kind: "input" | "drop"; text: string };
+  type Action = { kind: "mark"; owner: string; arg: string };
+
+  // Registers hooks BEFORE calling `bus.name(...)` to prove late-bound source attribution (`meta` ref)
+  const extFirst = defineCoreExtension<Percept, Action>((bus) => {
+    const prior = bus.getEntries<{ count: number }>("mark-count");
+    let count = prior.length > 0 ? prior[prior.length - 1].data.count : 0;
+
+    bus.onPercept((p) => (p.kind === "drop" ? null : p));
+    bus.events.on("trigger-err", () => {
+      throw new Error("boom in event listener");
+    });
+    bus.registerVerb<{ arg: string }>({
+      verb: "mark",
+      syntax: "mark <arg>",
+      parse: (rawArgs) => ({
+        action: { kind: "mark", owner: "first", arg: rawArgs.trim() },
+        params: { arg: rawArgs.trim() },
+      }),
+      execute: (params, ctx) => {
+        count += 1;
+        ctx.appendEntry("mark-count", { count, last: params.arg });
+        ctx.ui.setStatus("mark", `marks=${count}`);
+        ctx.ui.notify(`Marked ${params.arg}`, "info");
+      },
+    });
+    bus.registerCommand("count", {
+      handler: () => `count=${count}`,
+    });
+    bus.name("ext:first-owner");
+  });
+
+  // Second extension tries to register the same verb `"mark"` -> first-mounted wins (`pi` rule)
+  const extSecond = defineCoreExtension<Percept, Action>((bus) => {
+    bus.name("ext:second-contender");
+    bus.registerVerb({
+      verb: "mark",
+      syntax: "mark <arg>",
+      parse: (rawArgs) => ({ action: { kind: "mark", owner: "second", arg: rawArgs.trim() } }),
+    });
+  });
+
+  const bus = new DuplexBus<Percept, Action>({ extensions: [extFirst, extSecond] });
+
+  // Headless by default (`hasUI === false`), safe no-op `ui`
+  assert.equal(bus.kernel.hasUI, false);
+
+  // Late-bound `bus.name("ext:first-owner")` attributed `droppedBy`, `commands`, and `events` errors!
+  const dropRes = bus.ingest({ kind: "drop", text: "secret" });
+  assert.equal(dropRes.accepted, false);
+  assert.equal(dropRes.droppedBy, "ext:first-owner");
+  assert.equal(bus.getCommands()[0].extension, "ext:first-owner");
+
+  bus.events.emit("trigger-err");
+  const diag1 = bus.diagnostics();
+  assert.equal(diag1.errorsByExtension["ext:first-owner"], 1);
+  assert.deepEqual(diag1.verbConflicts, [
+    { verb: "mark", winner: "ext:first-owner", ignored: "ext:second-contender" },
+  ]);
+
+  // Attach interactive UI bindings dynamically (`setUIBindings`)
+  const notifications: string[] = [];
+  bus.setUIBindings({
+    hasUI: true,
+    notify: (msg, level, ext) => notifications.push(`${ext}:${level}:${msg}`),
+  });
+  assert.equal(bus.kernel.hasUI, true);
+
+  const updates = bus.feed("mark item-1\nmark item-2\n");
+  const readyUpdates = updates.filter((u) => u.op === "ready");
+  assert.equal(readyUpdates[0]?.action?.owner, "first");
+  await new Promise((r) => setTimeout(r, 20));
+
+  assert.deepEqual(notifications, [
+    "ext:first-owner:info:Marked item-1",
+    "ext:first-owner:info:Marked item-2",
+  ]);
+  assert.equal(bus.diagnostics().statuses.mark, "marks=2");
+  assert.equal(bus.diagnostics().entryCount, 2);
+
+  // Reload extensions -> `extFirst` replays `count=2` from append-only journal (`getEntries`)!
+  bus.reloadExtensions([extFirst]);
+  const cmdOut = await bus.executeCommand("/count");
+  assert.equal(cmdOut.output, "count=2");
+
+  // Export & import JSONL into a brand-new bus instance -> deterministic event-sourced restore!
+  const jsonl = bus.exportEntriesJsonl();
+  const restoredBus = new DuplexBus<Percept, Action>();
+  assert.equal(restoredBus.importEntriesJsonl(jsonl), 2);
+  restoredBus.use(extFirst);
+  assert.equal((await restoredBus.executeCommand("/count")).output, "count=2");
+
+  bus.dispose();
+  restoredBus.dispose();
+});
+

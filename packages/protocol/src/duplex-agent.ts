@@ -5,6 +5,10 @@ import {
   type DuplexCommandResult,
   type DuplexCommandSpec,
   type DuplexEventBus,
+  type DuplexJournalEntry,
+  type DuplexUIBindings,
+  type DuplexUIFacade,
+  type DuplexVerbConflict,
   type VerbExecutionMode,
 } from "@openskydive/duplex-core";
 import {
@@ -187,6 +191,10 @@ export interface DuplexHookContext {
   readonly state: Map<string, unknown>;
   /** Reload-safe inter-extension pub/sub bus (`pi.events` counterpart). */
   readonly events: DuplexEventBus;
+  /** Whether an interactive UI host (e.g. Chrome MV3 SidePanel) is attached (`pi` `ctx.hasUI` counterpart). */
+  readonly hasUI: boolean;
+  /** Mode-adaptive non-blocking UI facade (`pi` `ctx.ui` counterpart; safe no-op in headless mode). */
+  readonly ui: DuplexUIFacade;
   readonly activeTasks: Map<string, SpokenTaskState>;
   readonly latestFrame: DuplexFramePercept | null;
   readonly lastUserIntentText: string;
@@ -213,6 +221,10 @@ export interface DuplexHookContext {
       tabGeneration?: number;
     }
   ) => CommandStreamUpdate[];
+  /** Appends an immutable event-sourced state record without entering the LLM prompt (`pi.appendEntry` counterpart). */
+  appendEntry: <TData = unknown>(customType: string, data: TData) => DuplexJournalEntry<TData>;
+  /** Reads persisted event-sourced records across `/reload` or session restore (`pi` `sessionManager.getEntries` counterpart). */
+  getEntries: <TData = unknown>(customType?: string) => DuplexJournalEntry<TData>[];
   /** Dynamically restricts active DSL verbs across EBNF logit mask & motor stream (`pi.setActiveTools` counterpart). */
   setActiveVerbs: (verbs: readonly string[] | null) => void;
   getActiveVerbs: () => string[] | null;
@@ -327,6 +339,12 @@ export interface DuplexExtensionAPI {
   name: (extensionName: string) => void;
   /** Reload-safe inter-extension pub/sub bus (`pi.events` counterpart). */
   readonly events: DuplexEventBus;
+  /** Mode-adaptive non-blocking UI facade (`pi` `ctx.ui` counterpart). */
+  readonly ui: DuplexUIFacade;
+  /** Appends an immutable event-sourced state record without entering the LLM prompt (`pi.appendEntry` counterpart). */
+  appendEntry: <TData = unknown>(customType: string, data: TData) => DuplexJournalEntry<TData>;
+  /** Reads persisted event-sourced records during mount or `/reload` (`pi` `getEntries` counterpart). */
+  getEntries: <TData = unknown>(customType?: string) => DuplexJournalEntry<TData>[];
   /** Synchronous sensory filter (`< 1 ms`) on the afferent stream `S_in(t)`. Return `null` to drop/shield. */
   onPercept: (filter: PerceptFilter) => void;
   /** Strictly synchronous (`< 0.1 ms`, ZERO `await`) motor valve on `S_out(t)`. */
@@ -383,6 +401,8 @@ export interface DuplexAgentOptions {
   customInstructions?: string;
   ledgerOptions?: { maxWindowTokens?: number; contextResetPercent?: number };
   extensions?: DuplexExtension[];
+  /** Optional mode-specific UI bindings (e.g. Chrome MV3 SidePanel notifications & status indicators). */
+  ui?: DuplexUIBindings;
   /** Optional host-level extension bindings (e.g. `OmniGateway` `registerProvider` / `unregisterProvider`). */
   extensionHostBindings?: Record<string, unknown>;
   onThinkingDelta?: (delta: string) => void;
@@ -412,6 +432,7 @@ export interface DuplexDiagnostics {
   batchSeq: number;
   extensions: string[];
   customVerbs: string[];
+  verbConflicts: DuplexVerbConflict[];
   commands: string[];
   activeVerbs: string[] | null;
   valveCalls: number;
@@ -419,6 +440,9 @@ export interface DuplexDiagnostics {
   meanValveUs: number;
   tapErrors: number;
   extensionErrors: number;
+  errorsByExtension: Record<string, number>;
+  entryCount: number;
+  statuses: Record<string, string>;
   vfsDigest: string;
   windowId: number;
   windowUsedPercent: number;
@@ -458,6 +482,12 @@ export class DuplexAgent {
   private recentUserIntentText = "";
   private customVerbs = new Map<string, DuplexVerbSpec<any>>();
   private primaryCustomVerbs = new Map<string, DuplexVerbSpec<any>>();
+  private verbOwners = new Map<string, { name: string }>();
+  private verbConflicts: Array<{
+    verb: string;
+    winner: { name: string };
+    ignored: { name: string };
+  }> = [];
   private verbSequentialTails = new Map<string, Promise<void>>();
   private macroSeq = 0;
 
@@ -471,6 +501,7 @@ export class DuplexAgent {
       ...opts,
     };
     this.kernel = new DuplexKernelEngine({
+      ui: this.opts.ui,
       onTapError: (channel, err, extName) =>
         this.opts.onTapError?.(channel as TapChannel, err, extName),
       onExtensionError: (hook, err, extName) =>
@@ -527,11 +558,47 @@ export class DuplexAgent {
     return this.recentUserIntentText;
   }
 
-  private mountVerbSpec(spec: DuplexVerbSpec<any>, emitEvent: boolean): void {
+  setUIBindings(ui: DuplexUIBindings): this {
+    this.kernel.setUIBindings(ui);
+    return this;
+  }
+
+  appendEntry<TData = unknown>(
+    customType: string,
+    data: TData,
+    extensionName = "runtime"
+  ): DuplexJournalEntry<TData> {
+    return this.kernel.appendEntry(customType, data, extensionName);
+  }
+
+  getEntries<TData = unknown>(customType?: string): DuplexJournalEntry<TData>[] {
+    return this.kernel.getEntries(customType);
+  }
+
+  exportEntriesJsonl(): string {
+    return this.kernel.exportEntriesJsonl();
+  }
+
+  importEntriesJsonl(jsonl: string): number {
+    return this.kernel.importEntriesJsonl(jsonl);
+  }
+
+  private mountVerbSpec(
+    spec: DuplexVerbSpec<any>,
+    owner: { name: string },
+    isRuntimeUpdate: boolean
+  ): void {
     const key = spec.verb.trim().toLowerCase();
     if (!key || /\s/.test(key)) {
       throw new Error(`Invalid Duplex DSL verb "${spec.verb}": verb must be a single token.`);
     }
+    const existingOwner = this.verbOwners.get(key);
+    if (!isRuntimeUpdate && existingOwner && existingOwner !== owner) {
+      // `pi` ExtensionRunner tool registry rule: when two extensions register the same verb, first-loaded wins!
+      this.verbConflicts.push({ verb: key, winner: existingOwner, ignored: owner });
+      return;
+    }
+    this.verbOwners.set(key, owner);
     this.primaryCustomVerbs.set(key, spec);
     this.customVerbs.set(key, spec);
     if (spec.aliases) {
@@ -543,7 +610,7 @@ export class DuplexAgent {
       }
     }
     this.parser.registerVerb(spec);
-    if (emitEvent) {
+    if (isRuntimeUpdate) {
       this.events.emit("verbs:registered", { verb: key });
     }
   }
@@ -558,11 +625,14 @@ export class DuplexAgent {
           {
             name: reg.setName,
             events: reg.events,
+            ui: reg.ui,
+            appendEntry: reg.appendEntry,
+            getEntries: reg.getEntries,
             onPercept: reg.addFilter,
             onImpulse: reg.addValve,
             onVerbResult: reg.addVerbResultMutator,
             tap: reg.addTap as DuplexTapFn,
-            registerVerb: (spec: DuplexVerbSpec<any>) => this.mountVerbSpec(spec, false),
+            registerVerb: (spec: DuplexVerbSpec<any>) => this.mountVerbSpec(spec, reg.meta, false),
             registerCommand: reg.addCommand,
             setActiveVerbs: (verbs: readonly string[] | null) => this.setActiveVerbs(verbs),
             getActiveVerbs: () => this.getActiveVerbs(),
@@ -612,6 +682,8 @@ export class DuplexAgent {
     this.kernel.clearExtensions();
     this.customVerbs.clear();
     this.primaryCustomVerbs.clear();
+    this.verbOwners.clear();
+    this.verbConflicts = [];
     this.verbSequentialTails.clear();
     this.parser.updateContext({ customVerbs: this.customVerbs });
 
@@ -626,6 +698,8 @@ export class DuplexAgent {
     this.kernel.clearExtensions();
     this.customVerbs.clear();
     this.primaryCustomVerbs.clear();
+    this.verbOwners.clear();
+    this.verbConflicts = [];
     this.verbSequentialTails.clear();
     this.parser.updateContext({ customVerbs: this.customVerbs });
   }
@@ -647,10 +721,12 @@ export class DuplexAgent {
 
   private createHookContext(
     boundEpoch = this.kernel.epoch,
-    boundGeneration = this.kernel.generation
+    boundGeneration = this.kernel.generation,
+    sourceName = "runtime"
   ): DuplexHookContext {
     let activeEpoch = boundEpoch;
     const isGenStale = () => boundGeneration !== this.kernel.generation;
+    const uiFacade = this.kernel.createUIFacade(sourceName, boundGeneration);
     const self = this;
     return {
       get epoch() {
@@ -663,6 +739,10 @@ export class DuplexAgent {
       timing: this.timing,
       state: this.state,
       events: this.events,
+      get hasUI() {
+        return self.kernel.hasUI;
+      },
+      ui: uiFacade,
       activeTasks: this.activeTasks,
       get latestFrame() {
         return self.currentFrame;
@@ -703,13 +783,15 @@ export class DuplexAgent {
         }
         return this.emitDsl(dslScript, emitOpts);
       },
+      appendEntry: (customType, data) => this.kernel.appendEntry(customType, data, sourceName),
+      getEntries: (customType) => this.kernel.getEntries(customType),
       setActiveVerbs: (verbs) => {
         if (!isGenStale()) this.kernel.setActiveVerbs(verbs);
       },
       getActiveVerbs: () => this.kernel.getActiveVerbs(),
       registerVerb: (spec) => {
         if (!isGenStale()) {
-          this.mountVerbSpec(spec, true);
+          this.mountVerbSpec(spec, { name: sourceName }, true);
         }
       },
       compactWindow: (customNote) => this.compactWindow(customNote),
@@ -1061,7 +1143,9 @@ export class DuplexAgent {
       boundEpoch !== this.kernel.epoch ||
       boundGeneration !== this.kernel.generation ||
       this.fence.check(update.inputFrameCaptureTs, update.tabGeneration).stale;
-    const hookCtx = this.createHookContext(boundEpoch, boundGeneration);
+    const ownerName =
+      this.verbOwners.get(spec.verb.trim().toLowerCase())?.name ?? "runtime";
+    const hookCtx = this.createHookContext(boundEpoch, boundGeneration, ownerName);
     const execCtx: DuplexVerbExecutionContext = Object.assign(hookCtx, {
       commandId: update.id,
       inputFrameCaptureTs: update.inputFrameCaptureTs,
@@ -1360,6 +1444,11 @@ export class DuplexAgent {
       batchSeq: this.currentBatchSeq,
       extensions: k.extensions,
       customVerbs: Array.from(this.primaryCustomVerbs.keys()),
+      verbConflicts: this.verbConflicts.map((c) => ({
+        verb: c.verb,
+        winner: c.winner.name,
+        ignored: c.ignored.name,
+      })),
       commands: k.commands,
       activeVerbs: k.activeVerbs,
       valveCalls: k.valveCalls,
@@ -1367,6 +1456,9 @@ export class DuplexAgent {
       meanValveUs: k.meanValveUs,
       tapErrors: k.tapErrors,
       extensionErrors: k.extensionErrors,
+      errorsByExtension: k.errorsByExtension,
+      entryCount: k.entryCount,
+      statuses: k.statuses,
       vfsDigest: this.vfs.snapshotDigest(),
       windowId: this.ledger.windowId,
       windowUsedPercent: this.ledger.usedPercent,
