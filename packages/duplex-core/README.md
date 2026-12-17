@@ -46,4 +46,12 @@ const bus = new DuplexBus({ extensions: [guard] });
 bus.feed("run echo ok\nrun rm -rf /tmp/demo\n");
 ```
 
-Read the full engineering guide in **[docs/README.md](../../docs/README.md)** ([English](../../docs/README.en.md)).
+<div align="center">
+  <img src="../../docs/assets/minimal-example-flow-en.svg" width="100%" alt="Minimal Example Walkthrough: How Two Streamed Lines Flow Through DuplexBus" />
+</div>
+
+1. **Line-Incremental Parsing (`\n` Safe Point)**: `bus.feed(...)` accepts arbitrary token chunks and commits `{ op: "ready" }` as soon as each `\n` arrives — without waiting for closing JSON braces.
+2. **Path ① — Safe Fast Path (`run echo ok`)**: `bus.on("action")` returns `void` synchronously (`< 0.01 ms`); `run.execute` runs asynchronously in the background (bound to `ctx.signal`) and re-injects `{ text: "done:echo ok" }` into the input stream if `epoch` has not advanced.
+3. **Path ② — Synchronous Action Rewrite (`run rm -rf /tmp/demo`)**: Instead of `await`-stalling the live stream on a confirmation dialog, `bus.on("action")` synchronously rewrites `kind: "run"` → `kind: "confirm_run"`. Because `kind` changed, `DuplexBus` **automatically skips `run.execute`** (`rm -rf` never runs) while emitting `confirm_run` downstream with zero backpressure.
+
+Read the full engineering guide in **[docs/README.md](../../docs/README.md)** ([English](../../docs/README.en.md)) and **[design.md](../../design.md)**.

@@ -84,6 +84,50 @@ Mirroring `pi-mono`'s split between `@mariozechner/pi-agent-core` and `@mariozec
 - **[05. Observability & Evaluation: Inspect the World, Not Self-Reports](./docs/05-observability-and-eval.md)** — Epoch-rooted `DuplexSpanRecord` traces, Chrome `motor_ack` receipts, detached `bus.tap` fault isolation, multi-domain reuse, and real Chromium DOM verification.
 - Reference: **[Glossary](./docs/GLOSSARY.md)** · **[Source Guide](./docs/SOURCES.md)**
 
+### Minimal 25-Line `DuplexBus` Example
+
+This standalone snippet from [`@openskydive/duplex-core`](./packages/duplex-core/README.md) shows how a streaming verb (`run <cmd>`) and a non-blocking action guard (`bus.on("action")`) work together without stalling the live stream:
+
+```ts
+import { DuplexBus, defineCoreExtension } from "@openskydive/duplex-core";
+
+const guard = defineCoreExtension<{ text: string }, { kind: string; cmd?: string }>((bus) => {
+  bus.name("demo:guard");
+
+  bus.registerVerb<{ cmd: string }>({
+    verb: "run",
+    syntax: "run <cmd>",
+    parse: (raw) => (raw.trim() ? { action: { kind: "run", cmd: raw.trim() }, params: { cmd: raw.trim() } } : null),
+    execute: async ({ cmd }, ctx) => {
+      if (ctx.signal.aborted) return;
+      return { text: `done:${cmd}` };
+    },
+  });
+
+  // Never `await` on the action stream: rewrite risky commands synchronously instead
+  bus.on("action", (imp) => {
+    if (imp.update.op === "ready" && imp.update.action?.cmd?.includes("rm -rf")) {
+      return {
+        action: "rewrite",
+        command: { kind: "confirm_run", cmd: imp.update.action.cmd },
+        reason: "Destructive shell command requires confirmation",
+      };
+    }
+  });
+});
+
+const bus = new DuplexBus({ extensions: [guard] });
+bus.feed("run echo ok\nrun rm -rf /tmp/demo\n");
+```
+
+<div align="center">
+  <img src="./docs/assets/minimal-example-flow-en.svg" width="100%" alt="Minimal Example Walkthrough: How Two Streamed Lines Flow Through DuplexBus" />
+</div>
+
+1. **Line-Incremental Parsing (`\n` Safe Point)**: `bus.feed(...)` parses token chunks character-by-character and emits `op: "ready"` as soon as `\n` arrives — without waiting for closing JSON braces.
+2. **Path ① — Safe Command (`run echo ok`)**: `bus.on("action")` passes through in `< 0.01 ms`; `run.execute` runs asynchronously in the background (bound to `ctx.signal`) and re-injects `{ text: "done:echo ok" }` into the input stream if `epoch` has not advanced.
+3. **Path ② — Synchronous Action Rewrite (`run rm -rf /tmp/demo`)**: Blocking the action stream with `await` would freeze live voice and video. Instead, `bus.on("action")` synchronously rewrites `kind: "run"` → `kind: "confirm_run"` — `DuplexBus` sees that `kind` changed, **automatically skips `run.execute`** (`rm -rf` never runs), and emits `confirm_run` downstream. In browser co-browsing, the exact same mechanism rewrites a checkout `click` into an on-page `confirm 4000` countdown ring.
+
 ---
 
 ## Verified Benchmarks

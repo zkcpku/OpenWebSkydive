@@ -141,6 +141,50 @@ vllm serve Qwen/Qwen3-VL-4B-Instruct --port 8099
 | **工具注册与状态** | `registerTool` / `registerCommand` / `appendEntry` | `registerVerb` 流式新动词 + `setActiveVerbs` 按需激活 + `appendEntry` 零 Token 状态恢复 + `tap` 旁路观察 |
 | **取消与热重载边界** | 轮次号 `turn_id` + `AbortController` | **`epoch++` 抢占作废** + `DisplayFrameFence` 旧帧拦截 + `generation++` `.ts`/`.mjs` 在线 `/reload` |
 
+### 25 行最小示例：在连续流里注册新动词并拦截高危命令
+
+下面这段来自 [`@openskydive/duplex-core`](./packages/duplex-core/README.md) 的独立代码完整展示了全双工扩展的核心工作方式：注册一个带异步副作用的 `run <cmd>` 流式动词，并用 `bus.on("action")` 在不暂停主循环的前提下拦住高危命令：
+
+```ts
+import { DuplexBus, defineCoreExtension } from "@openskydive/duplex-core";
+
+const guard = defineCoreExtension<{ text: string }, { kind: string; cmd?: string }>((bus) => {
+  bus.name("demo:guard");
+
+  bus.registerVerb<{ cmd: string }>({
+    verb: "run",
+    syntax: "run <cmd>",
+    parse: (raw) => (raw.trim() ? { action: { kind: "run", cmd: raw.trim() }, params: { cmd: raw.trim() } } : null),
+    execute: async ({ cmd }, ctx) => {
+      if (ctx.signal.aborted) return;
+      return { text: `done:${cmd}` };
+    },
+  });
+
+  // 动作流上绝不写 await 挂起等待，而是把高危指令当场同步改写为确认动作
+  bus.on("action", (imp) => {
+    if (imp.update.op === "ready" && imp.update.action?.cmd?.includes("rm -rf")) {
+      return {
+        action: "rewrite",
+        command: { kind: "confirm_run", cmd: imp.update.action.cmd },
+        reason: "Destructive shell command requires confirmation",
+      };
+    }
+  });
+});
+
+const bus = new DuplexBus({ extensions: [guard] });
+bus.feed("run echo ok\nrun rm -rf /tmp/demo\n");
+```
+
+<div align="center">
+  <img src="./docs/assets/minimal-example-flow-zh.svg" width="100%" alt="最小示例拆解：两行流式指令在 DuplexBus 里的真实走向" />
+</div>
+
+1. **增量解析（`\n` 安全点）**：`bus.feed(...)` 接收连续字符流，每读到换行符 `\n` 立即产出 `op: "ready"` 动作，不用等整段 JSON 闭合。
+2. **路径 ① 普通命令（`run echo ok`）**：`bus.on("action")` 在 `< 0.01 ms` 内同步放行；后台异步运行 `run.execute`（绑定 `ctx.signal`，中途被打断可立即中止），跑完后核对 `epoch` 未过期，自动把 `{ text: "done:echo ok" }` 回注输入流。
+3. **路径 ② 高危命令同步改写（`run rm -rf /tmp/demo`）**：实时流里一旦写 `await` 等人工弹窗，后续语音和画面就会跟着卡死。这里 `bus.on("action")` 当场同步返回 `{ action: "rewrite", command: { kind: "confirm_run", ... } }`——内核检测到动作 `kind` 已从 `"run"` 变成 `"confirm_run"`，**自动跳过原 `run.execute` 副作用**（`rm -rf` 绝不会在后台执行），同时向下游发出确认指令。在浏览器共览场景中，正是同一机制把结账按钮上的瞬间 `click` 改写成网页上的 4 秒倒计时圆环 `confirm 4000`。
+
 只需一个单文件 **TypeScript (`.ts`) 或 ESM (`.mjs`)** 模块即可扩展自定义流式动词、输入过滤、动作护栏与自定义模型后端，支持 `~/.openskydive/extensions/`、`.openskydive/extensions/` 自动发现，以及网关与 Chrome 侧边栏 `/extensions` · `/compact` · `/reload` 在线热重载：
 
 ```bash
