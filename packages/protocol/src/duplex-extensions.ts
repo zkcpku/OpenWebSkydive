@@ -262,6 +262,18 @@ export function workspaceStateExtension(cb: WorkspaceStateCallbacks = {}): Duple
       },
     });
 
+    bus.registerCommand("followup", {
+      description: "Queue a quiescent follow-up instruction without interrupting current stream (/followup <text>)",
+      handler: (args, ctx) => {
+        const text = args.trim();
+        if (!text) return "Usage: /followup <instruction>";
+        const res = ctx.followUp(text);
+        return res.queued
+          ? `Follow-up queued (epoch #${res.epoch}): "${text}"`
+          : `Follow-up delivered immediately (quiescent, epoch #${res.epoch}): "${text}"`;
+      },
+    });
+
     // Sync VFS UI/Gateway state automatically whenever an extension hook or custom verb mutates `ctx.vfs`
     bus.tap("percept", (_p, ctx) => {
       if (ctx.vfs.mutationCount !== lastSyncedMutations) {
@@ -350,6 +362,23 @@ export function coPilotGuideExtension(opts: CoPilotGuideOptions = {}): DuplexExt
         ctx.events.emit("guide:toggled", { enabled: next, strict: false });
         return `Guide Mode ${next ? "ON (clicks transmuted to visual highlights)" : "OFF (autonomous motor active)"}`;
       },
+    });
+
+    // Ephemeral outbound wire projection (`pi` `plan-mode` `context` hook counterpart):
+    // Injects Guide Mode directive onto outbound `text_turn` packets ONLY while active,
+    // ceasing immediately on `/guide off` without polluting persistent ledger or VFS!
+    bus.onModelPayload((payload, ctx) => {
+      const active = currentMode !== "off" || ctx.state.get("guideMode") === true;
+      if (!active || payload.kind !== "text_turn" || payload.role !== "user") {
+        return;
+      }
+      const tag = `[CO-PILOT GUIDE MODE (${currentMode === "strict" ? "STRICT" : "ON"}): highlight/point/explain only — do not mutate page state]`;
+      if (payload.text.includes("[CO-PILOT GUIDE MODE")) return;
+      return {
+        ...payload,
+        text: `${tag}\n${payload.text}`,
+        rawUserText: payload.rawUserText ? `${tag}\n${payload.rawUserText}` : payload.rawUserText,
+      };
     });
 
     bus.onImpulse((impulse, ctx) => {

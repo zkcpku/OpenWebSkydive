@@ -225,6 +225,27 @@ async function main() {
     `[6. Event-Sourced Restore & Proprioceptive MotorAck] Restored statuses=${JSON.stringify(rDiag.statuses)} ` +
       `activeVerbs=[${rDiag.activeVerbs?.join(", ")}] (0 prompt tokens) | motor_ack=${motorAcks[0]}`
   );
+
+  // 7. Ephemeral `onModelPayload` Wire Projection & Full-Duplex Intent Delivery Triad (`coSpeak` / `steer` / `followUp`)
+  const strictProjected = restoredAgent.prepareModelPayload({
+    kind: "text_turn",
+    role: "user",
+    text: "帮我看看提交按钮",
+  });
+  await restoredAgent.executeCommand("/guide off");
+  const cleanProjected = restoredAgent.prepareModelPayload({
+    kind: "text_turn",
+    role: "user",
+    text: "帮我点击提交按钮",
+  });
+  restoredAgent.feedTokens("m400,300");
+  const coRes = restoredAgent.coSpeak("顺便备注差旅");
+  const fuRes = restoredAgent.followUp("完成后核对回执");
+  restoredAgent.feedTokens("\n.\n");
+  console.log(
+    `[7. Wire Projection & Delivery Triad] Guide projection=${strictProjected?.text.startsWith("[CO-PILOT GUIDE MODE")} -> off=${!cleanProjected?.text.startsWith("[CO-PILOT GUIDE MODE")} | ` +
+      `coSpeak.queued=${coRes.queued}, followUp.queued=${fuRes.queued} -> drained(quiescent=${restoredAgent.isQuiescent})`
+  );
 }
 
 main().catch((err) => {

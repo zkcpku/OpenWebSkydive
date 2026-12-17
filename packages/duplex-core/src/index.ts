@@ -239,6 +239,10 @@ export interface DuplexDeliverResult<TPercept> {
 export interface CoreBusContext<TPercept, TAction, TPreview = unknown> {
   readonly epoch: number;
   readonly generation: number;
+  /** Live continuous-time phase indicator: `true` when no token stream, pending turn, partial line, or async verb is active. */
+  readonly isQuiescent: boolean;
+  /** Intent delivery mode of the active percept (`"co-speech" | "interrupt" | "follow-up"`, `pi` `streamingBehavior` counterpart). */
+  readonly deliveryMode: DuplexDeliveryMode;
   readonly state: Map<string, unknown>;
   readonly events: DuplexEventBus;
   /** Whether an interactive UI adapter is bound (`pi` `ctx.hasUI` counterpart). */
@@ -353,6 +357,17 @@ export interface CoreExtensionAPI<TPercept, TAction, TPreview = unknown> {
   getActiveVerbs: () => string[] | null;
   onPrompt: (
     mutator: (prompt: string, ctx: CoreBusContext<TPercept, TAction, TPreview>) => string
+  ) => void;
+  /**
+   * Zero-await outbound model wire projection (`pi` `context` + `before_provider_payload` counterpart).
+   * Sequentially transforms or suppresses (`return null`) outbound model packets in `< 0.5 ms` without mutating
+   * persistent VFS or event-sourced journal state. Returning a `Promise` throws `TypeError`.
+   */
+  onModelPayload: <TPayload = Record<string, unknown>>(
+    mutator: (
+      payload: TPayload,
+      ctx: CoreBusContext<TPercept, TAction, TPreview>
+    ) => TPayload | null | void | undefined
   ) => void;
   /** Zero-blocking sliding-window compaction hook (`pi` `session_before_compact` counterpart without stream stall). */
   onCompact: (
@@ -831,6 +846,10 @@ export class DuplexKernelEngine<
     meta: ExtensionSourceMeta;
     fn: (prompt: string, ctx: TContext) => string;
   }> = [];
+  private modelPayloadMutators: Array<{
+    meta: ExtensionSourceMeta;
+    fn: (payload: any, ctx: TContext) => any;
+  }> = [];
   private compactMutators: Array<{
     meta: ExtensionSourceMeta;
     fn: (info: any, ctx: TContext) => string | void | undefined;
@@ -1146,6 +1165,7 @@ export class DuplexKernelEngine<
       addFlag: (name: string, spec: DuplexFlagSpec) => void;
       getFlag: (name: string) => DuplexFlagValue | undefined;
       addPromptMutator: (fn: (prompt: string, ctx: TContext) => string) => void;
+      addModelPayloadMutator: (fn: (payload: any, ctx: TContext) => any) => void;
       addCompactMutator: (fn: (info: any, ctx: TContext) => string | void | undefined) => void;
       addPreemptListener: (fn: (evt: TPreempt, ctx: TContext) => void) => void;
       addDisposeCleanup: (fn: () => void) => void;
@@ -1214,6 +1234,7 @@ export class DuplexKernelEngine<
       },
       getFlag: (name) => this.getFlag(name),
       addPromptMutator: (fn) => this.promptMutators.push({ meta, fn }),
+      addModelPayloadMutator: (fn) => this.modelPayloadMutators.push({ meta, fn }),
       addCompactMutator: (fn) => this.compactMutators.push({ meta, fn }),
       addPreemptListener: (fn) => this.preemptListeners.push({ meta, fn }),
       addDisposeCleanup: (fn) => this.disposeCleanups.push({ meta, fn }),
@@ -1250,6 +1271,7 @@ export class DuplexKernelEngine<
     this.flagSpecs.clear();
     this.flagConflictList = [];
     this.promptMutators = [];
+    this.modelPayloadMutators = [];
     this.compactMutators = [];
     this.preemptListeners = [];
     if (this.statusMap.size > 0) {
@@ -1474,6 +1496,32 @@ export class DuplexKernelEngine<
     return out;
   }
 
+  runModelPayloadMutators<TPayload>(payload: TPayload, ctx: TContext): TPayload | null {
+    if (this.modelPayloadMutators.length === 0) return payload;
+    let current: any = payload;
+    for (const m of this.modelPayloadMutators) {
+      let out: any;
+      try {
+        out = m.fn(current, ctx);
+      } catch (err) {
+        this.recordExtensionError(m.meta.name, "onModelPayload", err);
+        continue;
+      }
+      if (out && typeof (out as Promise<unknown>).then === "function") {
+        throw new TypeError(
+          `Duplex ModelPayloadMutator "${m.meta.name}" returned a Promise. Outbound model wire projections MUST be synchronous (< 0.5ms) so real-time video/audio/text packets never stall.`
+        );
+      }
+      if (out === null) {
+        return null;
+      }
+      if (out !== undefined) {
+        current = out;
+      }
+    }
+    return current as TPayload;
+  }
+
   notifyPreempt(evt: TPreempt, ctx: TContext): void {
     for (const l of this.preemptListeners) {
       try {
@@ -1557,6 +1605,7 @@ export class DuplexBus<TPercept, TAction, TPreview = unknown> {
   private macroSeq = 0;
   private motorAckCount = 0;
   private streamActive = false;
+  private awaitingTurn = false;
   private inFlightEffects = 0;
   private drainingFollowUps = false;
   private followUpQueue: Array<{ percept: TPercept; generation: number }> = [];
@@ -1710,6 +1759,7 @@ export class DuplexBus<TPercept, TAction, TPreview = unknown> {
         setActiveVerbs: (verbs) => this.setActiveVerbs(verbs),
         getActiveVerbs: () => this.getActiveVerbs(),
         onPrompt: reg.addPromptMutator,
+        onModelPayload: reg.addModelPayloadMutator,
         onCompact: reg.addCompactMutator,
         onPreempt: reg.addPreemptListener,
         onDispose: reg.addDisposeCleanup,
@@ -1760,7 +1810,8 @@ export class DuplexBus<TPercept, TAction, TPreview = unknown> {
   private createContext(
     boundEpoch: number,
     boundGeneration = this.kernel.generation,
-    sourceName = "runtime"
+    sourceName = "runtime",
+    deliveryMode: DuplexDeliveryMode = "co-speech"
   ): CoreBusContext<TPercept, TAction, TPreview> {
     let activeEpoch = boundEpoch;
     const isGenerationStale = () => boundGeneration !== this.kernel.generation;
@@ -1771,6 +1822,10 @@ export class DuplexBus<TPercept, TAction, TPreview = unknown> {
         return activeEpoch;
       },
       generation: boundGeneration,
+      get isQuiescent() {
+        return self.isQuiescent;
+      },
+      deliveryMode,
       state: this.state,
       events: this.events,
       get hasUI() {
@@ -1864,7 +1919,25 @@ export class DuplexBus<TPercept, TAction, TPreview = unknown> {
   }
 
   get isQuiescent(): boolean {
-    return !this.streamActive && !this.parser.hasPendingLine && this.inFlightEffects === 0;
+    return (
+      !this.streamActive &&
+      !this.awaitingTurn &&
+      !this.parser.hasPendingLine &&
+      this.inFlightEffects === 0
+    );
+  }
+
+  /**
+   * Marks an upstream model turn as in-flight across network TTFT until tokens arrive (`feed`)
+   * or the turn completes/aborts (`flush` / `preempt`), ensuring `one-at-a-time` follow-ups wait
+   * for the dispatched turn to finish rather than draining back-to-back before first token.
+   */
+  markTurnDispatched(): void {
+    this.awaitingTurn = true;
+  }
+
+  prepareModelPayload<TPayload>(payload: TPayload): TPayload | null {
+    return this.kernel.runModelPayloadMutators(payload, this.createContext(this.kernel.epoch));
   }
 
   clearFollowUpQueue(): TPercept[] {
@@ -1881,7 +1954,7 @@ export class DuplexBus<TPercept, TAction, TPreview = unknown> {
     try {
       while (this.isQuiescent && this.followUpQueue.length > 0) {
         const next = this.followUpQueue.shift()!;
-        const res = this.ingest(next.percept);
+        const res = this.ingest(next.percept, { deliveryMode: "follow-up" });
         if (res.accepted && res.percept !== null) {
           this.opts.onFollowUpDrained?.(res.percept, this.kernel.epoch);
         }
@@ -1904,7 +1977,7 @@ export class DuplexBus<TPercept, TAction, TPreview = unknown> {
     const mode = opts?.mode ?? "co-speech";
     if (mode === "interrupt") {
       this.preempt(opts?.reason ?? "steer");
-      const res = this.ingest(percept);
+      const res = this.ingest(percept, { deliveryMode: "interrupt" });
       return {
         mode,
         accepted: res.accepted,
@@ -1916,7 +1989,7 @@ export class DuplexBus<TPercept, TAction, TPreview = unknown> {
     }
     if (mode === "follow-up") {
       if (this.isQuiescent && this.followUpQueue.length === 0) {
-        const res = this.ingest(percept);
+        const res = this.ingest(percept, { deliveryMode: "follow-up" });
         if (res.accepted && res.percept !== null) {
           this.opts.onFollowUpDrained?.(res.percept, this.kernel.epoch);
         }
@@ -1938,7 +2011,7 @@ export class DuplexBus<TPercept, TAction, TPreview = unknown> {
         epoch: this.kernel.epoch,
       };
     }
-    const res = this.ingest(percept);
+    const res = this.ingest(percept, { deliveryMode: "co-speech" });
     return {
       mode: "co-speech",
       accepted: res.accepted,
@@ -1964,9 +2037,17 @@ export class DuplexBus<TPercept, TAction, TPreview = unknown> {
     return this.deliver(percept, { mode: "follow-up" });
   }
 
-  ingest(percept: TPercept): { accepted: boolean; percept: TPercept | null; droppedBy?: string } {
+  ingest(
+    percept: TPercept,
+    opts?: { deliveryMode?: DuplexDeliveryMode }
+  ): { accepted: boolean; percept: TPercept | null; droppedBy?: string } {
     const epoch = this.kernel.epoch;
-    const ctx = this.createContext(epoch);
+    const ctx = this.createContext(
+      epoch,
+      this.kernel.generation,
+      "runtime",
+      opts?.deliveryMode ?? "co-speech"
+    );
     const filtered = this.kernel.runFilters(percept, ctx);
     if (!filtered.accepted || filtered.percept === null) {
       return filtered;
@@ -1984,6 +2065,7 @@ export class DuplexBus<TPercept, TAction, TPreview = unknown> {
     }
     if (tokenDelta.length > 0) {
       this.streamActive = true;
+      this.awaitingTurn = false;
     }
     const epoch = this.kernel.epoch;
     const parsedItems = this.parser.feed(tokenDelta, epoch);
@@ -1992,6 +2074,7 @@ export class DuplexBus<TPercept, TAction, TPreview = unknown> {
 
   flush(): StreamActionUpdate<TAction, TPreview>[] {
     this.streamActive = false;
+    this.awaitingTurn = false;
     const epoch = this.kernel.epoch;
     const out = this.routeParsed(this.parser.flush(epoch), epoch);
     this.drainFollowUpsIfQuiescent();
@@ -2260,6 +2343,7 @@ export class DuplexBus<TPercept, TAction, TPreview = unknown> {
 
   preempt(reason: string): CorePreemptEvent<TAction, TPreview> {
     this.streamActive = false;
+    this.awaitingTurn = false;
     this.followUpQueue = [];
     const { previousEpoch, epoch } = this.kernel.advanceEpoch(reason);
     const cancelledUpdates = this.parser.cancelInFlight(reason, epoch);

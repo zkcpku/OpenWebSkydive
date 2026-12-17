@@ -1105,6 +1105,119 @@ test("Domain 11 (Full-Duplex Intent Delivery Triad vs pi steer/followUp): coSpea
   bus.dispose();
 });
 
+test("Domain 12 (Streaming-Aware Percept Phase & Zero-Await Outbound ModelPayload Projection): ctx.deliveryMode, TTFT turn tracking, & onModelPayload", () => {
+  type P = { text: string };
+  type A = { kind: string };
+
+  const observedPhases: Array<{ text: string; mode: string; quiescent: boolean }> = [];
+  const drained: string[] = [];
+
+  const bus = new DuplexBus<P, A>({
+    onFollowUpDrained: (p) => {
+      drained.push(p.text);
+      // Simulate upstream model turn dispatch across network TTFT!
+      bus.markTurnDispatched();
+    },
+    extensions: [
+      defineCoreExtension<P, A>((b) => {
+        b.name("ext:phase-and-payload");
+
+        // 1. Streaming-aware percept filter (`pi` `input-transform-streaming.ts` counterpart):
+        //    Skip enrichment during urgent `interrupt` (`steer`) or active streaming; enrich only when quiescent or `follow-up`!
+        b.onPercept((p, ctx) => {
+          observedPhases.push({
+            text: p.text,
+            mode: ctx.deliveryMode,
+            quiescent: ctx.isQuiescent,
+          });
+          if (ctx.deliveryMode === "interrupt" || !ctx.isQuiescent) {
+            return p;
+          }
+          return { text: `${p.text} [enriched]` };
+        });
+
+        // 2. Sequential outbound model wire projection (`pi` `context` + `before_provider_payload` counterpart)
+        b.onModelPayload<{ kind: string; text?: string; secret?: boolean }>((payload) => {
+          if (payload.secret) return null; // Drop secret wire packet without mutating state
+          if (payload.kind === "text_turn" && payload.text) {
+            return { ...payload, text: `[PROJ_1] ${payload.text}` };
+          }
+        });
+      }),
+      defineCoreExtension<P, A>((b) => {
+        b.name("ext:faulty-and-chained-payload");
+        b.onModelPayload<{ kind: string; text?: string; throwErr?: boolean }>((payload) => {
+          if (payload.throwErr) {
+            throw new Error("boom in onModelPayload");
+          }
+          if (payload.kind === "text_turn" && payload.text) {
+            return { ...payload, text: `${payload.text} [PROJ_2]` };
+          }
+        });
+      }),
+    ],
+  });
+
+  // Start Turn 1 stream -> `!isQuiescent`
+  bus.feed("noop");
+  const co = bus.coSpeak({ text: "mid-stream clause" });
+  assert.equal(co.percept?.text, "mid-stream clause", "Mid-stream coSpeak skips slow enrichment");
+
+  // Queue TWO follow-ups in `one-at-a-time` mode
+  bus.followUp({ text: "step-A" });
+  bus.followUp({ text: "step-B" });
+  assert.equal(bus.diagnostics().followUpQueued, 2);
+
+  // `steer` (`interrupt`) skips enrichment for 0ms latency and clears stale follow-ups
+  const st = bus.steer({ text: "urgent stop" });
+  assert.equal(st.percept?.text, "urgent stop");
+  assert.equal(bus.diagnostics().followUpQueued, 0);
+
+  // Now queue two follow-ups while Turn 2 is streaming, then verify `markTurnDispatched()` holds `step-2` across TTFT!
+  bus.feed("noop");
+  bus.followUp({ text: "step-1" });
+  bus.followUp({ text: "step-2" });
+  bus.flush(); // Turn 2 ends -> `step-1` drains & calls `bus.markTurnDispatched()` -> `isQuiescent` becomes false!
+  assert.deepEqual(drained, ["step-1 [enriched]"]);
+  assert.equal(bus.isQuiescent, false, "Awaiting Turn 3 TTFT keeps bus non-quiescent");
+  assert.equal(bus.diagnostics().followUpQueued, 1, "step-2 held until Turn 3 completes");
+
+  // Turn 3 streams & finishes -> `step-2` drains!
+  bus.feed("noop");
+  bus.flush();
+  assert.deepEqual(drained, ["step-1 [enriched]", "step-2 [enriched]"]);
+  assert.deepEqual(
+    observedPhases.map((o) => `${o.mode}:${o.quiescent}`),
+    [
+      "co-speech:false",
+      "interrupt:true",
+      "follow-up:true",
+      "follow-up:true",
+    ]
+  );
+
+  // Verify `prepareModelPayload` sequential chaining, `null` suppression, fault isolation, and `Promise` rejection!
+  const chained = bus.prepareModelPayload({ kind: "text_turn", text: "hello" });
+  assert.equal(chained?.text, "[PROJ_1] hello [PROJ_2]");
+  assert.equal(bus.prepareModelPayload({ kind: "text_turn", text: "secret", secret: true }), null);
+  const survivedFault = bus.prepareModelPayload({ kind: "text_turn", text: "safe", throwErr: true });
+  assert.equal(survivedFault?.text, "[PROJ_1] safe");
+  assert.equal(bus.diagnostics().extensionErrors, 1);
+
+  bus.use(
+    defineCoreExtension((b) => {
+      b.name("ext:illegal-async-payload");
+      b.onModelPayload((async () => ({})) as any);
+    })
+  );
+  assert.throws(
+    () => bus.prepareModelPayload({ kind: "text_turn", text: "x" }),
+    /returned a Promise/
+  );
+
+  bus.dispose();
+});
+
 
 
 

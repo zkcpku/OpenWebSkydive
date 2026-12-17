@@ -10,6 +10,7 @@ import {
   frameDedupeExtension,
   guardianValveExtension,
   parseDslLine,
+  workspaceStateExtension,
   type DuplexMotorAck,
   type DuplexPercept,
   type PreemptEvent,
@@ -1311,6 +1312,35 @@ test("DuplexAgent --guide CLI flag parity & 100% zero-regex spaceless multi-char
   assert.equal(triadAgent.isQuiescent, true);
   assert.deepEqual(drainedTexts, ["全部完成后截图"]);
   triadAgent.dispose();
+
+  // 5. Ephemeral `onModelPayload` projection in `coPilotGuideExtension` + `/followup` command
+  const guideAgent = new DuplexAgent({
+    flags: { guide: "strict" },
+    extensions: [workspaceStateExtension(), coPilotGuideExtension()],
+  });
+  const projectedStrict = guideAgent.prepareModelPayload({
+    kind: "text_turn",
+    role: "user",
+    text: "帮我看看提交按钮在哪",
+    rawUserText: "帮我看看提交按钮在哪",
+  });
+  assert.match(projectedStrict?.text ?? "", /^\[CO-PILOT GUIDE MODE \(STRICT\)/);
+  assert.equal(guideAgent.ledger.tokenPosition, 0, "Ephemeral wire projection leaves persistent ledger untouched");
+
+  await guideAgent.executeCommand("/guide off");
+  const projectedOff = guideAgent.prepareModelPayload({
+    kind: "text_turn",
+    role: "user",
+    text: "现在帮我点击提交",
+  });
+  assert.equal(projectedOff?.text, "现在帮我点击提交", "/guide off immediately removes guide projection");
+
+  guideAgent.feedTokens("m100,100");
+  const fuCmd = await guideAgent.executeCommand("/followup 提交后检查回执号");
+  assert.equal(fuCmd.handled, true);
+  assert.match(fuCmd.output ?? "", /Follow-up queued/);
+  assert.equal(guideAgent.diagnostics().followUpQueued, 1);
+  guideAgent.dispose();
 
   agent.dispose();
 });

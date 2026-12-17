@@ -206,6 +206,10 @@ export interface DuplexVerbResultEvent {
 export interface DuplexHookContext {
   readonly epoch: number;
   readonly generation: number;
+  /** Live continuous-time phase indicator: `true` when no token stream, pending turn, partial line, or async verb is active. */
+  readonly isQuiescent: boolean;
+  /** Intent delivery mode of the active percept (`"co-speech" | "interrupt" | "follow-up"`, `pi` `streamingBehavior` counterpart). */
+  readonly deliveryMode: DuplexDeliveryMode;
   readonly fence: DisplayFrameFence;
   readonly vfs: VirtualFileSystem;
   readonly ledger: ContextWindowLedger;
@@ -351,6 +355,35 @@ export type PromptMutator = (
   ctx: DuplexHookContext
 ) => string;
 
+export type DuplexModelPayload =
+  | {
+      kind: "text_turn";
+      role: "user" | "feedback";
+      text: string;
+      rawUserText?: string;
+      providerMeta?: Record<string, unknown>;
+    }
+  | {
+      kind: "video_frame";
+      frameSeq: number;
+      captureTs: number;
+      tabGeneration: number;
+      width: number;
+      height: number;
+      jpegBase64: string;
+      url?: string;
+      title?: string;
+      incognito?: boolean;
+      openTabs?: PeekTabSummary[];
+      uiGrounding?: string;
+      providerMeta?: Record<string, unknown>;
+    };
+
+export type ModelPayloadMutator = (
+  payload: DuplexModelPayload,
+  ctx: DuplexHookContext
+) => DuplexModelPayload | null | void | undefined;
+
 export interface DuplexCompactEvent {
   windowId: number;
   usedPercent: number;
@@ -405,6 +438,12 @@ export interface DuplexExtensionAPI {
   getActiveVerbs: () => string[] | null;
   /** Compose compact domain guidelines into the system prompt. */
   onPrompt: (mutator: PromptMutator) => void;
+  /**
+   * Zero-await outbound model wire projection (`pi` `context` + `before_provider_payload` counterpart).
+   * Transforms or suppresses (`return null`) outbound `text_turn` / `video_frame` packets in `< 0.5 ms`
+   * without mutating persistent VFS, journal, or ledger state. Returning a `Promise` throws `TypeError`.
+   */
+  onModelPayload: (mutator: ModelPayloadMutator) => void;
   /** Zero-blocking sliding-window compaction hook (`pi` `session_before_compact` counterpart without stream stall). */
   onCompact: (mutator: CompactMutator) => void;
   /** Synchronous cleanup hook fired immediately when causal `epoch` advances. */
@@ -543,6 +582,7 @@ export class DuplexAgent {
   private macroSeq = 0;
   private motorAckCount = 0;
   private streamActive = false;
+  private awaitingTurn = false;
   private inFlightVerbs = 0;
   private drainingFollowUps = false;
   private followUpSeq = 0;
@@ -739,6 +779,7 @@ export class DuplexAgent {
             setActiveVerbs: (verbs: readonly string[] | null) => this.setActiveVerbs(verbs),
             getActiveVerbs: () => this.getActiveVerbs(),
             onPrompt: reg.addPromptMutator,
+            onModelPayload: reg.addModelPayloadMutator,
             onCompact: reg.addCompactMutator,
             onPreempt: reg.addPreemptListener,
             onDispose: reg.addDisposeCleanup,
@@ -824,7 +865,8 @@ export class DuplexAgent {
   private createHookContext(
     boundEpoch = this.kernel.epoch,
     boundGeneration = this.kernel.generation,
-    sourceName = "runtime"
+    sourceName = "runtime",
+    deliveryMode: DuplexDeliveryMode = "co-speech"
   ): DuplexHookContext {
     let activeEpoch = boundEpoch;
     const isGenStale = () => boundGeneration !== this.kernel.generation;
@@ -835,6 +877,10 @@ export class DuplexAgent {
         return activeEpoch;
       },
       generation: boundGeneration,
+      get isQuiescent() {
+        return self.isQuiescent;
+      },
+      deliveryMode,
       fence: this.fence,
       vfs: this.vfs,
       ledger: this.ledger,
@@ -1029,7 +1075,30 @@ export class DuplexAgent {
   }
 
   get isQuiescent(): boolean {
-    return !this.streamActive && !this.parser.hasPendingLine && this.inFlightVerbs === 0;
+    return (
+      !this.streamActive &&
+      !this.awaitingTurn &&
+      !this.parser.hasPendingLine &&
+      this.inFlightVerbs === 0
+    );
+  }
+
+  /**
+   * Marks an upstream model turn as in-flight across network TTFT until tokens arrive (`feedTokens`)
+   * or the turn completes/aborts (`flushTokens` / `preempt`), ensuring `one-at-a-time` follow-ups
+   * wait for the dispatched turn to finish rather than draining prematurely during TTFT.
+   */
+  markTurnDispatched(): void {
+    this.awaitingTurn = true;
+  }
+
+  prepareModelPayload<TPayload extends DuplexModelPayload = DuplexModelPayload>(
+    payload: TPayload
+  ): TPayload | null {
+    return this.kernel.runModelPayloadMutators(
+      payload,
+      this.createHookContext(this.kernel.epoch)
+    );
   }
 
   private normalizePerceptOrText(perceptOrText: DuplexPercept | string): DuplexPercept {
@@ -1057,7 +1126,7 @@ export class DuplexAgent {
     try {
       while (this.isQuiescent && this.followUpQueue.length > 0) {
         const next = this.followUpQueue.shift()!;
-        const res = this.ingestPercept(next.percept);
+        const res = this.ingestPercept(next.percept, { deliveryMode: "follow-up" });
         if (res.accepted && res.percept !== null) {
           this.opts.onFollowUpDrained?.(res.percept, this.kernel.epoch);
         }
@@ -1081,7 +1150,7 @@ export class DuplexAgent {
     const mode = opts?.mode ?? "co-speech";
     if (mode === "interrupt") {
       this.preempt(opts?.reason ?? "steer");
-      const res = this.ingestPercept(percept);
+      const res = this.ingestPercept(percept, { deliveryMode: "interrupt" });
       return {
         mode,
         accepted: res.accepted,
@@ -1093,7 +1162,7 @@ export class DuplexAgent {
     }
     if (mode === "follow-up") {
       if (this.isQuiescent && this.followUpQueue.length === 0) {
-        const res = this.ingestPercept(percept);
+        const res = this.ingestPercept(percept, { deliveryMode: "follow-up" });
         if (res.accepted && res.percept !== null) {
           this.opts.onFollowUpDrained?.(res.percept, this.kernel.epoch);
         }
@@ -1115,7 +1184,7 @@ export class DuplexAgent {
         epoch: this.kernel.epoch,
       };
     }
-    const res = this.ingestPercept(percept);
+    const res = this.ingestPercept(percept, { deliveryMode: "co-speech" });
     return {
       mode: "co-speech",
       accepted: res.accepted,
@@ -1148,9 +1217,17 @@ export class DuplexAgent {
    * Ingests a sensory `DuplexPercept` on the afferent stream `S_in(t)`.
    * Runs synchronous `onPercept` filters and schedules detached `tap("percept")` observers.
    */
-  ingestPercept(percept: DuplexPercept): IngestPerceptResult {
+  ingestPercept(
+    percept: DuplexPercept,
+    opts?: { deliveryMode?: DuplexDeliveryMode }
+  ): IngestPerceptResult {
     const epoch = this.kernel.epoch;
-    const ctx = this.createHookContext(epoch);
+    const ctx = this.createHookContext(
+      epoch,
+      this.kernel.generation,
+      "runtime",
+      opts?.deliveryMode ?? "co-speech"
+    );
     const filtered = this.kernel.runFilters(percept, ctx);
     if (!filtered.accepted || !filtered.percept) {
       return filtered;
@@ -1233,6 +1310,7 @@ export class DuplexAgent {
 
     if (tokenDelta) {
       this.streamActive = true;
+      this.awaitingTurn = false;
       this.timing.onTokenDelta();
       this.ledger.appendText("assistant_dsl", tokenDelta);
     }
@@ -1246,6 +1324,7 @@ export class DuplexAgent {
       !this.parser.hasPendingLine
     ) {
       this.streamActive = false;
+      this.awaitingTurn = false;
       this.drainFollowUpsIfQuiescent();
     }
     return out;
@@ -1256,6 +1335,7 @@ export class DuplexAgent {
    */
   flushTokens(opts?: { groundingCaptureTs?: number; tabGeneration?: number }): FeedTokensResult {
     this.streamActive = false;
+    this.awaitingTurn = false;
     const captureTs = opts?.groundingCaptureTs ?? this.currentFrame?.captureTs ?? Date.now();
     const tabGen = opts?.tabGeneration ?? this.currentFrame?.tabGeneration ?? this.fence.tabGeneration;
     const fenceCheck = this.fence.check(captureTs, tabGen);
@@ -1599,6 +1679,7 @@ export class DuplexAgent {
     }
   ): PreemptEvent {
     this.streamActive = false;
+    this.awaitingTurn = false;
     this.followUpQueue = [];
     const { previousEpoch, epoch } = this.kernel.advanceEpoch(reason);
 

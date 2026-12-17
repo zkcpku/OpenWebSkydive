@@ -88,7 +88,7 @@ export class SkydiveGatewaySession {
       bus.name("gateway:feedback-relay");
       bus.onPercept((percept) => {
         if (percept.kind === "feedback") {
-          this.adapter?.pushTextTurn(`[${percept.source}]:\n${percept.text}`, "feedback");
+          this.pushProjectedTextTurn(`[${percept.source}]:\n${percept.text}`, "feedback");
         }
         return percept;
       });
@@ -193,7 +193,7 @@ export class SkydiveGatewaySession {
           this.kernel.ledger.appendText("user_text", percept.text);
           this.checkAutoWindowCompaction();
           const enriched = `${this.buildDynamicMetadataHeader()}\n\nUser request:\n${percept.text}`;
-          this.adapter?.pushTextTurn(enriched, "user");
+          this.pushProjectedTextTurn(enriched, "user", percept.text);
         }
       },
     });
@@ -253,6 +253,24 @@ export class SkydiveGatewaySession {
     if (this.ws.readyState === this.ws.OPEN) {
       this.ws.send(JSON.stringify(event));
     }
+  }
+
+  private pushProjectedTextTurn(
+    text: string,
+    role: "user" | "feedback",
+    rawUserText?: string
+  ): void {
+    const projected = this.kernel.prepareModelPayload({
+      kind: "text_turn",
+      role,
+      text,
+      rawUserText,
+    });
+    if (!projected || projected.kind !== "text_turn") return;
+    if (projected.role === "user") {
+      this.kernel.markTurnDispatched();
+    }
+    this.adapter?.pushTextTurn(projected.text, projected.role);
   }
 
   private createAdapter(kind: OmniSessionConfig["provider"]): OmniRealtimeAdapter {
@@ -438,7 +456,29 @@ export class SkydiveGatewaySession {
         };
         this.latestFrame = effectiveFrame;
         if (!framePercept.deduped) {
-          this.adapter?.pushVideoFrame(effectiveFrame);
+          const projectedFrame = this.kernel.prepareModelPayload({
+            kind: "video_frame",
+            frameSeq: effectiveFrame.frameSeq,
+            captureTs: effectiveFrame.captureTs,
+            tabGeneration: effectiveFrame.tabGeneration,
+            width: effectiveFrame.width,
+            height: effectiveFrame.height,
+            jpegBase64: effectiveFrame.jpegBase64,
+            url: effectiveFrame.url,
+            title: effectiveFrame.title,
+            incognito: effectiveFrame.incognito,
+            openTabs: effectiveFrame.openTabs,
+            uiGrounding: effectiveFrame.uiGrounding,
+          });
+          if (projectedFrame && projectedFrame.kind === "video_frame") {
+            this.adapter?.pushVideoFrame({
+              ...effectiveFrame,
+              jpegBase64: projectedFrame.jpegBase64,
+              url: projectedFrame.url ?? effectiveFrame.url,
+              title: projectedFrame.title ?? effectiveFrame.title,
+              uiGrounding: projectedFrame.uiGrounding,
+            });
+          }
         }
         break;
       }
@@ -510,7 +550,7 @@ export class SkydiveGatewaySession {
         this.checkAutoWindowCompaction();
 
         const enriched = `${this.buildDynamicMetadataHeader()}\n\nUser request:\n${steerText}`;
-        this.adapter?.pushTextTurn(enriched, "user");
+        this.pushProjectedTextTurn(enriched, "user", steerText);
         break;
       }
 
@@ -558,7 +598,7 @@ export class SkydiveGatewaySession {
           confirmedCommandLines: confirmed,
         });
         this.kernel.ledger.appendText("nack_receipt", preemptEvt.recoveryPrompt);
-        this.adapter?.pushTextTurn(
+        this.pushProjectedTextTurn(
           `${this.buildDynamicMetadataHeader()}\n\n${preemptEvt.recoveryPrompt}`,
           "feedback"
         );
@@ -566,7 +606,7 @@ export class SkydiveGatewaySession {
       }
 
       case "annotations.clear": {
-        this.adapter?.pushTextTurn(
+        this.pushProjectedTextTurn(
           `User cleared desktop shapes, labels and ink. Tools reset. Start with absolute coordinates.`,
           "feedback"
         );
@@ -600,7 +640,7 @@ export class SkydiveGatewaySession {
               })
             : evt.diffMarkdown;
         this.kernel.ledger.appendText("ax_inspect", formattedDiff);
-        this.adapter?.pushTextTurn(
+        this.pushProjectedTextTurn(
           `${this.buildDynamicMetadataHeader()}\n\n[inspect AXTree (${evt.nodeCount} nodes)]:\n${formattedDiff}`,
           "feedback"
         );
@@ -783,7 +823,7 @@ export class SkydiveGatewaySession {
         }
         if (cmd.kind === "context") {
           if (cmd.op === "remaining") {
-            this.adapter?.pushTextTurn(
+            this.pushProjectedTextTurn(
               `[context.remaining]: window=#${this.kernel.ledger.windowId}, used=${this.kernel.ledger.usedPercent}%, remainingTokens=${this.kernel.ledger.remainingTokens}`,
               "feedback"
             );
@@ -795,7 +835,7 @@ export class SkydiveGatewaySession {
             cmd.op === "windows"
               ? this.kernel.ledger.formatWindowsDigest()
               : this.kernel.ledger.formatWindowItems(cmd.windowId);
-          this.adapter?.pushTextTurn(`[history.${cmd.op}]:\n${digest}`, "feedback");
+          this.pushProjectedTextTurn(`[history.${cmd.op}]:\n${digest}`, "feedback");
           continue;
         }
         if (cmd.kind === "say") {

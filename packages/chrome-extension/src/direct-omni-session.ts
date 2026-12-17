@@ -1399,6 +1399,20 @@ export class BrowserOmniRuntime {
     rawUserText: string,
     role: "user" | "feedback" = "user"
   ): void {
+    const projected = this.kernel.prepareModelPayload({
+      kind: "text_turn",
+      role,
+      text: enrichedPrompt,
+      rawUserText,
+    });
+    if (!projected || projected.kind !== "text_turn") return;
+    enrichedPrompt = projected.text;
+    rawUserText = projected.rawUserText ?? rawUserText;
+    role = projected.role;
+    if (role === "user") {
+      this.kernel.markTurnDispatched();
+    }
+
     if (this.opts.mode === "direct-vllm-omni") {
       if (!this.directVllmWs || this.directVllmWs.readyState !== WebSocket.OPEN) return;
       if (this.vllmSupportsTextAppend && role === "user") {

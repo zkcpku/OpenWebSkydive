@@ -1597,6 +1597,7 @@ test("OmniGateway unified onPreempt transport bridge (spoken semantic barge-in +
   );
 
   let interruptReasons: string[] = [];
+  const pushedTextTurns: Array<{ text: string; role: string }> = [];
   let adapterCallbacks: any = null;
 
   const gateway = await startOmniGatewayServer(0, "127.0.0.1", {
@@ -1619,7 +1620,9 @@ test("OmniGateway unified onPreempt transport bridge (spoken semantic barge-in +
         pushVideoFrame() {},
         pushAudioChunk() {},
         commitAudio() {},
-        pushTextTurn() {},
+        pushTextTurn(text: string, role?: string) {
+          pushedTextTurns.push({ text, role: role ?? "user" });
+        },
         interrupt(reason: string) {
           interruptReasons.push(reason);
         },
@@ -1747,14 +1750,44 @@ test("OmniGateway unified onPreempt transport bridge (spoken semantic barge-in +
       await bridgeAgent.destroy();
     }
 
-    // Also verify `gateway.followUp(...)` queues during active token generation and dispatches on `onTurnCompleted`
+    // Also verify `coPilotGuideExtension` `onModelPayload` ephemeral projection & multi-item `one-at-a-time` `followUp` across TTFT!
     void pushedTurns;
+    await gateway.executeCommand("/guide on");
     adapterCallbacks.onTokenDelta("move 200,200");
-    const fuQueued = gateway.followUp("确认报销总额无误", undefined);
-    assert.equal(fuQueued.queued, true);
+    const fuQueued1 = gateway.followUp("第一步核对报销总额", undefined);
+    const fuQueued2 = gateway.followUp("第二步导出报销单", undefined);
+    assert.equal(fuQueued1.queued, true);
+    assert.equal(fuQueued2.queued, true);
+
+    // Turn 1 ends -> ONLY `fuQueued1` drains (projected with `[CO-PILOT GUIDE MODE (ON)...]`), while `fuQueued2` waits across Turn 2 TTFT!
     adapterCallbacks.onTurnCompleted();
     await waitUntil(() =>
-      clientEvents.some((e) => e.type === "transcript.delta" && e.delta === "确认报销总额无误")
+      clientEvents.some((e) => e.type === "transcript.delta" && e.delta === "第一步核对报销总额")
+    );
+    assert.equal(
+      pushedTextTurns.some((t) => t.text.includes("[CO-PILOT GUIDE MODE (ON)") && t.text.includes("第一步核对报销总额")),
+      true,
+      "Guide Mode projected ephemeral [CO-PILOT GUIDE MODE] header onto outbound text_turn"
+    );
+    assert.equal(
+      clientEvents.some((e) => e.type === "transcript.delta" && e.delta === "第二步导出报销单"),
+      false,
+      "Second follow-up held across Turn 2 TTFT until Turn 2 completes"
+    );
+
+    // Toggle `/guide off`, complete Turn 2 -> `fuQueued2` drains cleanly WITHOUT `[CO-PILOT GUIDE MODE]`!
+    await gateway.executeCommand("/guide off");
+    adapterCallbacks.onTokenDelta(".\n");
+    adapterCallbacks.onTurnCompleted();
+    await waitUntil(() =>
+      clientEvents.some((e) => e.type === "transcript.delta" && e.delta === "第二步导出报销单")
+    );
+    const secondTurn = pushedTextTurns[pushedTextTurns.length - 1];
+    assert.ok(secondTurn?.text.includes("第二步导出报销单"));
+    assert.equal(
+      secondTurn?.text.includes("[CO-PILOT GUIDE MODE"),
+      false,
+      "Disabling /guide off immediately stops ephemeral wire projection without stale transcript pollution"
     );
 
     ws.close();

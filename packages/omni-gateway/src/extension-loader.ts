@@ -418,6 +418,9 @@ export async function resolveAsyncExtension(
     onPrompt: (mutator: any) => {
       steps.push((b) => b.onPrompt(mutator));
     },
+    onModelPayload: (mutator: any) => {
+      steps.push((b) => b.onModelPayload?.(mutator));
+    },
     onCompact: (mutator: any) => {
       steps.push((b) => b.onCompact(mutator));
     },
