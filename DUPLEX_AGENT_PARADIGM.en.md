@@ -89,7 +89,8 @@ pnpm demo:duplex       # BPE token-tax, 2.5M lines/s parser, valve transmutation
 pnpm test              # @openskydive/duplex-core (robotics/coding/torture) + protocol + gateway + MV3 E2E
 pnpm eval:duplex-live  # Live local Qwen3-VL-4B zero-shot custom `pin` verb + checkout transmutation
 
-# Mount native TypeScript (.ts) or ESM (.mjs) extensions from ~/.openskydive/extensions/, .openskydive/extensions/, or -e:
+# Mount native TypeScript (.ts) or ESM (.mjs) extensions from ~/.openskydive/extensions/, .openskydive/extensions/, or -e
+# (@openskydive/{protocol,duplex-core,omni-gateway} resolve as zero-install virtual modules, preserving import.meta.{url,dirname,filename}):
 npx openskydive-gateway --port 8787 -e ./examples/extensions/deferred-verbs-extension.ts
 ```
 
