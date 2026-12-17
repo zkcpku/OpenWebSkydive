@@ -181,21 +181,22 @@ export default defineDuplexExtension((bus) => {
    - `bus.setActiveVerbs(...)` 支持挂载期默认掩码低频领域动词，再由 `onPercept` 在页面进入目标域名（如 `arxiv.org`）瞬间 `< 0.05 ms` 自动解掩码 EBNF 语法（相比半双工 `tool_search` 省去整整一轮额外 LLM 往返），或由 1-Token `use <domain>` 按需激活。
    - `bus.onCompact((evt, ctx) => summary)` 与 `/compact [focus]` 在不暂停 `60fps` 双工音视频流的前提下，以 `< 0.5 ms` 同步摘要形式把扩展结构化状态跨 `window_id` 结转。
 4. **零停机热重载（保留会话 VFS 记忆与因果纪元 `epoch`，对标 `pi /reload`）**：
-   - **Chrome 侧边栏交互式斜杠命令**：直接在侧边栏底部输入框输入 `/help` 查看全部内置与扩展斜杠命令，输入 `/extensions` 查看当前挂载的扩展、自定义动词与微秒级阀门耗时，输入 `/verbs [all|v1,v2,...]` 动态查看或收敛激活的 DSL 动词集并实时同步上游 EBNF，输入 `/compact` 零阻塞压缩滚动上下文窗口，或输入 `/reload` 原地热重载浏览器端与网关端扩展（保留 `VirtualFileSystem` 笔记与 `epoch`）。
+   - **Chrome 侧边栏交互式斜杠命令**：直接在侧边栏底部输入框输入 `/help` 查看全部内置与扩展斜杠命令，输入 `/co <补充意图>` 在不打断当前动作流的前提下并发注入补充指令，输入 `/followup <后续任务>` 将后续任务排入稳态续接队列，输入 `/extensions` 查看当前挂载的扩展、自定义动词与微秒级阀门耗时，输入 `/verbs [all|v1,v2,...]` 动态查看或收敛激活的 DSL 动词集并实时同步上游 EBNF，输入 `/compact` 零阻塞压缩滚动上下文窗口，或输入 `/reload` 原地热重载浏览器端与网关端扩展（保留 `VirtualFileSystem` 笔记与 `epoch`）。
    - **网关 HTTP / MCP 热重载**：调用 `POST http://127.0.0.1:8787/api/extensions/reload`、发送 `/reload` 命令或调用 MCP 工具 `openskydive_extensions`（`action: "reload"`），即可在不中断 WebSocket 会话的前提下热更新所有活动会话并向上游实时推送最新 `session.update` 语法与提示词。
 
 ---
 
 ## 四、内置标准扩展与验证方式
 
-框架自身的核心能力同样遵循“自身即扩展”的原则，拆解为 6 个独立的内置 `DuplexExtension`（见 [`duplex-extensions.ts`](../packages/protocol/src/duplex-extensions.ts)）：
+框架自身的核心能力同样遵循“自身即扩展”的原则，拆解为 7 个独立的内置 `DuplexExtension`（见 [`duplex-extensions.ts`](../packages/protocol/src/duplex-extensions.ts)）：
 
 1. `core:vault-shield`（`onPercept`）：屏蔽 `1Password`、`Bitwarden`、密码设置页与无痕窗口，触发 `0 ms` 纪元抢占。
 2. `core:frame-dedupe`（`onPercept`）：计算 `O(1)` 跨步 FNV-1a 指纹，标记静态重复帧跳过冗余视觉编码。
 3. `core:barge-in-reflex`（`onPercept`）：识别中英文语义中止词（`"不对"`、`"停一下"`、`"cancel"`），在浏览器直连模式与网关模式下均通过统一的 `onPreempt` 传输桥在 `0 ms` 内同步中断上游模型生成、清空下游语音缓冲并唤醒/取消在途 CDP 物理动作；自定义 `onPercept` 反射亦可通过 `ctx.emitDsl(...)` + `return null` 本地闭环响应并跳过上游 LLM 推理往返。
 4. `core:guardian-valve`（`onImpulse`）：同步拦截 `javascript:` 注入与敏感凭据外泄链接，并在高风险意图下自动将裸 `click` 嬗变为 `confirm`。
-5. `core:workspace-state`（`onImpulse` + `tap`）：处理 `task.*` 语音任务别名、`vfs.*` / `*** Begin Patch` 虚拟文件系统与 `context.new` 窗口压缩。
-6. `core:co-pilot-guide`（`registerFlag` + `registerCommand` + `onImpulse` + `setActiveVerbs`）：浏览器端与网关端开箱即用的共览领航扩展，支持 `--guide` / `--guide=strict` 启动标志与 `/guide on`、`/guide strict`、`/guide off` 在线切换动作嬗变或 EBNF Logit 掩码收敛。
+5. `core:workspace-state`（`onImpulse` + `registerCommand` + `tap`）：处理 `task.*` 语音任务别名、`vfs.*` / `*** Begin Patch` 虚拟文件系统、`context.new` 窗口压缩，以及内置 `/compact`、`/followup`、`/co` 斜杠命令。
+6. `core:co-pilot-guide`（`registerFlag` + `registerCommand` + `onModelPayload` + `onImpulse` + `setActiveVerbs`）：浏览器端与网关端开箱即用的共览领航扩展，支持 `--guide` / `--guide=strict` 启动标志与 `/guide on`、`/guide strict`、`/guide off` 在线切换出站瞬态提示投影、动作嬗变或 EBNF Logit 掩码收敛。
+7. `core:causal-spans`（`tap('*')`）：零阻塞厂商中立因果纪元 Span 追踪扩展（对标 `pi` `observability.md`），输出 `traceId = "skydive:epoch:N"` 结构化 Span 并精确记录换行前物理预飞行提前量 `preNewlineHeadStartMs`、阀门嬗变与 `motor_ack` 本体感觉回执。
 
 可通过以下命令在本地直接运行演示与全套单元/端到端测试（单文件扩展样例见 [`examples/extensions/`](../examples/extensions/) 下的 `pin-compare-extension.mjs`、`domain-reflex-extension.mjs`、`flight-recorder-extension.mjs`、`guide-mode-extension.mjs`）：
 
