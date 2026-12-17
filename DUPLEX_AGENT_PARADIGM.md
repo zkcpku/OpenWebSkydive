@@ -51,7 +51,7 @@ JSON Tool Call 将模型视为“发 RPC 请求的客户端”，而全双工 Ag
 | **单字符谐波短动词 (`c`/`m`/`t`/`s`/`.`)** | **`28 tok` (`4.0x`, `-75.2%`)** | **`1 tok`** (`.`) | **`4 tok`**（`t 算` 即上屏，提早 `5.5x`） | **`0.40 µs/行` (`250万 行/秒`)** |
 
 在全双工范式下，**语法必须服从水流的速度**：
-- **前缀动词行式 DSL 与单 Token 谐波短动词（Harmonic Short-Verbs）**：标准形式仅占 `6–9` 个 BPE Token（`click 420,310`、`pin 320,480 : MacBook Air`），高频运动热路径提供单字符谐波别名——`m512,384`、`c420,310` / `tap`、`dc`、`t 算力租赁`、`s-320`、`k Enter`、`.`（单 Token 静默心跳），总解码体积压缩 **`75.2%`（`4.0x` 解码提速）**。
+- **前缀动词行式 DSL 与单 Token 谐波短动词（Harmonic Short-Verbs）**：标准形式仅占 `6–9` 个 BPE Token（`click 420,310`、`pin 320,480 : MacBook Air`），高频运动热路径与自定义动词全面支持单字符/无空格谐波坐标——`m512,384`、`c420,310`、`tap420,310`、`dc300,200`、`pin320,480:note`、`t 算力租赁`、`s-320`、`k Enter`、`.`（单 Token 静默心跳），总解码体积压缩 **`75.2%`（`4.0x` 解码提速）**。
 - **$O(1)$ 动词索引 + 全动词零正则扫描增量解析器（[`dsl.ts`](../packages/protocol/src/dsl.ts)）**：首词字符扫描直接分发到动词表与扩展自定义动词 `Map`，34 个内置动词（含 `scroll`、`box`、`circle`、`label`、`confirm`、`task`、`vfs` 等）与坐标对全部采用纯 ASCII 算术扫描（零正则分配），并具备零分配 `<think>...</think>` 任意单字节分块前瞻剥离；34 动词混合流吞吐 **`840,000+ 行/秒`（`1.18 µs/行`）**，谐波短动词吞吐 **`2,500,000+ 行/秒`（`0.40 µs/行`）**。
 - **四阶段换行前流式触发（`begin -> delta -> ready -> cancelled`）**：当模型刚吐出 `c 420,310 `、`pin 320,480 :` 或 `confirm 3000 640,420 :`、**换行符 `\n` 尚未生成时**，解析器已发出 `op: "begin", previewTarget: {x, y}` 让浏览器光标提前飞向目标点；`text` / `t` 指令仅需吐出前缀即可通过 `op: "delta"` 边解码边打字（首个汉字落盘仅需 `4 tok`，比 JSON 整包闭合的 `22 tok` 提早 `5.5x` 触发物理动作）。
 
@@ -71,7 +71,7 @@ JSON Tool Call 将模型视为“发 RPC 请求的客户端”，而全双工 Ag
 | **`bus.tap(channel \| "*", fn)`** | 旁路隔离通道 | `queueMicrotask` 异步调度 + `try/catch` 异常隔离 | **全通道/本体感觉旁路探针**（`tap("*")` 对标 `pi` `hooks.observe()`）：订阅 `"*"` 或 `percept` / `impulse` / `preempt` / `verb_result` / `motor_ack`（Chrome CDP 物理执行回执本体感觉）；即使日志落盘慢 100ms 或远端上报抛错，对主干流的延迟影响严格为 **`0 ms`** |
 | **`bus.registerVerb(spec)` / `ctx.registerVerb(spec)`** | 双向感觉—运动环 | 同步解析 `< 0.05 ms` + 主词/短别名先挂载者生效冲突规则（`verbConflicts`）+ `ctx.signal` 抢占中止 | **单行双向新动词、运行时动态挂载与串并控制**（对标 `pi.registerTool` 优先级冲突诊断、`dynamic-tools` 与 `executionMode`）：多扩展同名主词或短别名均按先加载者生效并记录 `verbConflicts`、扩展动词可覆写内置动词、运行时可按需挂载，且 `ctx.signal` 在 `preempt()` 或 `/reload` 瞬间 `0 ms` 中止在途异步 I/O |
 | **`bus.appendEntry` / `bus.getEntries` + `ctx.ui`** | 事件溯源账本 / 模式适配层 | `< 0.01 ms` 只追加不污染 LLM 上下文（支持 `initialEntriesJsonl` 构造期直读）+ 无界面模式安全空实现 | **事件溯源状态重放与多运行模式 UI 门面**（对标 `pi.appendEntry` + `sessionManager.getEntries` + `ctx.hasUI`/`ctx.ui`）：记录纯扩展事实（不进入 Prompt 消耗 Token），在 `/reload`、会话重举或 `initialEntriesJsonl` 恢复时零重载确定性重建状态（如 `coPilotGuideExtension` 恢复 `/guide strict`）；`ctx.ui.notify`/`setStatus` 在无头 CLI/MCP 及异步工厂预演期安全工作，在 Chrome MV3 侧边栏下实时渲染通知与状态徽章 |
-| **`bus.registerCommand(name, spec)`** | 交互控制面 | 按需触发（同名命令自动保留 `name:1`/`name:2` 别名且异常隔离） | **扩展斜杠命令**（对标 `pi.registerCommand`）：在 Chrome 侧边栏输入框、Bridge SDK、MCP 或网关 `/api/commands` 直接执行 `/pins`、`/guide on` 等指令，随 `/reload` 自动重绑 |
+| **`bus.registerCommand(name, spec)` + `bus.registerFlag(name, spec)`** | 交互控制面 / CLI 标志 | 按需触发（同名命令保留 `name:1`/`name:2` 别名；同名标志按先加载者生效并记录 `flagConflicts`） | **扩展斜杠命令与启动标志**（对标 `pi.registerCommand` + `pi.registerFlag`）：支持 `/pins`、`/guide on` 实时切换，以及 `--guide` / `--guide=strict` / `--custom-flag` 启动期注入（跨 `/reload` 保留值且与 `appendEntry` 事件溯源日志无缝叠加） |
 | **`bus.setActiveVerbs(verbs)` / `ctx.setActiveVerbs(verbs)`** | 挂载期 + Logit + 传出流 | $O(1)$ 动态剪枝 EBNF `line ::=` + 流式门控 | **零回合渐进激活与词表收敛**（对标 `pi.setActiveTools` + `kimi-deferred-tools`）：支持挂载期掩码低频动词并由 `onPercept` 域名感知 `< 0.05 ms` 自动解掩码 |
 | **`bus.onCompact(mutator)` / `bus.onDispose(fn)`** | 窗口压缩 / 热重载生命周期 | `< 0.5 ms` 零阻塞摘要结转 + LIFO 确定性资源回收 | **无损状态结转、生命周期清理与异步启动工厂**（对标 `pi` `session_before_compact` + `session_shutdown` + `async function(pi)`）：`/compact` 跨窗口保留结构化记忆；`/reload` 按 LIFO 逆序释放句柄；加载器原生支持 `export default async function(bus)` 启动期异步探测并录制成 `0 ms` 同步会话挂载，网关端支持 `bus.registerProvider` 热插拔全双工模型后端 |
 | **`bus.events` (`DuplexEventBus`)** | 扩展间通信总线 | 同步内存发布订阅（`/reload` 自动退订防泄漏） | **跨插件解耦总线**（对标 `pi.events`）：如 `pin` 动词发出 `pin:added`，飞行记录仪或提示插件零耦合订阅 |
@@ -190,10 +190,10 @@ export default defineDuplexExtension((bus) => {
 
 1. `core:vault-shield`（`onPercept`）：屏蔽 `1Password`、`Bitwarden`、密码设置页与无痕窗口，触发 `0 ms` 纪元抢占。
 2. `core:frame-dedupe`（`onPercept`）：计算 `O(1)` 跨步 FNV-1a 指纹，标记静态重复帧跳过冗余视觉编码。
-3. `core:barge-in-reflex`（`onPercept`）：识别中英文语义中止词（`"不对"`、`"停一下"`、`"cancel"`），无需等待模型推理即可在 `0 ms` 内推进 `epoch++`；自定义 `onPercept` 反射亦可通过 `ctx.emitDsl(...)` + `return null` 本地闭环响应并跳过上游 LLM 推理往返。
+3. `core:barge-in-reflex`（`onPercept`）：识别中英文语义中止词（`"不对"`、`"停一下"`、`"cancel"`），在浏览器直连模式与网关模式下均通过统一的 `onPreempt` 传输桥在 `0 ms` 内同步中断上游模型生成、清空下游语音缓冲并唤醒/取消在途 CDP 物理动作；自定义 `onPercept` 反射亦可通过 `ctx.emitDsl(...)` + `return null` 本地闭环响应并跳过上游 LLM 推理往返。
 4. `core:guardian-valve`（`onImpulse`）：同步拦截 `javascript:` 注入与敏感凭据外泄链接，并在高风险意图下自动将裸 `click` 嬗变为 `confirm`。
 5. `core:workspace-state`（`onImpulse` + `tap`）：处理 `task.*` 语音任务别名、`vfs.*` / `*** Begin Patch` 虚拟文件系统与 `context.new` 窗口压缩。
-6. `core:co-pilot-guide`（`registerCommand` + `onImpulse` + `setActiveVerbs`）：浏览器端开箱即用的共览领航扩展，在侧边栏直接输入 `/guide on`、`/guide strict` 或 `/guide off` 即可切换动作嬗变或 EBNF Logit 掩码收敛。
+6. `core:co-pilot-guide`（`registerFlag` + `registerCommand` + `onImpulse` + `setActiveVerbs`）：浏览器端与网关端开箱即用的共览领航扩展，支持 `--guide` / `--guide=strict` 启动标志与 `/guide on`、`/guide strict`、`/guide off` 在线切换动作嬗变或 EBNF Logit 掩码收敛。
 
 可通过以下命令在本地直接运行演示与全套单元/端到端测试（单文件扩展样例见 [`examples/extensions/`](../examples/extensions/) 下的 `pin-compare-extension.mjs`、`domain-reflex-extension.mjs`、`flight-recorder-extension.mjs`、`guide-mode-extension.mjs`）：
 
