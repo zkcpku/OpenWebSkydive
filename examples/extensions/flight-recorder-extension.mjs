@@ -31,7 +31,12 @@ export default defineDuplexExtension((bus) => {
   }
 
   function record(entry, ctx) {
-    const line = JSON.stringify({ ts: Date.now(), epoch: ctx.epoch, ...entry });
+    const line = JSON.stringify({
+      ts: Date.now(),
+      traceId: `skydive:epoch:${ctx.epoch}`,
+      epoch: ctx.epoch,
+      ...entry,
+    });
     const ring = ctx.state.get("flightRing") ?? [];
     ring.push(line);
     if (ring.length > 64) ring.shift();

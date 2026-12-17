@@ -406,6 +406,169 @@ export function coPilotGuideExtension(opts: CoPilotGuideOptions = {}): DuplexExt
   });
 }
 
+export interface CausalSpanExtensionOptions {
+  name?: string;
+  tracePrefix?: string;
+  includePercepts?: boolean;
+  onSpan: (span: import("@openskydive/duplex-core").DuplexSpanRecord) => unknown;
+}
+
+/**
+ * 7. `causalSpanExtension` (Full-Duplex Counterpart to `pi` `observability.md`):
+ * Zero-backpressure vendor-neutral Causal Epoch Span collector over `bus.tap("*")` + `bus.onDispose`.
+ * Captures `preNewlineHeadStartMs` (`begin` -> `ready`), Action Transmutation, verb async durations,
+ * physical Chrome CDP `motor_ack` proprioception, and causal `epoch` preempt boundaries.
+ */
+export function causalSpanExtension(opts: CausalSpanExtensionOptions): DuplexExtension {
+  const extName = opts.name ?? "core:causal-spans";
+  const prefix = opts.tracePrefix ?? "skydive";
+  const includePercepts = opts.includePercepts !== false;
+
+  return defineDuplexExtension((bus) => {
+    bus.name(extName);
+    let spanSeq = 0;
+    const inFlight = new Map<string, { startTime: number; deltaChunks: number }>();
+    const makeTraceId = (epoch: number) => `${prefix}:epoch:${epoch}`;
+
+    bus.tap("*", async (evt, ctx) => {
+      const now = Date.now();
+      switch (evt.channel) {
+        case "percept": {
+          if (!includePercepts) break;
+          const p = evt.payload;
+          if (p.kind === "audio" || (p.kind === "frame" && p.deduped)) break;
+          await opts.onSpan({
+            traceId: makeTraceId(ctx.epoch),
+            spanId: `sp_${++spanSeq}`,
+            epoch: ctx.epoch,
+            generation: ctx.generation,
+            name: "duplex.percept",
+            startTime: now,
+            endTime: now,
+            durationMs: 0,
+            status: "ok",
+            attributes: {
+              kind: p.kind,
+              deliveryMode: ctx.deliveryMode,
+              quiescent: ctx.isQuiescent,
+            },
+          });
+          break;
+        }
+        case "impulse": {
+          const imp = evt.payload;
+          const upd = imp.update;
+          if (upd.op === "begin") {
+            inFlight.set(upd.id, { startTime: imp.emittedAtMs || now, deltaChunks: 0 });
+            break;
+          }
+          if (upd.op === "delta") {
+            const cur = inFlight.get(upd.id);
+            if (cur) cur.deltaChunks += 1;
+            break;
+          }
+          const started = inFlight.get(upd.id);
+          inFlight.delete(upd.id);
+          const endTime = imp.emittedAtMs || now;
+          const startTime = started ? started.startTime : endTime;
+          const headStartMs = started ? Math.max(0, endTime - startTime) : 0;
+          await opts.onSpan({
+            traceId: makeTraceId(imp.epoch),
+            spanId: upd.id,
+            epoch: imp.epoch,
+            generation: ctx.generation,
+            name: "duplex.impulse",
+            startTime,
+            endTime,
+            durationMs: headStartMs,
+            status: upd.op === "cancelled" ? "cancelled" : "ok",
+            attributes: {
+              op: upd.op,
+              kind: upd.command?.kind,
+              rewrittenFrom: imp.rewrittenFrom?.kind,
+              rewriteReason: imp.rewriteReason,
+              preNewlineHeadStartMs: headStartMs,
+              deltaChunks: started?.deltaChunks ?? 0,
+            },
+          });
+          break;
+        }
+        case "verb_result": {
+          const r = evt.payload;
+          if (r.partial) break;
+          const dur = Math.max(0, r.durationMs);
+          await opts.onSpan({
+            traceId: makeTraceId(r.epoch),
+            spanId: `sp_${++spanSeq}`,
+            epoch: r.epoch,
+            generation: ctx.generation,
+            name: "duplex.verb.execute",
+            startTime: now - dur,
+            endTime: now,
+            durationMs: dur,
+            status: r.error ? "error" : r.fenced ? "fenced" : "ok",
+            attributes: {
+              verb: r.verb,
+              fenced: r.fenced,
+              suppressed: r.suppressed ?? false,
+              error: r.error,
+            },
+          });
+          break;
+        }
+        case "motor_ack": {
+          const ack = evt.payload;
+          const dur = Math.max(0, ack.executionMs);
+          await opts.onSpan({
+            traceId: makeTraceId(ack.epoch),
+            spanId: `sp_${++spanSeq}`,
+            epoch: ack.epoch,
+            generation: ctx.generation,
+            name: "duplex.motor.ack",
+            startTime: now - dur,
+            endTime: now,
+            durationMs: dur,
+            status: "ok",
+            attributes: {
+              batchSeq: ack.batchSeq,
+              completedCount: ack.completedLines.length,
+              sleepCreditSavedMs: ack.sleepCreditSavedMs,
+            },
+          });
+          break;
+        }
+        case "preempt": {
+          const p = evt.payload;
+          inFlight.clear();
+          await opts.onSpan({
+            traceId: makeTraceId(p.previousEpoch),
+            spanId: `sp_${++spanSeq}`,
+            epoch: p.epoch,
+            generation: ctx.generation,
+            name: "duplex.epoch.preempt",
+            startTime: now,
+            endTime: now,
+            durationMs: 0,
+            status: "ok",
+            attributes: {
+              previousEpoch: p.previousEpoch,
+              nextEpoch: p.epoch,
+              reason: p.reason,
+              scope: p.scope,
+              cancelledCount: p.cancelledUpdates.length,
+            },
+          });
+          break;
+        }
+      }
+    });
+
+    bus.onDispose(() => {
+      inFlight.clear();
+    });
+  });
+}
+
 export interface StandardExtensionsOptions
   extends VaultShieldOptions,
     BargeInReflexOptions,

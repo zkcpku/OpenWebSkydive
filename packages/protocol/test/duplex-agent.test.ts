@@ -4,6 +4,7 @@ import { performance } from "node:perf_hooks";
 import {
   DuplexAgent,
   StreamingDslParser,
+  causalSpanExtension,
   coPilotGuideExtension,
   createStandardDuplexExtensions,
   defineDuplexExtension,
@@ -13,6 +14,7 @@ import {
   workspaceStateExtension,
   type DuplexMotorAck,
   type DuplexPercept,
+  type DuplexSpanRecord,
   type PreemptEvent,
   type VerbExecutionResult,
 } from "../src/index.js";
@@ -1341,6 +1343,30 @@ test("DuplexAgent --guide CLI flag parity & 100% zero-regex spaceless multi-char
   assert.match(fuCmd.output ?? "", /Follow-up queued/);
   assert.equal(guideAgent.diagnostics().followUpQueued, 1);
   guideAgent.dispose();
+
+  // 6. `causalSpanExtension` (`pi` `observability.md` counterpart): measures preNewlineHeadStartMs & Action Transmutation
+  const skydiveSpans: DuplexSpanRecord[] = [];
+  const spanAgent = new DuplexAgent({
+    extensions: [
+      coPilotGuideExtension(),
+      causalSpanExtension({ onSpan: (sp) => skydiveSpans.push(sp) }),
+    ],
+  });
+  await spanAgent.executeCommand("/guide on");
+  spanAgent.feedTokens("t 你好");
+  await new Promise((r) => setTimeout(r, 10));
+  spanAgent.feedTokens("世界\nc 500,400\n");
+  await new Promise((r) => setTimeout(r, 10));
+  const textSpan = skydiveSpans.find(
+    (s) => s.name === "duplex.impulse" && s.attributes.kind === "text"
+  );
+  const transmutedSpan = skydiveSpans.find(
+    (s) => s.name === "duplex.impulse" && s.attributes.rewrittenFrom === "click"
+  );
+  assert.ok(textSpan && Number(textSpan.attributes.preNewlineHeadStartMs) >= 6);
+  assert.equal(transmutedSpan?.attributes.kind, "circle");
+  assert.equal(transmutedSpan?.traceId, "skydive:epoch:1");
+  spanAgent.dispose();
 
   agent.dispose();
 });

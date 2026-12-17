@@ -1,7 +1,12 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { performance } from "node:perf_hooks";
-import { DuplexBus, defineCoreExtension } from "../src/index.js";
+import {
+  DuplexBus,
+  createCoreSpanExtension,
+  defineCoreExtension,
+  type DuplexSpanRecord,
+} from "../src/index.js";
 
 type RobotPercept =
   | { kind: "lidar"; obstacleDistMm: number }
@@ -1214,6 +1219,68 @@ test("Domain 12 (Streaming-Aware Percept Phase & Zero-Await Outbound ModelPayloa
     () => bus.prepareModelPayload({ kind: "text_turn", text: "x" }),
     /returned a Promise/
   );
+
+  bus.dispose();
+});
+
+test("Domain 13 (Vendor-Neutral Causal Epoch Span Observability vs pi observability.md): preNewlineHeadStartMs, fenced verb spans, & motor_ack", async () => {
+  const spans: DuplexSpanRecord[] = [];
+  const bus = new DuplexBus<{ text: string }, { kind: string; text?: string }, { x: number }>({
+    extensions: [
+      createCoreSpanExtension({
+        tracePrefix: "test",
+        onSpan: (sp) => {
+          spans.push(sp);
+        },
+      }),
+      defineCoreExtension<{ text: string }, { kind: string; text?: string }, { x: number }>((b) => {
+        b.name("ext:streaming-type");
+        b.registerVerb({
+          verb: "type",
+          syntax: "type <text>",
+          streamingDelta: true,
+          parse: (raw) => ({ action: { kind: "type", text: raw }, params: { text: raw } }),
+          execute: async () => {
+            await new Promise((r) => setTimeout(r, 15));
+          },
+        });
+      }),
+    ],
+  });
+
+  // 1. Stream `type Hel` (triggers `begin` + `delta` before `\n`), wait 12ms, then finish `lo\n`!
+  bus.feed("type Hel");
+  await new Promise((r) => setTimeout(r, 12));
+  bus.feed("lo\n");
+  bus.ackMotor({ batchSeq: 1, completedCount: 1, durationMs: 5, data: { sleepCreditSavedMs: 120 } });
+
+  await new Promise((r) => setTimeout(r, 30));
+
+  const impSpan = spans.find((s) => s.name === "duplex.impulse");
+  assert.ok(impSpan, "Captured duplex.impulse span");
+  assert.equal(impSpan!.traceId, "test:epoch:1");
+  assert.equal(impSpan!.status, "ok");
+  assert.ok(
+    Number(impSpan!.attributes.preNewlineHeadStartMs) >= 8,
+    `Expected preNewlineHeadStartMs >= 8ms, got ${impSpan!.attributes.preNewlineHeadStartMs}`
+  );
+  assert.equal(impSpan!.attributes.deltaChunks, 2);
+
+  const verbSpan = spans.find((s) => s.name === "duplex.verb.execute");
+  assert.ok(verbSpan);
+  assert.equal(verbSpan!.status, "ok");
+
+  const ackSpan = spans.find((s) => s.name === "duplex.motor.ack");
+  assert.ok(ackSpan);
+  assert.deepEqual(ackSpan!.attributes.data, { sleepCreditSavedMs: 120 });
+
+  // 2. Preempt mid-flight -> emits `duplex.epoch.preempt` closing epoch 1 -> 2
+  bus.preempt("user_barge_in");
+  await new Promise((r) => setTimeout(r, 5));
+  const preemptSpan = spans.find((s) => s.name === "duplex.epoch.preempt");
+  assert.ok(preemptSpan);
+  assert.equal(preemptSpan!.traceId, "test:epoch:1");
+  assert.equal(preemptSpan!.attributes.nextEpoch, 2);
 
   bus.dispose();
 });
