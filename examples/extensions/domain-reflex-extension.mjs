@@ -1,11 +1,11 @@
 /**
- * Example Single-File Full-Duplex Extension: Afferent Domain Homophone & Voice Reflex
+ * Example Single-File Full-Duplex Extension: Input Homophone Repair & Local Voice Shortcut
  * Usage: `npx openskydive-gateway -e ./examples/extensions/domain-reflex-extension.mjs`
  *
- * Demonstrates `bus.onPercept` (< 1 ms synchronous afferent stream filter on `S_in(t)`):
- *   1. Repairs common streaming ASR homophones before the transcript reaches the Omni model.
- *   2. Triggers a 0 ms local bookmark reflex (`bookmark.md` + visual toast label) when the
- *      user says "书签记一下" / "bookmark this", without waiting for VLM token generation.
+ * Demonstrates `bus.on("input", ...)` (< 1 ms synchronous input filter):
+ *   1. Repairs common streaming ASR homophones before the transcript reaches the model.
+ *   2. Handles "书签记一下" / "bookmark this" locally in 0 ms (`bookmarks.md` + toast label),
+ *      returning `null` to skip a redundant model round-trip.
  */
 
 import { defineDuplexExtension } from "@openskydive/protocol";
@@ -19,7 +19,7 @@ const DOMAIN_HOMOPHONES = [
 export default defineDuplexExtension((bus) => {
   bus.name("user:domain-homophone-reflex");
 
-  bus.onPercept((percept, ctx) => {
+  bus.on("input", (percept, ctx) => {
     if (percept.kind !== "speech_transcript" && percept.kind !== "steering_text") {
       return percept;
     }
@@ -37,7 +37,7 @@ export default defineDuplexExtension((bus) => {
         `label 48,48 #10b981 style callout emphasized : [[sf:bookmark.fill]] Saved ${title}`,
         { coordSpace: "pixel" }
       );
-      return null; // Handled in 0 ms on S_in(t); skip redundant model inference
+      return null; // Handled locally; skip redundant model inference
     }
 
     return repaired !== percept.text ? { ...percept, text: repaired } : percept;

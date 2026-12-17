@@ -75,7 +75,7 @@ cd OpenWebSkydive
   <img src="./docs/assets/duplex-paradigm-en.svg" width="100%" alt="Turn-Based ReAct Loop vs. Full-Duplex Event Bus" />
 </div>
 
-Mirroring `pi-mono`'s split between `@mariozechner/pi-agent-core` and `@mariozechner/pi-coding-agent`, OpenWebSkydive builds **`DuplexAgent`** onto a standalone zero-dependency **`@openskydive/duplex-core`** microkernel (`packages/duplex-core/src/{types,stream-parser,kernel,bus,spans}.ts`). Read the **[Full-Duplex Agent Handbook](./docs/README.en.md)** ([中文目录](./docs/README.md)):
+Mirroring `pi-mono`'s split between `@mariozechner/pi-agent-core` and `@mariozechner/pi-coding-agent`, OpenWebSkydive builds **`DuplexAgent`** onto a standalone zero-dependency **`@openskydive/duplex-core`** microkernel (`packages/duplex-core/src/{types,stream-parser,kernel,bus,spans}.ts`). See **[`design.md`](./design.md)** for the core architectural invariants & anti-patterns, and read the **[Full-Duplex Agent Handbook](./docs/README.en.md)** ([中文目录](./docs/README.md)):
 
 - **[01. From Turns to Streams: Loop & Five Primitives](./docs/01-from-turns-to-streams.md)** — Wakeup, Safe Point, Cancel, Preempt, and Fast/Slow Split; `coSpeak` (concurrent), `steer` (`0 ms` `epoch++` preempt), and `followUp` (`isQuiescent` drain).
 - **[02. Observation & Context: Watching Changes, Coordinates & Windows](./docs/02-observation-and-context.md)** — FNV-1a static-frame dedupe, `norm1000` coordinate mapping in code, `DisplayFrameFence` against stale-frame clicks, `vaultShield`, `VFS` notes, and non-stalling `/compact`.

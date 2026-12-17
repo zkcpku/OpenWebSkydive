@@ -6,16 +6,20 @@ import {
   StreamingDslParser,
   causalSpanExtension,
   coPilotGuideExtension,
+  createHostDuplexExtensions,
   createStandardDuplexExtensions,
   defineDuplexExtension,
   frameDedupeExtension,
   guardianValveExtension,
+  isHighRiskText,
+  isKernelOnlyCommand,
   parseDslLine,
   workspaceStateExtension,
   type DuplexMotorAck,
   type DuplexPercept,
   type DuplexSpanRecord,
   type PreemptEvent,
+  type SpokenTaskState,
   type VerbExecutionResult,
 } from "../src/index.js";
 
@@ -1424,6 +1428,93 @@ test("DuplexAgent --guide CLI flag parity & 100% zero-regex spaceless multi-char
   coAgent.dispose();
 
   agent.dispose();
+});
+
+test("design.md invariants: in-place reconfigure(), createHostDuplexExtensions(), and workspaceStateExtension context/history/stop", async () => {
+  const feedbackLog: string[] = [];
+  const taskLog: SpokenTaskState[] = [];
+  const preemptLog: string[] = [];
+
+  const dynExt = defineDuplexExtension((bus) => {
+    bus.name("ext:dyn");
+    bus.registerFlag("mode", { description: "mode flag", type: "string", default: "fast" });
+    bus.on("input", (p, ctx) => {
+      if (p.kind === "steering_text" && p.text === "UNLOCK_BOOKMARK") {
+        ctx.registerVerb({
+          verb: "bookmark",
+          syntax: "bookmark <tag>",
+          parse: (raw) => (raw.trim() ? { params: { tag: raw.trim() } } : null),
+        });
+      }
+      return p;
+    });
+  });
+
+  const hostAgent = new DuplexAgent({
+    coordSpace: "pixel",
+    viewportWidth: 800,
+    viewportHeight: 600,
+    extensions: createHostDuplexExtensions({
+      relayName: "test:host-relay",
+      onFeedback: (formatted) => feedbackLog.push(formatted),
+      onKernelPreempt: (evt) => preemptLog.push(evt.reason),
+      onTaskUpdated: (task) => taskLog.push({ ...task }),
+      userExtensions: [dynExt],
+    }),
+  });
+
+  // Unlock a runtime verb, write VFS, and record a journal entry BEFORE reconfigure()
+  hostAgent.ingestPercept({ kind: "steering_text", submissionId: "s1", text: "UNLOCK_BOOKMARK" });
+  hostAgent.vfs.write("pins.md", "- MacBook Air 16G");
+  await hostAgent.executeCommand("/guide on");
+
+  // Reconfigure in place (no teardown / state loss!)
+  hostAgent.reconfigure({
+    coordSpace: "norm1000",
+    viewportWidth: 2000,
+    viewportHeight: 1000,
+    instantTyping: false,
+    customInstructions: "Prefer 16GB RAM models",
+    flags: { mode: "careful" },
+  });
+
+  assert.equal(hostAgent.getFlag("mode"), "careful");
+  assert.equal(hostAgent.vfs.readRaw("pins.md"), "- MacBook Air 16G");
+  assert.equal(hostAgent.getEntries("guide-mode").length, 1);
+  const prompt = hostAgent.buildSystemPrompt();
+  assert.match(prompt, /bookmark <tag>/, "Runtime-registered verb survives reconfigure()");
+  assert.match(prompt, /Prefer 16GB RAM models/, "Custom instructions updated in place");
+
+  // `norm1000` coordinate scaling + guide mode rewrite (`click 500,500` -> `circle 1000,500`)
+  const clickOut = hostAgent.feedTokens("click 500,500\n");
+  const circleCmd = clickOut.updates.find((u) => u.op === "ready")?.command;
+  assert.equal(circleCmd?.kind, "circle");
+  if (circleCmd?.kind === "circle") {
+    assert.equal(circleCmd.cx, 1000);
+    assert.equal(circleCmd.cy, 500);
+  }
+
+  // `workspaceStateExtension` handles `task`, `context.remaining`, `history.windows`, and `stop`
+  const stateOut = hostAgent.feedTokens(
+    "task compare : 对比笔记本\ncontext.remaining\nhistory.windows\nstop\n"
+  );
+  for (const upd of stateOut.updates) {
+    if (upd.op === "ready" && upd.command && upd.command.kind !== "stop") {
+      assert.equal(isKernelOnlyCommand(upd.command), true);
+    }
+  }
+  assert.equal(feedbackLog.some((f) => f.startsWith("[context.remaining]:\nwindow=#1")), true);
+  assert.equal(feedbackLog.some((f) => f.startsWith("[history.windows]:\n")), true);
+  assert.equal(taskLog.at(-1)?.status, "completed", "`stop` marks active tasks completed");
+
+  assert.equal(isHighRiskText("确认支付订单"), true);
+  assert.equal(isHighRiskText("向下滚动列表"), false);
+
+  // Spoken barge-in triggers `onKernelPreempt` through shared host relay
+  hostAgent.ingestPercept({ kind: "speech_transcript", text: "停一下" });
+  assert.equal(preemptLog.length, 1);
+
+  hostAgent.dispose();
 });
 
 

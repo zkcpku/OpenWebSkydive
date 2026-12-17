@@ -2,16 +2,12 @@ import { randomUUID } from "node:crypto";
 import type WebSocket from "ws";
 import {
   DuplexAgent,
-  bargeInReflexExtension,
-  coPilotGuideExtension,
-  defineDuplexExtension,
+  createHostDuplexExtensions,
   formatPromptMetadata,
-  frameDedupeExtension,
-  guardianValveExtension,
+  isHighRiskText,
+  isKernelOnlyCommand,
   isSemanticAbortUtterance,
   scaleUiGroundingCoords,
-  vaultShieldExtension,
-  workspaceStateExtension,
   type ClientToGatewayEvent,
   type CommandStreamUpdate,
   type DuplexDiagnostics,
@@ -32,8 +28,6 @@ import { DashScopeOmniAdapter } from "./providers/dashscope-omni.js";
 import { GeminiLiveAdapter } from "./providers/gemini-live.js";
 import { OpenAICompatSseAdapter } from "./providers/openai-compat-sse.js";
 import { MockOmniAdapter } from "./providers/mock-omni.js";
-
-const HIGH_RISK_KEYWORDS = /(delete|remove|pay|transfer|purchase|checkout|wipe|转账|支付|删除|注销)/i;
 
 export interface GatewaySessionHostOptions {
   resolveProvider?: (kind: string) => OmniProviderFactory | undefined;
@@ -84,74 +78,56 @@ export class SkydiveGatewaySession {
   }
 
   private buildCoreExtensions(): DuplexExtension[] {
-    const feedbackRelay = defineDuplexExtension((bus) => {
-      bus.name("gateway:feedback-relay");
-      bus.onPercept((percept) => {
-        if (percept.kind === "feedback") {
-          this.pushProjectedTextTurn(`[${percept.source}]:\n${percept.text}`, "feedback");
-        }
-        return percept;
-      });
-      bus.onPreempt((evt) => {
+    return createHostDuplexExtensions({
+      relayName: "gateway:feedback-relay",
+      onFeedback: (formatted) => {
+        this.pushProjectedTextTurn(formatted, "feedback");
+      },
+      onKernelPreempt: (evt) => {
         if (!this.inHostPreempt) {
           this.syncKernelPreemptToTransport(evt);
         }
-      });
+      },
+      onShielded: (reason) => {
+        this.send({
+          type: "error",
+          code: "forbidden_target_shielded",
+          message: reason,
+        });
+      },
+      onSafetyBlocked: (commandId, reason) => {
+        const checkId = `chk_${commandId}`;
+        this.send({
+          type: "computer.safety.started",
+          checkId,
+          commandId,
+          reason,
+        });
+        this.send({
+          type: "computer.safety.finished",
+          checkId,
+          commandId,
+          outcome: "blocked",
+          explanation: reason,
+        });
+      },
+      onTaskUpdated: (task) => {
+        this.send({ type: "computer.label.updated", task });
+      },
+      onVfsUpdated: () => {
+        this.broadcastVfsSnapshot();
+      },
+      onContextCompacted: (windowId, usedPercent, tokenPosition) => {
+        this.send({
+          type: "context.window.updated",
+          windowId,
+          usedPercent,
+          tokenPosition,
+          resetTriggered: true,
+        });
+      },
+      userExtensions: this.userExtensions,
     });
-
-    return [
-      vaultShieldExtension({
-        onShielded: (reason) => {
-          this.send({
-            type: "error",
-            code: "forbidden_target_shielded",
-            message: reason,
-          });
-        },
-      }),
-      frameDedupeExtension(),
-      bargeInReflexExtension(),
-      guardianValveExtension({
-        enforceHighRiskConfirm: false,
-        preemptOnBlock: false,
-        onSafetyBlocked: (commandId, reason) => {
-          const checkId = `chk_${commandId}`;
-          this.send({
-            type: "computer.safety.started",
-            checkId,
-            commandId,
-            reason,
-          });
-          this.send({
-            type: "computer.safety.finished",
-            checkId,
-            commandId,
-            outcome: "blocked",
-            explanation: reason,
-          });
-        },
-      }),
-      workspaceStateExtension({
-        onTaskUpdated: (task) => {
-          this.send({ type: "computer.label.updated", task });
-        },
-        onVfsUpdated: () => {
-          this.broadcastVfsSnapshot();
-        },
-        onContextCompacted: (windowId, usedPercent, tokenPosition) => {
-          this.send({
-            type: "context.window.updated",
-            windowId,
-            usedPercent,
-            tokenPosition,
-            resetTriggered: true,
-          });
-        },
-      }),
-      coPilotGuideExtension(),
-      feedbackRelay,
-      ...this.userExtensions,
-    ];
   }
 
   private createKernel(
@@ -297,6 +273,34 @@ export class SkydiveGatewaySession {
     this.adapter?.pushTextTurn(projected.text, projected.role);
   }
 
+  private pushProjectedVideoFrame(
+    frame: VideoFramePacket & { incognito?: boolean; openTabs?: any[] }
+  ): void {
+    const projectedFrame = this.kernel.prepareModelPayload({
+      kind: "video_frame",
+      frameSeq: frame.frameSeq,
+      captureTs: frame.captureTs,
+      tabGeneration: frame.tabGeneration,
+      width: frame.width,
+      height: frame.height,
+      jpegBase64: frame.jpegBase64,
+      url: frame.url,
+      title: frame.title,
+      incognito: frame.incognito,
+      openTabs: frame.openTabs,
+      uiGrounding: frame.uiGrounding,
+    });
+    if (projectedFrame && projectedFrame.kind === "video_frame") {
+      this.adapter?.pushVideoFrame({
+        ...frame,
+        jpegBase64: projectedFrame.jpegBase64,
+        url: projectedFrame.url ?? frame.url,
+        title: projectedFrame.title ?? frame.title,
+        uiGrounding: projectedFrame.uiGrounding,
+      });
+    }
+  }
+
   private createAdapter(kind: OmniSessionConfig["provider"]): OmniRealtimeAdapter {
     const clean = String(kind ?? "mock").trim().toLowerCase();
     const customFactory = this.hostOpts.resolveProvider?.(clean);
@@ -353,39 +357,19 @@ export class SkydiveGatewaySession {
         this.sessionStartWallMs = Date.now();
         const coordSpace = evt.config.coordSpace ?? "pixel";
 
-        const prevEntriesJsonl = this.kernel.exportEntriesJsonl();
-        const prevVfsFiles = this.kernel.vfs.list();
-        const prevActiveVerbs = this.kernel.getActiveVerbs();
-        this.kernel.dispose();
-        this.kernel = this.createKernel(
+        this.kernel.reconfigure({
           coordSpace,
-          evt.config.viewportWidth,
-          evt.config.viewportHeight,
-          evt.config.instantTyping !== false,
-          prevEntriesJsonl || undefined
-        );
-        for (const vf of prevVfsFiles) {
-          this.kernel.vfs.write(vf.path, vf.content);
-        }
-        if (this.kernel.getActiveVerbs() === null && prevActiveVerbs !== null) {
-          this.kernel.setActiveVerbs(prevActiveVerbs);
-        }
-        if (this.latestFrame) {
-          this.kernel.ingestPercept({
-            kind: "frame",
-            frameSeq: this.latestFrame.frameSeq,
-            captureTs: this.latestFrame.captureTs,
-            tabGeneration: this.latestFrame.tabGeneration,
-            width: this.latestFrame.width,
-            height: this.latestFrame.height,
-            jpegBase64: this.latestFrame.jpegBase64,
-            url: this.latestFrame.url,
-            title: this.latestFrame.title,
-            incognito: this.latestFrame.incognito,
-            openTabs: this.latestFrame.openTabs,
-            uiGrounding: this.latestFrame.uiGrounding,
-          });
-        }
+          viewportWidth: evt.config.viewportWidth,
+          viewportHeight: evt.config.viewportHeight,
+          instantTyping: evt.config.instantTyping !== false,
+          cursorPreset: evt.config.cursorPreset,
+          reasoningEffort: evt.config.reasoningEffort,
+          customInstructions: evt.config.customInstructions,
+          flags: {
+            ...(this.hostOpts.flags ?? {}),
+            ...this.flagOverrides,
+          },
+        });
 
         const systemPrompt = this.kernel.buildSystemPrompt({
           viewportWidth: evt.config.viewportWidth,
@@ -436,7 +420,7 @@ export class SkydiveGatewaySession {
             },
           });
           if (this.latestFrame) {
-            this.adapter.pushVideoFrame(this.latestFrame);
+            this.pushProjectedVideoFrame(this.latestFrame);
           }
           this.broadcastVfsSnapshot();
         } catch (err: any) {
@@ -480,29 +464,7 @@ export class SkydiveGatewaySession {
         };
         this.latestFrame = effectiveFrame;
         if (!framePercept.deduped) {
-          const projectedFrame = this.kernel.prepareModelPayload({
-            kind: "video_frame",
-            frameSeq: effectiveFrame.frameSeq,
-            captureTs: effectiveFrame.captureTs,
-            tabGeneration: effectiveFrame.tabGeneration,
-            width: effectiveFrame.width,
-            height: effectiveFrame.height,
-            jpegBase64: effectiveFrame.jpegBase64,
-            url: effectiveFrame.url,
-            title: effectiveFrame.title,
-            incognito: effectiveFrame.incognito,
-            openTabs: effectiveFrame.openTabs,
-            uiGrounding: effectiveFrame.uiGrounding,
-          });
-          if (projectedFrame && projectedFrame.kind === "video_frame") {
-            this.adapter?.pushVideoFrame({
-              ...effectiveFrame,
-              jpegBase64: projectedFrame.jpegBase64,
-              url: projectedFrame.url ?? effectiveFrame.url,
-              title: projectedFrame.title ?? effectiveFrame.title,
-              uiGrounding: projectedFrame.uiGrounding,
-            });
-          }
+          this.pushProjectedVideoFrame(effectiveFrame);
         }
         break;
       }
@@ -839,47 +801,16 @@ export class SkydiveGatewaySession {
       }
       if (upd.op === "ready" && upd.command) {
         const cmd = upd.command;
-        // Passive kernel-handled commands already processed by workspaceStateExtension
-        if (
-          cmd.kind === "idle" ||
-          cmd.kind === "task" ||
-          cmd.kind === "vfs" ||
-          cmd.kind === "vfs_patch"
-        ) {
-          continue;
-        }
-        if (cmd.kind === "context") {
-          if (cmd.op === "remaining") {
-            this.pushProjectedTextTurn(
-              `[context.remaining]: window=#${this.kernel.ledger.windowId}, used=${this.kernel.ledger.usedPercent}%, remainingTokens=${this.kernel.ledger.remainingTokens}`,
-              "feedback"
-            );
-          }
-          continue;
-        }
-        if (cmd.kind === "history") {
-          const digest =
-            cmd.op === "windows"
-              ? this.kernel.ledger.formatWindowsDigest()
-              : this.kernel.ledger.formatWindowItems(cmd.windowId);
-          this.pushProjectedTextTurn(`[history.${cmd.op}]:\n${digest}`, "feedback");
+        if (isKernelOnlyCommand(cmd)) {
           continue;
         }
         if (cmd.kind === "say") {
           this.send({ type: "transcript.delta", role: "assistant", delta: `${cmd.text}\n` });
           continue;
         }
-        if (cmd.kind === "stop") {
-          for (const task of this.kernel.activeTasks.values()) {
-            if (task.status === "active") {
-              task.status = "completed";
-              this.send({ type: "computer.label.updated", task });
-            }
-          }
-        }
         if (
           cmd.kind === "confirm" ||
-          (cmd.kind === "text" && HIGH_RISK_KEYWORDS.test(cmd.text))
+          (cmd.kind === "text" && isHighRiskText(cmd.text))
         ) {
           const checkId = `chk_${upd.id}`;
           this.send({

@@ -8,7 +8,7 @@
  *   1. `bus.registerFlag("flight-log", ...)` (`pi.registerFlag` counterpart)
  *   2. `bus.tap("*", ...)` wildcard side-channel observer (`0 ms` backpressure on `S_out(t)`)
  *   3. `bus.registerCommand("flight", ...)` interactive ring-buffer inspector
- *   4. `bus.onDispose(...)` LIFO teardown flushing queued async JSONL writes cleanly on `/reload`
+ *   4. `bus.on("dispose", ...)` LIFO teardown flushing queued async JSONL writes cleanly on `/reload`
  */
 
 import fs from "node:fs/promises";
@@ -110,7 +110,7 @@ export default defineDuplexExtension((bus) => {
     },
   });
 
-  bus.onDispose(() => {
+  bus.on("dispose", () => {
     void writeChain;
   });
 });

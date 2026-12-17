@@ -124,7 +124,7 @@ vllm serve Qwen/Qwen3-VL-4B-Instruct --port 8099
   <img src="./docs/assets/duplex-paradigm-zh.svg" width="100%" alt="回合制循环与全双工事件总线对比" />
 </div>
 
-参照 `pi-mono` 将通用内核与具体产品分离的做法，本项目将浏览器 **`DuplexAgent`** 构建在零第三方依赖的通用微内核 **`@openskydive/duplex-core`**（`packages/duplex-core/src/{types,stream-parser,kernel,bus,spans}.ts`）之上。完整设计拆解、贯穿案例与配套练习见 **[《全双工 Agent 设计手册》](./docs/README.md)**（[English](./docs/README.en.md)）：
+参照 `pi-mono` 将通用内核与具体产品分离的做法，本项目将浏览器 **`DuplexAgent`** 构建在零第三方依赖的通用微内核 **`@openskydive/duplex-core`**（`packages/duplex-core/src/{types,stream-parser,kernel,bus,spans}.ts`）之上。架构取舍、分层红线与反模式清单见 **[`design.md`](./design.md)**；完整教学拆解、贯穿案例与配套练习见 **[《全双工 Agent 设计手册》](./docs/README.md)**（[English](./docs/README.en.md)）：
 
 - **[第一章　从回合制到全双工：循环与五个原语](./docs/01-from-turns-to-streams.md)**（唤醒、安全点、取消、抢占、快慢分离；`coSpeak` / `steer` / `followUp` 三种运行期输入）
 - **[第二章　观察空间与上下文：盯屏、坐标与窗口](./docs/02-observation-and-context.md)**（静态帧去重、`norm1000` 坐标换算、画面过期围栏 `DisplayFrameFence`、密码页遮蔽与不堵流压缩 `/compact`）
@@ -216,6 +216,7 @@ await agent.destroy();
 ```text
 OpenWebSkydive/
 ├── start.sh                 # 一键环境初始化、镜像探测、本地模型启动与浏览器挂载脚本
+├── design.md                # 核心架构取舍、四层代码边界、八条工程准则与反模式红线
 ├── docs/
 │   ├── README.md                        # 《全双工 Agent 设计手册》目录、贯穿案例与能力标尺
 │   ├── 01-from-turns-to-streams.md      # 第一章：双工循环、三种输入与五个控制原语

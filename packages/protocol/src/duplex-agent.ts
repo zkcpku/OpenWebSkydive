@@ -563,6 +563,37 @@ export interface DuplexDiagnostics {
 const DEFAULT_HIGH_RISK_REGEX =
   /(delete|remove|pay|transfer|purchase|checkout|wipe|revoke|publish|转账|支付|删除|清空|注销|付款)/i;
 
+/** Checks whether text mentions destructive or financial actions requiring confirmation. */
+export function isHighRiskText(text: string): boolean {
+  return DEFAULT_HIGH_RISK_REGEX.test(text);
+}
+
+/**
+ * Returns `true` for session-internal DSL commands fully handled inside `DuplexAgent` /
+ * `workspaceStateExtension` that do not require browser pointer/keyboard actuation.
+ */
+export function isKernelOnlyCommand(cmd: DslCommand): boolean {
+  return (
+    cmd.kind === "idle" ||
+    cmd.kind === "task" ||
+    cmd.kind === "vfs" ||
+    cmd.kind === "vfs_patch" ||
+    cmd.kind === "context" ||
+    cmd.kind === "history"
+  );
+}
+
+export interface DuplexReconfigureOptions {
+  coordSpace?: CoordinateSpace;
+  viewportWidth?: number;
+  viewportHeight?: number;
+  instantTyping?: boolean;
+  cursorPreset?: DuplexAgentOptions["cursorPreset"];
+  reasoningEffort?: DuplexAgentOptions["reasoningEffort"];
+  customInstructions?: string;
+  flags?: Record<string, DuplexFlagValue>;
+}
+
 /**
  * Minimal, first-principles Full-Duplex Browser Agent (`DuplexAgent`),
  * built directly on top of `DuplexKernelEngine` (`@openskydive/duplex-core`) —
@@ -845,15 +876,38 @@ export class DuplexAgent {
     this.parser.updateContext({ customVerbs: this.customVerbs });
   }
 
+  /**
+   * Updates viewport, coordinate space, typing mode, prompt options, and flags in place
+   * without tearing down mounted extensions, dynamic verbs, VFS files, or journal entries.
+   */
+  reconfigure(patch: DuplexReconfigureOptions): this {
+    if (patch.viewportWidth !== undefined) this.opts.viewportWidth = patch.viewportWidth;
+    if (patch.viewportHeight !== undefined) this.opts.viewportHeight = patch.viewportHeight;
+    if (patch.coordSpace !== undefined) this.opts.coordSpace = patch.coordSpace;
+    if (patch.instantTyping !== undefined) this.opts.instantTyping = patch.instantTyping;
+    if ("cursorPreset" in patch) this.opts.cursorPreset = patch.cursorPreset;
+    if ("reasoningEffort" in patch) this.opts.reasoningEffort = patch.reasoningEffort;
+    if ("customInstructions" in patch) this.opts.customInstructions = patch.customInstructions;
+    if (patch.flags) {
+      for (const [k, v] of Object.entries(patch.flags)) {
+        this.kernel.setFlag(k, v);
+      }
+    }
+    this.parser.updateContext({
+      ...(patch.viewportWidth !== undefined ? { viewportWidth: patch.viewportWidth } : {}),
+      ...(patch.viewportHeight !== undefined ? { viewportHeight: patch.viewportHeight } : {}),
+      ...(patch.coordSpace !== undefined ? { coordSpace: patch.coordSpace } : {}),
+      ...(patch.instantTyping !== undefined ? { enableLiveTyping: patch.instantTyping !== false } : {}),
+    });
+    return this;
+  }
+
   updateViewport(
     viewportWidth: number,
     viewportHeight: number,
     coordSpace?: CoordinateSpace
   ): void {
-    this.opts.viewportWidth = viewportWidth;
-    this.opts.viewportHeight = viewportHeight;
-    if (coordSpace) this.opts.coordSpace = coordSpace;
-    this.parser.updateContext({
+    this.reconfigure({
       viewportWidth,
       viewportHeight,
       ...(coordSpace ? { coordSpace } : {}),

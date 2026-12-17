@@ -1,17 +1,12 @@
 import {
   CoSpeechClauseDetector,
   DuplexAgent,
-  bargeInReflexExtension,
   buildNackRecoveryPrompt,
-  coPilotGuideExtension,
-  defineDuplexExtension,
+  createHostDuplexExtensions,
   formatPromptMetadata,
-  frameDedupeExtension,
-  guardianValveExtension,
+  isKernelOnlyCommand,
   isSemanticAbortUtterance,
   scaleUiGroundingCoords,
-  vaultShieldExtension,
-  workspaceStateExtension,
   type AVASTimingSnapshot,
   type ClientToGatewayEvent,
   type CommandStreamUpdate,
@@ -284,69 +279,51 @@ export class BrowserOmniRuntime {
   }
 
   private buildDirectExtensions(): DuplexExtension[] {
-    const feedbackRelay = defineDuplexExtension((bus) => {
-      bus.name("extension:feedback-relay");
-      bus.onPercept((percept) => {
-        if (percept.kind === "feedback") {
-          this.dispatchTextToDirectBackend(`[${percept.source}]:\n${percept.text}`, "", "feedback");
-        }
-        return percept;
-      });
-      bus.onPreempt((evt) => {
+    return createHostDuplexExtensions({
+      relayName: "extension:feedback-relay",
+      onFeedback: (formatted) => {
+        this.dispatchTextToDirectBackend(formatted, "", "feedback");
+      },
+      onKernelPreempt: (evt) => {
         if (!this.inHostPreempt) {
           this.syncKernelPreemptToDirect(evt);
         }
-      });
+      },
+      onShielded: (reason) => {
+        this.onEvent({
+          type: "error",
+          code: "forbidden_target_shielded",
+          message: reason,
+        });
+      },
+      onSafetyBlocked: (commandId, reason) => {
+        const checkId = `chk_${commandId}`;
+        this.onEvent({
+          type: "computer.safety.started",
+          checkId,
+          commandId,
+          reason,
+        });
+        this.onEvent({
+          type: "computer.safety.finished",
+          checkId,
+          commandId,
+          outcome: "blocked",
+          explanation: reason,
+        });
+      },
+      onTaskUpdated: (task) => this.onEvent({ type: "computer.label.updated", task }),
+      onVfsUpdated: () => this.emitVfsUpdate(),
+      onContextCompacted: (windowId, usedPercent, tokenPosition) =>
+        this.onEvent({
+          type: "context.window.updated",
+          windowId,
+          usedPercent,
+          tokenPosition,
+          resetTriggered: true,
+        }),
+      userExtensions: this.opts.extensions,
     });
-
-    return [
-      vaultShieldExtension({
-        onShielded: (reason) => {
-          this.onEvent({
-            type: "error",
-            code: "forbidden_target_shielded",
-            message: reason,
-          });
-        },
-      }),
-      frameDedupeExtension(),
-      bargeInReflexExtension(),
-      guardianValveExtension({
-        enforceHighRiskConfirm: false,
-        preemptOnBlock: false,
-        onSafetyBlocked: (commandId, reason) => {
-          const checkId = `chk_${commandId}`;
-          this.onEvent({
-            type: "computer.safety.started",
-            checkId,
-            commandId,
-            reason,
-          });
-          this.onEvent({
-            type: "computer.safety.finished",
-            checkId,
-            commandId,
-            outcome: "blocked",
-            explanation: reason,
-          });
-        },
-      }),
-      workspaceStateExtension({
-        onTaskUpdated: (task) => this.onEvent({ type: "computer.label.updated", task }),
-        onVfsUpdated: () => this.emitVfsUpdate(),
-        onContextCompacted: (windowId, usedPercent, tokenPosition) =>
-          this.onEvent({
-            type: "context.window.updated",
-            windowId,
-            usedPercent,
-            tokenPosition,
-            resetTriggered: true,
-          }),
-      }),
-      coPilotGuideExtension(),
-      feedbackRelay,
-      ...(this.opts.extensions ?? []),
-    ];
   }
 
   private createDirectKernel(
@@ -435,19 +412,23 @@ export class BrowserOmniRuntime {
     const vpW = this.latestFrame?.width ?? viewportWidth;
     const vpH = this.latestFrame?.height ?? viewportHeight;
 
-    // Initialize zero-Node-dep DuplexAgent kernel for Direct Browser Mode while preserving pre-start journal/VFS/activeVerbs
-    const prevEntriesJsonl = this.kernel.exportEntriesJsonl();
-    const prevVfsFiles = this.kernel.vfs.list();
-    const prevActiveVerbs = this.kernel.getActiveVerbs();
-    this.kernel.dispose();
-    this.kernel = this.createDirectKernel(vpW, vpH, prevEntriesJsonl || undefined);
-    for (const vf of prevVfsFiles) {
-      this.kernel.vfs.write(vf.path, vf.content);
+    this.kernel.reconfigure({
+      coordSpace: this.opts.coordSpace,
+      viewportWidth: vpW,
+      viewportHeight: vpH,
+      instantTyping: this.opts.instantTyping,
+      cursorPreset: this.opts.cursorPreset,
+      reasoningEffort: this.opts.reasoningEffort,
+      customInstructions: this.opts.customInstructions,
+      flags: {
+        ...(this.opts.flags ?? {}),
+        ...this.flagOverrides,
+      },
+    });
+    if (this.opts.ui) {
+      this.kernel.setUIBindings(this.opts.ui);
     }
-    if (this.kernel.getActiveVerbs() === null && prevActiveVerbs !== null) {
-      this.kernel.setActiveVerbs(prevActiveVerbs);
-    }
-    if (this.latestFrame) {
+    if (this.latestFrame && !this.kernel.latestFrame) {
       this.kernel.ingestPercept({
         kind: "frame",
         frameSeq: this.latestFrame.frameSeq,
@@ -1849,43 +1830,12 @@ export class BrowserOmniRuntime {
       }
       if (u.op === "ready" && u.command) {
         const cmd = u.command;
-        if (
-          cmd.kind === "idle" ||
-          cmd.kind === "task" ||
-          cmd.kind === "vfs" ||
-          cmd.kind === "vfs_patch"
-        ) {
-          continue;
-        }
-        if (cmd.kind === "context") {
-          if (cmd.op === "remaining") {
-            this.dispatchTextToDirectBackend(
-              `[context.remaining]: window=#${this.ledger.windowId}, used=${this.ledger.usedPercent}%, remainingTokens=${this.ledger.remainingTokens}`,
-              "",
-              "feedback"
-            );
-          }
-          continue;
-        }
-        if (cmd.kind === "history") {
-          const digest =
-            cmd.op === "windows"
-              ? this.ledger.formatWindowsDigest()
-              : this.ledger.formatWindowItems(cmd.windowId);
-          this.dispatchTextToDirectBackend(`[history.${cmd.op}]:\n${digest}`, "", "feedback");
+        if (isKernelOnlyCommand(cmd)) {
           continue;
         }
         if (cmd.kind === "say") {
           this.onEvent({ type: "transcript.delta", role: "assistant", delta: `${cmd.text}\n` });
           continue;
-        }
-        if (cmd.kind === "stop") {
-          for (const t of this.activeTasks.values()) {
-            if (t.status === "active") {
-              t.status = "completed";
-              this.onEvent({ type: "computer.label.updated", task: t });
-            }
-          }
         }
       }
       out.push(u);

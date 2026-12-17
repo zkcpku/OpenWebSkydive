@@ -1602,7 +1602,7 @@ export class StreamingDslParser {
     }
   }
 
-  updateContext(ctx: Partial<DslParseContext>): void {
+  updateContext(ctx: Partial<StreamingDslParserOptions>): void {
     if (ctx.customVerbs) {
       this.customVerbMap.clear();
       for (const [k, v] of ctx.customVerbs.entries()) {

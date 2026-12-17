@@ -483,7 +483,9 @@ test("Domain 5 (pi AgentTool Parity): 0ms AbortSignal on preempt/reload, sequent
 
   // Verify `executionMode: "sequential"` preserves strict `1 -> 2` ordering AND skips step 3 on mid-queue preempt!
   bus.feed("grip 1\ngrip 2\n");
-  await new Promise((r) => setTimeout(r, 40));
+  for (let i = 0; i < 40 && !bus.isQuiescent; i++) {
+    await new Promise((r) => setTimeout(r, 5));
+  }
   assert.deepEqual(gripperOrder, ["start:1", "end:1", "start:2", "end:2"]);
 
   gripperOrder.length = 0;
