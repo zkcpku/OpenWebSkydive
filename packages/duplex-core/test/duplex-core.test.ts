@@ -1285,6 +1285,94 @@ test("Domain 13 (Vendor-Neutral Causal Epoch Span Observability vs pi observabil
   bus.dispose();
 });
 
+test("Domain 14 (500-Seed Differential Chunk-Split, CRLF & UTF-16 Surrogate Fuzz): 100% invariant actions & deltas", () => {
+  type A = { kind: string; x?: number; y?: number; text?: string };
+  const makeBus = () => {
+    const ready: A[] = [];
+    const deltas: string[] = [];
+    const bus = new DuplexBus<string, A, { x: number; y: number }>({
+      onActionUpdates: (upds) => {
+        for (const u of upds) {
+          if (u.op === "delta" && u.delta) deltas.push(u.delta);
+          if (u.op === "ready" && u.action) ready.push(u.action);
+        }
+      },
+      extensions: [
+        defineCoreExtension<string, A, { x: number; y: number }>((b) => {
+          b.registerVerb({
+            verb: "move",
+            aliases: ["m"],
+            syntax: "m X,Y",
+            preview: (raw) => {
+              const m = /^(\d+),(\d+)/.exec(raw);
+              return m ? { x: Number(m[1]), y: Number(m[2]) } : null;
+            },
+            parse: (raw) => {
+              const m = /^(\d+),(\d+)$/.exec(raw.trim());
+              return m ? { action: { kind: "move", x: Number(m[1]), y: Number(m[2]) } } : null;
+            },
+          });
+          b.registerVerb({
+            verb: "text",
+            aliases: ["t"],
+            syntax: "t <str>",
+            streamingDelta: true,
+            parse: (raw) => ({ action: { kind: "text", text: raw } }),
+          });
+        }),
+      ],
+    });
+    return { bus, ready, deltas };
+  };
+
+  const script =
+    "<think>plan\r\nstep 1</think>m420,310\r\nt Hello 🚀算力💡!\r\n<think>ok</think>t 100%稳!\nmove 640,480\r\n";
+
+  // Reference single-shot run
+  const ref = makeBus();
+  ref.bus.feed(script);
+  ref.bus.flush();
+  const refDeltasJoined = ref.deltas.join("");
+  assert.equal(refDeltasJoined, "Hello 🚀算力💡!100%稳!");
+  assert.equal(refDeltasJoined.includes("\r"), false, "Zero stray CR leaked into streaming deltas");
+
+  // 1. Exhaustive 1-UTF16-code-unit streaming (splits right through `\r\n`, `<think>`, and `🚀` / `💡` surrogate pairs!)
+  const unit = makeBus();
+  for (let i = 0; i < script.length; i++) {
+    unit.bus.feed(script[i]);
+    for (const d of unit.deltas) {
+      assert.equal(/[\uD800-\uDBFF]$/.test(d), false, "Never emits unpaired trailing high surrogate");
+      assert.equal(/^[\uDC00-\uDFFF]/.test(d), false, "Never emits orphaned leading low surrogate");
+      assert.equal(d.includes("\r"), false, "Never leaks CR across CRLF boundary");
+    }
+  }
+  unit.bus.flush();
+  assert.deepEqual(unit.ready, ref.ready);
+  assert.equal(unit.deltas.join(""), refDeltasJoined);
+
+  // 2. 500 deterministic PRNG random chunk partitions
+  let seed = 0x5f3759df;
+  const nextRand = () => {
+    seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+    return seed;
+  };
+  for (let iter = 0; iter < 500; iter++) {
+    const fuzzed = makeBus();
+    let pos = 0;
+    while (pos < script.length) {
+      const step = (nextRand() % 7) + 1;
+      fuzzed.bus.feed(script.slice(pos, pos + step));
+      pos += step;
+    }
+    fuzzed.bus.flush();
+    assert.deepEqual(fuzzed.ready, ref.ready, `Action mismatch at seed iter ${iter}`);
+    assert.equal(fuzzed.deltas.join(""), refDeltasJoined, `Delta mismatch at seed iter ${iter}`);
+    fuzzed.bus.dispose();
+  }
+  ref.bus.dispose();
+  unit.bus.dispose();
+});
+
 
 
 

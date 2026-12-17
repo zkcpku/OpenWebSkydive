@@ -544,6 +544,14 @@ export class AgentOverChromeBridge {
   }
 
   /**
+   * Simultaneous co-speech injection onto `S_in(t)` without preempting in-flight browser actions (`0 ms` epoch interrupt).
+   */
+  async aiCoSpeak(instruction: string): Promise<{ sessionId: string; accepted: boolean; epoch: number }> {
+    const srv = await this.ensureServer();
+    return srv.coSpeak(instruction, this.boundSessionId ?? undefined);
+  }
+
+  /**
    * Queues a non-interrupting follow-up instruction to run once the current stream & verbs reach quiescence (`pi.followUp` counterpart).
    */
   async aiFollowUp(instruction: string): Promise<{ sessionId: string; queued: boolean; epoch: number }> {

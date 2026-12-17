@@ -1720,13 +1720,17 @@ export class StreamingDslParser {
       if (nlIdx > cursor) {
         this.lineBuffer += chunk.slice(cursor, nlIdx);
       }
+      if (
+        this.lineBuffer.length > 0 &&
+        this.lineBuffer.charCodeAt(this.lineBuffer.length - 1) === 13
+      ) {
+        this.lineBuffer = this.lineBuffer.slice(0, -1);
+      }
       if (!this.patchLines) {
-        const spec = this.emitSpeculativeDelta(inputFrameCaptureTs, tabGeneration);
+        const spec = this.emitSpeculativeDelta(inputFrameCaptureTs, tabGeneration, true);
         if (spec) updates.push(...spec);
       }
-      const finishedLine = this.lineBuffer.endsWith("\r")
-        ? this.lineBuffer.slice(0, -1)
-        : this.lineBuffer;
+      const finishedLine = this.lineBuffer;
       this.lineBuffer = "";
       const finalize = this.finalizeLine(finishedLine, inputFrameCaptureTs, tabGeneration);
       if (finalize) updates.push(...finalize);
@@ -1734,7 +1738,7 @@ export class StreamingDslParser {
     }
 
     if (!this.patchLines && this.lineBuffer.length > 0) {
-      const trailingSpec = this.emitSpeculativeDelta(inputFrameCaptureTs, tabGeneration);
+      const trailingSpec = this.emitSpeculativeDelta(inputFrameCaptureTs, tabGeneration, false);
       if (trailingSpec) updates.push(...trailingSpec);
     }
 
@@ -1747,7 +1751,8 @@ export class StreamingDslParser {
 
   private emitSpeculativeDelta(
     inputFrameCaptureTs: number,
-    tabGeneration: number
+    tabGeneration: number,
+    isFinalizing = false
   ): CommandStreamUpdate[] | null {
     const leading = this.lineBuffer.trimStart();
     if (leading.length < 2) return null;
@@ -1806,9 +1811,21 @@ export class StreamingDslParser {
           tabGeneration,
         });
       }
-      if (body.length > this.streamedTextChars) {
-        const delta = body.slice(this.streamedTextChars);
-        this.streamedTextChars = body.length;
+      let safeLen = body.length;
+      if (!isFinalizing && safeLen > 0) {
+        if (body.charCodeAt(safeLen - 1) === 13) {
+          safeLen -= 1;
+        }
+        if (safeLen > 0) {
+          const tailCode = body.charCodeAt(safeLen - 1);
+          if (tailCode >= 0xd800 && tailCode <= 0xdbff) {
+            safeLen -= 1;
+          }
+        }
+      }
+      if (safeLen > this.streamedTextChars) {
+        const delta = body.slice(this.streamedTextChars, safeLen);
+        this.streamedTextChars = safeLen;
         out.push({
           id: this.activeLineId,
           op: "delta",

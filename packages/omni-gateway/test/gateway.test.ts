@@ -1750,10 +1750,16 @@ test("OmniGateway unified onPreempt transport bridge (spoken semantic barge-in +
       await bridgeAgent.destroy();
     }
 
-    // Also verify `coPilotGuideExtension` `onModelPayload` ephemeral projection & multi-item `one-at-a-time` `followUp` across TTFT!
+    // Also verify `gateway.coSpeak(...)` injects mid-turn with ZERO epoch interrupt, `coPilotGuideExtension` `onModelPayload` ephemeral projection, & multi-item `one-at-a-time` `followUp` across TTFT!
     void pushedTurns;
     await gateway.executeCommand("/guide on");
+    const epochBeforeCo = gateway.getDiagnostics().epoch;
+    const interruptCountBeforeCo = interruptReasons.length;
     adapterCallbacks.onTokenDelta("move 200,200");
+    const coOut = gateway.coSpeak("顺便核对发票抬头", undefined);
+    assert.equal(coOut.accepted, true);
+    assert.equal(coOut.epoch, epochBeforeCo, "coSpeak preserves active causal epoch without preempting");
+    assert.equal(interruptReasons.length, interruptCountBeforeCo, "coSpeak triggers zero adapter interrupts");
     const fuQueued1 = gateway.followUp("第一步核对报销总额", undefined);
     const fuQueued2 = gateway.followUp("第二步导出报销单", undefined);
     assert.equal(fuQueued1.queued, true);

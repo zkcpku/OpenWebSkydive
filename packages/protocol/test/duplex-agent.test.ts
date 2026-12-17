@@ -1368,6 +1368,39 @@ test("DuplexAgent --guide CLI flag parity & 100% zero-regex spaceless multi-char
   assert.equal(transmutedSpan?.traceId, "skydive:epoch:1");
   spanAgent.dispose();
 
+  // 7. 500-Seed Differential Chunk-Split, CRLF (`\r\n`) & UTF-16 Surrogate Fuzz on `StreamingDslParser`
+  const dslCorpus =
+    "<think>check DOM\r\n</think>m512,384\r\ntap420,310\r\nt 算力🚀集群💡2026\r\ndc300,200\n<think>wait</think>.\r\n";
+  const runChunked = (chunks: string[]) => {
+    const p = new StreamingDslParser({ coordSpace: "pixel", enableLiveTyping: true });
+    const all = chunks.flatMap((ch) => p.feed(ch, 1000, 1)).concat(p.flush(1000, 1));
+    const readyCmds = all.filter((u) => u.op === "ready" && u.command).map((u) => u.command!);
+    const deltas = all.filter((u) => u.op === "delta" && u.typingDelta).map((u) => u.typingDelta!);
+    for (const d of deltas) {
+      assert.equal(d.includes("\r"), false, "No CR leaked in LiveTyping delta");
+      assert.equal(/[\uD800-\uDBFF]$/.test(d), false, "No unpaired high surrogate in LiveTyping delta");
+      assert.equal(/^[\uDC00-\uDFFF]/.test(d), false, "No orphaned low surrogate in LiveTyping delta");
+    }
+    return { readyCmds, joinedDelta: deltas.join("") };
+  };
+  const baseline = runChunked([dslCorpus]);
+  assert.equal(baseline.joinedDelta, "算力🚀集群💡2026");
+  const singleUnits = runChunked(Array.from({ length: dslCorpus.length }, (_, i) => dslCorpus[i]));
+  assert.deepEqual(singleUnits, baseline);
+
+  let rng = 0x1234abcd;
+  for (let iter = 0; iter < 500; iter++) {
+    const slices: string[] = [];
+    let idx = 0;
+    while (idx < dslCorpus.length) {
+      rng = (Math.imul(rng, 1664525) + 1013904223) >>> 0;
+      const len = (rng % 9) + 1;
+      slices.push(dslCorpus.slice(idx, idx + len));
+      idx += len;
+    }
+    assert.deepEqual(runChunked(slices), baseline, `StreamingDslParser fuzz mismatch at iter ${iter}`);
+  }
+
   agent.dispose();
 });
 

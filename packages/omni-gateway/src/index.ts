@@ -96,6 +96,10 @@ export interface GatewayServerHandle {
     timeoutMs?: number
   ) => Promise<{ diffMarkdown: string; nodeCount: number }>;
   submitPrompt: (text: string, sessionId?: string) => Promise<{ sessionId: string }>;
+  coSpeak: (
+    text: string,
+    sessionId?: string
+  ) => { sessionId: string; accepted: boolean; epoch: number };
   followUp: (
     text: string,
     sessionId?: string
@@ -420,6 +424,18 @@ export async function startOmniGatewayServer(
           return;
         }
 
+        if (req.method === "POST" && reqUrl.pathname === "/api/cospeak") {
+          const body = await readJsonBody(req);
+          if (typeof body.text !== "string" || !body.text.trim()) {
+            sendJson(res, 400, { ok: false, error: "Missing non-empty `text` string" });
+            return;
+          }
+          const target = resolveSession(body.sessionId);
+          const out = target.coSpeakExternal(body.text);
+          sendJson(res, 200, { ok: true, sessionId: target.id, ...out });
+          return;
+        }
+
         if (req.method === "POST" && reqUrl.pathname === "/api/inspect") {
           const body = await readJsonBody(req);
           const target = resolveSession(body.sessionId);
@@ -555,6 +571,16 @@ export async function startOmniGatewayServer(
       await s.submitExternalPrompt(text);
       return { sessionId: s.id };
     },
+    coSpeak: (text: string, sessionId?: string) => {
+      const hasTarget = Boolean(sessionId) || sessions.size > 0;
+      if (!hasTarget) {
+        const res = headlessKernel.coSpeak(text);
+        return { sessionId: "headless", accepted: res.accepted, epoch: res.epoch };
+      }
+      const s = resolveSession(sessionId);
+      const out = s.coSpeakExternal(text);
+      return { sessionId: s.id, ...out };
+    },
     followUp: (text: string, sessionId?: string) => {
       const hasTarget = Boolean(sessionId) || sessions.size > 0;
       if (!hasTarget) {
@@ -608,6 +634,7 @@ export {
   guardianValveExtension,
   workspaceStateExtension,
   coPilotGuideExtension,
+  causalSpanExtension,
 } from "@openskydive/protocol";
 export * from "./extension-loader.js";
 export * from "./session.js";

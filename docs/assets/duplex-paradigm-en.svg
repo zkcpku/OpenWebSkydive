@@ -85,23 +85,23 @@
 
   <!-- RIGHT PANEL: Full-Duplex Sensory-Motor Bus -->
   <rect x="502" y="82" width="534" height="414" rx="8" class="panel-accent" />
-  <text x="522" y="110" class="sec-title">B. Full-Duplex Sensory-Motor Bus (@openskydive/duplex-core)</text>
+  <text x="522" y="110" class="sec-title">B. Full-Duplex Sensory-Motor Bus (@openskydive/duplex-core + DuplexAgent)</text>
   <text x="522" y="130" class="desc">Premise: Model internalizes listening &amp; silence (.); harness maximizes stream velocity</text>
 
   <rect x="522" y="148" width="494" height="74" rx="6" class="box-in" />
-  <text x="538" y="169" class="label">1. Concurrent Afferent Stream S_in(t) + Sync Filters</text>
-  <text x="848" y="169" class="mono-green">bus.onPercept (&lt; 1 ms)</text>
-  <text x="538" y="189" class="desc">• Frames, audio, speech clauses &amp; async verb feedback flow continuously without turn locks</text>
-  <text x="538" y="207" class="desc">• In-place filters: vault shield, FNV-1a frame dedupe, ASR repair, 0ms voice barge-in reflex</text>
+  <text x="538" y="169" class="label">1. Afferent Stream S_in(t) + Delivery Triad</text>
+  <text x="794" y="169" class="mono-green">onPercept / onModelPayload (&lt;1ms)</text>
+  <text x="538" y="189" class="desc">• coSpeak (0ms concurrent) / steer (0ms preempt) / followUp (quiescent drain)</text>
+  <text x="538" y="207" class="desc">• Vault shield, FNV-1a dedupe, 0ms voice reflex &amp; ephemeral wire projection</text>
 
   <line x1="680" y1="222" x2="680" y2="244" stroke="#3fb950" stroke-width="1.4" marker-end="url(#arrow-green)" />
   <text x="690" y="237" class="desc">Omni Duplex Model (co-speech pre-warm · 1-token "." learned silence)</text>
 
   <rect x="522" y="246" width="494" height="82" rx="6" class="box-out" />
-  <text x="538" y="267" class="label">2. Harmonic Prefix-Verb DSL + O(1) Stream Parser</text>
-  <text x="836" y="267" class="mono">0.65 µs/line (1.5M/s)</text>
-  <text x="538" y="287" class="mono">c420,310  |  t GPU Cluster  |  pin 320,480 : Air M4  |  .</text>
-  <text x="538" y="305" class="desc">• -75.2% BPE tokens vs JSON; cursor flight (begin) &amp; LiveTyping (delta) fire BEFORE "\n"</text>
+  <text x="538" y="267" class="label">2. Harmonic Prefix-Verb DSL + Zero-Regex O(1) Parser</text>
+  <text x="854" y="267" class="mono">0.22 µs/line (4.6M/s)</text>
+  <text x="538" y="287" class="mono">c420,310  |  tap320,240  |  t GPU Cluster  |  pin320,480:Air  |  .</text>
+  <text x="538" y="305" class="desc">• -75.2% BPE tokens (4.0x faster); cursor flight (begin) &amp; LiveTyping (delta) fire BEFORE "\n"</text>
   <text x="538" y="320" class="desc">• bus.registerVerb adds parser + prompt + EBNF + bidirectional ctx.emitDsl in ~8 tokens</text>
 
   <line x1="759" y1="328" x2="759" y2="348" stroke="#58a6ff" stroke-width="1.4" marker-end="url(#arrow-blue)" />
@@ -109,17 +109,17 @@
   <rect x="522" y="350" width="308" height="76" rx="6" class="box-out" />
   <text x="536" y="371" class="label">3. Zero-Await Efferent Valve</text>
   <text x="706" y="371" class="mono">bus.onImpulse (&lt;0.1ms)</text>
-  <text x="536" y="390" class="desc">Runtime rejects Promises; Action Transmutation</text>
-  <text x="536" y="407" class="desc">rewrites risky click → confirm 4000 countdown</text>
+  <text x="536" y="390" class="desc">Rejects Promises; fail-closed per action; Action</text>
+  <text x="536" y="407" class="desc">Transmutation rewrites click → confirm 4000</text>
 
   <line x1="830" y1="388" x2="850" y2="388" stroke="#a371f7" stroke-width="1.3" stroke-dasharray="3 2" marker-end="url(#arrow-purple)" />
 
   <rect x="852" y="350" width="164" height="76" rx="6" class="box-tap" />
-  <text x="866" y="371" class="label">Detached Tap bus.tap()</text>
-  <text x="866" y="390" class="desc">Microtask-isolated</text>
-  <text x="866" y="407" class="desc">0ms hot-path stall</text>
+  <text x="866" y="371" class="label">Detached tap('*')</text>
+  <text x="866" y="390" class="desc">motor_ack &amp; Epoch</text>
+  <text x="866" y="407" class="desc">Spans (0ms stall)</text>
 
   <rect x="522" y="438" width="494" height="44" rx="6" class="box-neutral" />
-  <text x="538" y="458" class="label">4. Monotonic Causal Epoch Fence (epoch++ + DisplayFrameFence)</text>
-  <text x="538" y="474" class="desc">Replaces turn_id: barge-in or pointer NACK fences stale tokens &amp; slow async effects in O(1)</text>
+  <text x="538" y="458" class="label">4. Dual Monotonic Fencing (epoch++ Barge-in × generation++ Live /reload)</text>
+  <text x="538" y="474" class="desc">0ms physical CDP abort + stale-frame fence; /reload fences unloaded extensions cleanly</text>
 </svg>

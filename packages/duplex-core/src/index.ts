@@ -622,12 +622,12 @@ export class PrefixVerbStreamParser<TAction, TPreview = unknown> {
       if (nlIdx > cursor) {
         this.lineBuf += text.slice(cursor, nlIdx);
       }
-      const pre = this.trySpeculative(epoch);
+      if (this.lineBuf.length > 0 && this.lineBuf.charCodeAt(this.lineBuf.length - 1) === 13) {
+        this.lineBuf = this.lineBuf.slice(0, -1);
+      }
+      const pre = this.trySpeculative(epoch, true);
       if (pre) out.push(...pre);
-      const raw =
-        this.lineBuf.length > 0 && this.lineBuf.charCodeAt(this.lineBuf.length - 1) === 13
-          ? this.lineBuf.slice(0, -1)
-          : this.lineBuf;
+      const raw = this.lineBuf;
       const trimmed = raw.trim();
       const id = this.activeId ?? `${this.idPrefix}_${++this.seq}`;
       const parsed = trimmed ? this.parseLine(raw) : null;
@@ -668,14 +668,15 @@ export class PrefixVerbStreamParser<TAction, TPreview = unknown> {
     }
 
     if (this.lineBuf.length > 0) {
-      const specUpdates = this.trySpeculative(epoch);
+      const specUpdates = this.trySpeculative(epoch, false);
       if (specUpdates) out.push(...specUpdates);
     }
     return out;
   }
 
   private trySpeculative(
-    epoch: number
+    epoch: number,
+    isFinalizing = false
   ): Array<{
     update: StreamActionUpdate<TAction, TPreview>;
     spec?: CoreVerbSpec<TAction, any, TPreview, any>;
@@ -696,9 +697,21 @@ export class PrefixVerbStreamParser<TAction, TPreview = unknown> {
         this.activeId = `${this.idPrefix}_${++this.seq}`;
         out.push({ update: { id: this.activeId, op: "begin", epoch }, spec });
       }
-      if (rawArgs.length > this.emittedDeltaLen) {
-        const delta = rawArgs.slice(this.emittedDeltaLen);
-        this.emittedDeltaLen = rawArgs.length;
+      let safeLen = rawArgs.length;
+      if (!isFinalizing && safeLen > 0) {
+        if (rawArgs.charCodeAt(safeLen - 1) === 13) {
+          safeLen -= 1;
+        }
+        if (safeLen > 0) {
+          const tailCode = rawArgs.charCodeAt(safeLen - 1);
+          if (tailCode >= 0xd800 && tailCode <= 0xdbff) {
+            safeLen -= 1;
+          }
+        }
+      }
+      if (safeLen > this.emittedDeltaLen) {
+        const delta = rawArgs.slice(this.emittedDeltaLen, safeLen);
+        this.emittedDeltaLen = safeLen;
         out.push({ update: { id: this.activeId, op: "delta", epoch, delta }, spec });
       }
       return out.length > 0 ? out : null;

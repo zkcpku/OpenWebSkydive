@@ -1203,6 +1203,37 @@ async function handleSlashCommand(cmdLine: string): Promise<boolean> {
     return true;
   }
 
+  if (cmd === "/co" || cmd === "/cospeak") {
+    const coBody = cmdLine.replace(/^\/\S+\s*/, "").trim();
+    if (!coBody) {
+      appendChatLog("system", "Usage: /co <simultaneous co-speech instruction>");
+      return true;
+    }
+    if (!connected) await connectSession();
+    if (modeSelect.value === "gateway-bridge") {
+      const httpBase = deriveGatewayHttpBase(gatewayInput.value);
+      if (httpBase) {
+        try {
+          const resp = await fetch(`${httpBase}/api/cospeak`, {
+            method: "POST",
+            headers: { "content-type": "application/json" },
+            body: JSON.stringify({ text: coBody }),
+          });
+          if (resp.ok) {
+            const gwOut = (await resp.json()) as { epoch?: number };
+            appendChatLog("system", `[coSpeak epoch=#${gwOut.epoch ?? "?"}] "${coBody}"`);
+            return true;
+          }
+        } catch {
+          // Fall through to local runtime
+        }
+      }
+    }
+    const localOut = runtime?.coSpeakText(coBody);
+    appendChatLog("system", `[coSpeak epoch=#${localOut?.epoch ?? "?"}] "${coBody}"`);
+    return true;
+  }
+
   // Dispatch extension-registered `/command` (`bus.registerCommand`):
   // In Gateway Bridge mode, execute against the live Gateway session kernel FIRST so commands like
   // `/guide` and `/compact` mutate the active Gateway `OmniSession` rather than an idle local runtime.

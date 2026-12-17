@@ -1271,6 +1271,26 @@ export class BrowserOmniRuntime {
     return this.kernel.followUp(text);
   }
 
+  coSpeakText(text: string): { accepted: boolean; epoch: number } {
+    if (this.opts.mode === "gateway-bridge") {
+      const prevMut = this.vfs.mutationCount;
+      const localRes = this.kernel.coSpeak(text);
+      if (this.vfs.mutationCount !== prevMut) this.emitVfsUpdate();
+      return { accepted: localRes.accepted, epoch: localRes.epoch };
+    }
+    const prevMut = this.vfs.mutationCount;
+    const res = this.kernel.coSpeak(text);
+    if (this.vfs.mutationCount !== prevMut) this.emitVfsUpdate();
+    if (res.accepted && res.percept && res.percept.kind === "steering_text" && res.percept.text.trim()) {
+      const coText = res.percept.text;
+      this.onEvent({ type: "transcript.delta", role: "user", delta: coText });
+      this.ledger.appendText("user_text", coText);
+      const enriched = `${this.buildMetadataHeader()}\n\n[Co-speech continuation — keep current action stream intact]:\n${coText}`;
+      this.dispatchTextToDirectBackend(enriched, coText);
+    }
+    return { accepted: res.accepted, epoch: res.epoch };
+  }
+
   onCommandResults(res: Extract<BgToPanelEvent, { type: "panel.commandResults" }>): void {
     this.timing.onBatchExecuted({
       actionCount: res.completedLines.length,
