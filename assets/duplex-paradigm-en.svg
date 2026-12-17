@@ -36,20 +36,20 @@
   <rect width="1160" height="544" rx="10" class="bg" />
 
   <!-- Header -->
-  <text x="26" y="35" class="title">Agent Paradigm Shift: Half-Duplex ReAct Loop vs. Full-Duplex Sensory-Motor Bus</text>
-  <text x="26" y="57" class="subtitle">Extending pi Agent's first-principles minimalism to continuous dual-stream Omni models</text>
+  <text x="26" y="35" class="title">Agent Loop Comparison: Turn-Based ReAct vs. Full-Duplex Event Bus</text>
+  <text x="26" y="57" class="subtitle">Carrying pi Agent's minimalism into continuous voice + screen streams</text>
 
   <!-- Legend -->
   <rect x="708" y="16" width="428" height="54" rx="6" class="panel" />
   <text x="722" y="36" class="label">Legend:</text>
   <rect x="778" y="26" width="12" height="12" rx="2" fill="#132620" stroke="#2ea043" />
-  <text x="796" y="36" class="legend-text">Afferent Stream S_in(t)</text>
-  <rect x="936" y="26" width="12" height="12" rx="2" fill="#132238" stroke="#2f81f7" />
-  <text x="954" y="36" class="legend-text">Efferent Stream S_out(t)</text>
+  <text x="796" y="36" class="legend-text">Input Stream (Voice/Frames)</text>
+  <rect x="954" y="26" width="12" height="12" rx="2" fill="#132238" stroke="#2f81f7" />
+  <text x="972" y="36" class="legend-text">Action Stream (DSL)</text>
   <rect x="778" y="47" width="12" height="12" rx="2" fill="#2a1d1f" stroke="#da3633" />
   <text x="796" y="57" class="legend-text">Turn / Framing Stall</text>
-  <rect x="936" y="47" width="12" height="12" rx="2" fill="#241d33" stroke="#8957e5" stroke-dasharray="3 2" />
-  <text x="954" y="57" class="legend-text">Zero-Backpressure Tap</text>
+  <rect x="954" y="47" width="12" height="12" rx="2" fill="#241d33" stroke="#8957e5" stroke-dasharray="3 2" />
+  <text x="972" y="57" class="legend-text">Side-Channel Tap</text>
 
   <!-- LEFT PANEL: Half-Duplex ReAct Paradigm (pi) -->
   <rect x="24" y="86" width="532" height="432" rx="8" class="panel" />
@@ -83,34 +83,34 @@
   <text x="60" y="456" class="desc">Appends JSON result to history and starts next turn; aborts via AbortController</text>
   <text x="60" y="476" class="desc">Verdict: Optimal minimalism and extensibility for half-duplex coding agents</text>
 
-  <!-- RIGHT PANEL: Full-Duplex Sensory-Motor Bus -->
+  <!-- RIGHT PANEL: Full-Duplex Event Bus -->
   <rect x="574" y="86" width="562" height="432" rx="8" class="panel-accent" />
-  <text x="594" y="114" class="sec-title">B. Full-Duplex Sensory-Motor Bus (@openskydive/duplex-core + DuplexAgent)</text>
-  <text x="594" y="134" class="desc">Premise: Model internalizes listening &amp; silence (.); harness maximizes stream velocity</text>
+  <text x="594" y="114" class="sec-title">B. Full-Duplex Event Bus (@openskydive/duplex-core + DuplexAgent)</text>
+  <text x="594" y="134" class="desc">Premise: Model watches/listens continuously and emits "." to stay silent</text>
 
   <rect x="594" y="152" width="522" height="76" rx="6" class="box-in" />
-  <text x="610" y="173" class="label">1. Afferent Stream S_in(t) + Triad</text>
-  <text x="1102" y="173" text-anchor="end" class="mono-green">onPercept / onModelPayload (&lt;1ms)</text>
-  <text x="610" y="193" class="desc">• coSpeak (0ms concurrent) / steer (0ms preempt) / followUp (quiescent drain)</text>
-  <text x="610" y="211" class="desc">• Vault shield, FNV-1a dedupe, 0ms voice reflex &amp; ephemeral wire projection</text>
+  <text x="610" y="173" class="label">1. Input Stream + Delivery Modes</text>
+  <text x="1102" y="173" text-anchor="end" class="mono-green">on("input" | "payload")</text>
+  <text x="610" y="193" class="desc">• coSpeak (concurrent) / steer (0ms preempt) / followUp (quiescent drain)</text>
+  <text x="610" y="211" class="desc">• Vault shield, static-frame dedupe, voice barge-in &amp; payload projection</text>
 
   <line x1="650" y1="228" x2="650" y2="250" stroke="#3fb950" stroke-width="1.4" marker-end="url(#arrow-green)" />
-  <text x="662" y="243" class="desc">Omni Duplex Model (co-speech pre-warm · 1-token "." learned silence)</text>
+  <text x="662" y="243" class="desc">Multimodal Duplex Model (co-speech KV pre-warm · "." active silence)</text>
 
   <rect x="594" y="252" width="522" height="84" rx="6" class="box-out" />
-  <text x="610" y="273" class="label">2. Harmonic Prefix-Verb DSL + O(1) Parser</text>
+  <text x="610" y="273" class="label">2. Line Action DSL + O(1) Stream Parser</text>
   <text x="1102" y="273" text-anchor="end" class="mono">0.22 µs/line (4.6M/s)</text>
   <text x="610" y="293" class="mono">c420,310  |  tap320,240  |  t GPU Cluster  |  pin320,480:Air  |  .</text>
-  <text x="610" y="311" class="desc">• -75.2% BPE tokens (4.0x faster); cursor flight (begin) &amp; LiveTyping fire before "\n"</text>
-  <text x="610" y="326" class="desc">• bus.registerVerb adds parser + prompt + EBNF + bidirectional ctx.emitDsl (~8 tok)</text>
+  <text x="610" y="311" class="desc">• -75.2% BPE tokens; cursor preview (begin) &amp; LiveTyping fire before "\n"</text>
+  <text x="610" y="326" class="desc">• registerVerb adds parser + prompt + EBNF + async execute in ~8 tokens</text>
 
   <line x1="762" y1="336" x2="762" y2="356" stroke="#58a6ff" stroke-width="1.4" marker-end="url(#arrow-blue)" />
 
   <rect x="594" y="358" width="334" height="78" rx="6" class="box-out" />
-  <text x="608" y="379" class="label">3. Zero-Await Valve</text>
-  <text x="914" y="379" text-anchor="end" class="mono">bus.onImpulse (&lt;0.1ms)</text>
-  <text x="608" y="398" class="desc">Rejects Promises; fail-closed per action; Action</text>
-  <text x="608" y="415" class="desc">Transmutation rewrites click → confirm 4000</text>
+  <text x="608" y="379" class="label">3. Sync Action Guard</text>
+  <text x="914" y="379" text-anchor="end" class="mono">bus.on("action")</text>
+  <text x="608" y="398" class="desc">No await allowed; fail-closed per action;</text>
+  <text x="608" y="415" class="desc">rewrites checkout click → confirm 4000</text>
 
   <line x1="928" y1="397" x2="948" y2="397" stroke="#a371f7" stroke-width="1.3" stroke-dasharray="3 2" marker-end="url(#arrow-purple)" />
 
@@ -120,6 +120,6 @@
   <text x="964" y="415" class="desc">Spans (0ms stall)</text>
 
   <rect x="594" y="448" width="522" height="50" rx="6" class="box-neutral" />
-  <text x="610" y="469" class="label">4. Dual Monotonic Fencing (epoch++ Barge-in × generation++ Live /reload)</text>
-  <text x="610" y="487" class="desc">0ms physical CDP abort + stale-frame fence; /reload fences unloaded extensions cleanly</text>
+  <text x="610" y="469" class="label">4. Stale-Action Fences (epoch++ Preempt × generation++ Live /reload)</text>
+  <text x="610" y="487" class="desc">Aborts in-flight CDP timers + stale-frame clicks; /reload isolates old extensions</text>
 </svg>

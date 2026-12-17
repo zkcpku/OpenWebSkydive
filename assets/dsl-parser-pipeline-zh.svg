@@ -33,13 +33,13 @@
   <rect width="1080" height="520" rx="10" class="bg" />
 
   <!-- Title -->
-  <text x="26" y="34" class="title">谐波前缀流式 DSL 与 100% 零正则 O(1) 增量转导自动机架构</text>
-  <text x="26" y="54" class="subtitle">任意单字节 / CRLF / UTF-16 代理对跨块切分严格同态  |  吞吐量 233万–460万 行/秒（0.22–0.43 µs/行）</text>
+  <text x="26" y="34" class="title">流式行指令 DSL 与逐字符解析流程</text>
+  <text x="26" y="54" class="subtitle">任意网络分块下解析结果一致  |  实测吞吐 233万–460万 行/秒（0.22–0.43 µs/行）</text>
 
   <!-- Stage 1: Chunk Boundary Normalization -->
   <rect x="24" y="74" width="320" height="236" rx="8" class="stage-in" />
-  <text x="42" y="100" class="sec">阶段 1：分块边界无损归一化</text>
-  <text x="42" y="119" class="mono-g">Feed(c₁)·Feed(c₂)... ≡ Feed(c₁‖c₂...)</text>
+  <text x="42" y="100" class="sec">阶段 1：处理跨分块边界</text>
+  <text x="42" y="119" class="mono-g">逐字节喂入与整段喂入结果一致</text>
 
   <rect x="42" y="132" width="284" height="48" rx="5" class="chip" />
   <text x="54" y="151" class="lbl">① &lt;think&gt; 12B 前瞻剥离器</text>
@@ -61,7 +61,7 @@
   <text x="394" y="119" class="mono">ASCII 字符码算术提取 · 零子串重扫</text>
 
   <rect x="394" y="132" width="300" height="54" rx="5" class="chip" />
-  <text x="406" y="151" class="lbl">单 Token 无空格谐波动词拆分</text>
+  <text x="406" y="151" class="lbl">短别名与紧贴数字参数拆分</text>
   <text x="406" y="170" class="mono">c420,310 | tap320,240 | pin320,480:Air</text>
 
   <rect x="394" y="194" width="300" height="50" rx="5" class="chip" />
@@ -76,31 +76,31 @@
 
   <!-- Stage 3: 4-Stage Streaming Action Updates -->
   <rect x="744" y="74" width="312" height="236" rx="8" class="stage-out" />
-  <text x="762" y="100" class="sec">阶段 3：四态流式运动脉冲输出</text>
+  <text x="762" y="100" class="sec">阶段 3：换行前后的四步状态</text>
   <text x="762" y="119" class="mono-p">StreamActionUpdate&lt;TAction, TPreview&gt;</text>
 
   <rect x="762" y="132" width="276" height="40" rx="5" class="chip" />
   <text x="774" y="150" class="mono-g">op: "begin"</text>
-  <text x="862" y="150" class="desc">\n 前提取坐标，光标提前起飞</text>
-  <text x="774" y="165" class="desc">记录 preNewlineHeadStartMs 物理提前量</text>
+  <text x="862" y="150" class="desc">\n 前读出坐标，光标提前移动</text>
+  <text x="774" y="165" class="desc">记录 preNewlineHeadStartMs 提前量</text>
 
   <rect x="762" y="178" width="276" height="38" rx="5" class="chip" />
   <text x="774" y="196" class="mono">op: "delta"</text>
-  <text x="862" y="196" class="desc">t / text 逐码点实时流式键入</text>
-  <text x="774" y="210" class="desc">第 4 个 Token 即上屏首字（无需等行尾）</text>
+  <text x="862" y="196" class="desc">t / text 逐字实时输入页面</text>
+  <text x="774" y="210" class="desc">第 4 个 Token 起即上屏首字（不等行尾）</text>
 
   <rect x="762" y="222" width="276" height="38" rx="5" class="chip" />
   <text x="774" y="240" class="mono-p">op: "ready"</text>
-  <text x="862" y="240" class="desc">\n 落盘 → 进入 onImpulse 阀门</text>
-  <text x="774" y="254" class="desc">&lt;0.1ms 允许 / 拦截 / 动作嬗变</text>
+  <text x="862" y="240" class="desc">\n 到达 → 进入 on("action")</text>
+  <text x="774" y="254" class="desc">允许 / 拦截 / 改写为倒计时确认</text>
 
   <rect x="762" y="266" width="276" height="34" rx="5" class="chip" />
   <text x="774" y="287" class="mono-y">op: "cancelled"</text>
-  <text x="884" y="287" class="desc">preempt 0ms 作废半行残片</text>
+  <text x="884" y="287" class="desc">打断时立即作废未完成半行</text>
 
   <!-- Bottom Panel: Empirical Qwen3-VL-4B BPE Token Tax Comparison -->
   <rect x="24" y="328" width="1032" height="172" rx="8" class="panel" />
-  <text x="44" y="354" class="sec">实测 Qwen3-VL-4B AutoTokenizer 5 组原子动作（click / move / text / scroll / idle）BPE Token 税对比</text>
+  <text x="44" y="354" class="sec">实测 Qwen3-VL-4B 分词器：5 个常见动作（click / move / text / scroll / idle）Token 消耗对比</text>
 
   <!-- Bar 1 -->
   <text x="44" y="384" class="lbl">OpenAI JSON tool_call</text>
@@ -108,17 +108,17 @@
   <text x="728" y="385" class="mono">113 tok (1.00x · 首动需 22 tok 等 "}" 闭合)</text>
 
   <!-- Bar 2 -->
-  <text x="44" y="414" class="lbl">极简 JSON {"tool":...}</text>
+  <text x="44" y="414" class="lbl">紧凑 JSON {"tool":...}</text>
   <rect x="242" y="401" width="256" height="18" rx="3" class="bar-y" />
   <text x="510" y="415" class="mono">61 tok  (1.85x · 首动需 11 tok 等 "}" 闭合)</text>
 
   <!-- Bar 3 -->
-  <text x="44" y="444" class="lbl">Skydive 标准前缀动词 DSL</text>
+  <text x="44" y="444" class="lbl">标准行指令 DSL</text>
   <rect x="242" y="431" width="130" height="18" rx="3" class="bar-b" />
-  <text x="384" y="445" class="mono">31 tok  (3.65x · \n 前预飞 · idle 仅 1 tok)</text>
+  <text x="384" y="445" class="mono">31 tok  (3.65x · \n 前移光标 · idle 仅 1 tok)</text>
 
   <!-- Bar 4 -->
-  <text x="44" y="474" class="lbl">无空格谐波短动词 DSL</text>
+  <text x="44" y="474" class="lbl">短别名行指令 DSL</text>
   <rect x="242" y="461" width="118" height="18" rx="3" class="bar-g" />
-  <text x="372" y="475" class="mono-g">28 tok  (4.04x · -75.2% Token 税 · 首汉字上屏仅 4 tok · "." 单 Token 静默)</text>
+  <text x="372" y="475" class="mono-g">28 tok  (4.04x · 节省 75.2% Token · 首字上屏仅 4 tok · "." 表示静默)</text>
 </svg>

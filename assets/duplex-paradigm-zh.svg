@@ -36,20 +36,20 @@
   <rect width="1100" height="530" rx="10" class="bg" />
 
   <!-- Header -->
-  <text x="28" y="36" class="title">Agent 工程范式对比：半双工 ReAct 回合循环 vs. 全双工神经总线</text>
-  <text x="28" y="58" class="subtitle">延续 pi Agent 第一性原理极简思想，为全双工模型重构零阻塞 DSL 与扩展机制</text>
+  <text x="28" y="36" class="title">运行结构对比：回合制 ReAct 循环 vs. 全双工事件总线</text>
+  <text x="28" y="58" class="subtitle">延续 pi Agent 的极简原语设计，把输入、动作与扩展放进不阻塞的连续流</text>
 
   <!-- Legend Box -->
   <rect x="668" y="16" width="408" height="52" rx="6" class="panel" />
   <text x="682" y="36" class="label">图例：</text>
   <rect x="726" y="26" width="12" height="12" rx="2" fill="#132620" stroke="#2ea043" />
-  <text x="744" y="36" class="legend-text">感知传入流 S_in(t)</text>
-  <rect x="860" y="26" width="12" height="12" rx="2" fill="#132238" stroke="#2f81f7" />
-  <text x="878" y="36" class="legend-text">动作传出流 S_out(t)</text>
+  <text x="744" y="36" class="legend-text">输入流 (语音 / 画面)</text>
+  <rect x="868" y="26" width="12" height="12" rx="2" fill="#132238" stroke="#2f81f7" />
+  <text x="886" y="36" class="legend-text">动作流 (行指令)</text>
   <rect x="726" y="46" width="12" height="12" rx="2" fill="#2a1d1f" stroke="#da3633" />
-  <text x="744" y="56" class="legend-text">同步阻塞等待点 (Stall)</text>
-  <rect x="884" y="46" width="12" height="12" rx="2" fill="#241d33" stroke="#8957e5" stroke-dasharray="3 2" />
-  <text x="902" y="56" class="legend-text">零背压旁路探针 (Tap)</text>
+  <text x="744" y="56" class="legend-text">同步阻塞等待点</text>
+  <rect x="868" y="46" width="12" height="12" rx="2" fill="#241d33" stroke="#8957e5" stroke-dasharray="3 2" />
+  <text x="886" y="56" class="legend-text">旁路观察 (tap)</text>
 
   <!-- LEFT PANEL: Half-Duplex ReAct Paradigm (pi) -->
   <rect x="24" y="82" width="474" height="414" rx="8" class="panel" />
@@ -87,47 +87,47 @@
   <text x="60" y="446" class="desc">工具执行完毕后拼入上下文重跑 Prefill；打断需依赖 AbortController</text>
   <text x="60" y="464" class="desc">评价：在半双工编码场景下做到了极致的工程简洁与可扩展性</text>
 
-  <!-- RIGHT PANEL: Full-Duplex Sensory-Motor Bus Paradigm -->
+  <!-- RIGHT PANEL: Full-Duplex Event Bus -->
   <rect x="518" y="82" width="558" height="414" rx="8" class="panel-accent" />
-  <text x="538" y="110" class="sec-title">B. 全双工神经总线范式（@openskydive/duplex-core + DuplexAgent）</text>
-  <text x="538" y="130" class="desc">前提：模型内置持续视听与静默（.），工程聚焦零阻塞双流与时间分层扩展</text>
+  <text x="538" y="110" class="sec-title">B. 全双工总线结构（@openskydive/duplex-core + DuplexAgent）</text>
+  <text x="538" y="130" class="desc">前提：模型持续接收画面与语音，用单字符 "." 表示暂不动作</text>
 
-  <!-- Afferent Stream S_in(t) -->
+  <!-- Input Stream -->
   <rect x="538" y="148" width="518" height="74" rx="6" class="box-in" />
-  <text x="554" y="169" class="label">1. 传入流 S_in(t) + 三态投递与传入滤镜</text>
-  <text x="1042" y="169" text-anchor="end" class="mono-green">onPercept / onModelPayload (&lt;1ms)</text>
-  <text x="554" y="189" class="desc">• coSpeak 边说边动零打断 / steer 0ms 抢占 / followUp 稳态排空，无需回合锁</text>
-  <text x="554" y="207" class="desc">• 原地完成：密码屏蔽、FNV-1a 帧去重、0ms 语音反射与瞬态出站包投影</text>
+  <text x="554" y="169" class="label">1. 三种输入方式 + 输入过滤插座</text>
+  <text x="1042" y="169" text-anchor="end" class="mono-green">on("input" | "payload")</text>
+  <text x="554" y="189" class="desc">• coSpeak 边说边做 / steer 立即抢占 / followUp 等空闲再续接</text>
+  <text x="554" y="207" class="desc">• 进模型前完成：密码页遮蔽、静态帧去重、语音急停与本次请求改写</text>
 
   <line x1="696" y1="222" x2="696" y2="244" stroke="#3fb950" stroke-width="1.4" marker-end="url(#arrow-green)" />
-  <text x="706" y="237" class="desc">双工多模态模型（语音期投机预热 · 单 Token "." 主动静默）</text>
+  <text x="706" y="237" class="desc">双工多模态模型（说话期间预热视觉缓存 · "." 表示继续听）</text>
 
-  <!-- Efferent Stream S_out(t) + O(1) DSL Parser -->
+  <!-- Action Stream + Line Parser -->
   <rect x="538" y="246" width="518" height="82" rx="6" class="box-out" />
-  <text x="554" y="267" class="label">2. 谐波前缀动词 DSL + 零正则 O(1) 解析器</text>
+  <text x="554" y="267" class="label">2. 流式行指令 DSL + 逐字符解析器</text>
   <text x="1042" y="267" text-anchor="end" class="mono">0.22 µs/行 (460万行/秒)</text>
   <text x="554" y="287" class="mono">c420,310  |  tap320,240  |  t 算力租赁  |  pin320,480:Air M4  |  .</text>
-  <text x="554" y="305" class="desc">• Token 税降 75.2%（4.0x 提速）；换行符 \n 前即触发 begin 光标预飞与 delta 键入</text>
-  <text x="554" y="320" class="desc">• registerVerb 1 行语法（~8 Token）扩展解析器、提示词、EBNF 与双向 ctx.emitDsl</text>
+  <text x="554" y="305" class="desc">• Token 减少 75.2%；换行符 \n 到达前即可提前移动光标、逐字上屏</text>
+  <text x="554" y="320" class="desc">• registerVerb 一次注册解析规则、提示说明、EBNF 与异步执行函数</text>
 
   <line x1="775" y1="328" x2="775" y2="348" stroke="#58a6ff" stroke-width="1.4" marker-end="url(#arrow-blue)" />
 
-  <!-- Non-blocking Valve + Detached Tap -->
+  <!-- Action Check + Detached Tap -->
   <rect x="538" y="350" width="322" height="76" rx="6" class="box-out" />
-  <text x="552" y="371" class="label">3. 零等待传出阀门</text>
-  <text x="846" y="371" text-anchor="end" class="mono">bus.onImpulse (&lt;0.1ms)</text>
-  <text x="552" y="390" class="desc">严禁返回 Promise；单指令 Fail-Closed 隔离</text>
-  <text x="552" y="407" class="desc">「动作嬗变」：click → confirm 4000 倒计时环</text>
+  <text x="552" y="371" class="label">3. 同步动作检查</text>
+  <text x="846" y="371" text-anchor="end" class="mono">bus.on("action")</text>
+  <text x="552" y="390" class="desc">严禁 await 堵流；单条异常只拦当前动作</text>
+  <text x="552" y="407" class="desc">把结账页 click 改写成 confirm 4000 倒计时</text>
 
   <line x1="860" y1="388" x2="880" y2="388" stroke="#a371f7" stroke-width="1.3" stroke-dasharray="3 2" marker-end="url(#arrow-purple)" />
 
   <rect x="882" y="350" width="174" height="76" rx="6" class="box-tap" />
-  <text x="894" y="371" class="label">旁路探针 tap('*')</text>
-  <text x="894" y="390" class="desc">motor_ack 本体感觉与</text>
-  <text x="894" y="407" class="desc">因果纪元 Span (0ms 背压)</text>
+  <text x="894" y="371" class="label">旁路观察 tap('*')</text>
+  <text x="894" y="390" class="desc">记录 motor_ack 回执</text>
+  <text x="894" y="407" class="desc">与纪元 Span (不堵主干)</text>
 
-  <!-- Causal Epoch Fence -->
+  <!-- Epoch & Generation Fence -->
   <rect x="538" y="438" width="518" height="44" rx="6" class="box-neutral" />
-  <text x="554" y="458" class="label">4. 双维单调因果围栏（epoch++ 抢占围栏 × generation++ 热重载围栏）</text>
-  <text x="554" y="474" class="desc">0ms 透传物理 CDP 中断并淘汰陈旧动作，/reload 热重载保留会话状态且静默隔离旧插件</text>
+  <text x="554" y="458" class="label">4. 两道过期围栏（epoch++ 抢占作废 × generation++ 热重载隔离）</text>
+  <text x="554" y="474" class="desc">打断时立即取消在途动作并拦住旧帧点击；/reload 卸掉旧扩展且保留会话记录</text>
 </svg>
