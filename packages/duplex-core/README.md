@@ -1,6 +1,10 @@
 # `@openskydive/duplex-core`
 
-Zero-dependency, domain-agnostic **Full-Duplex Agent Microkernel** — built as the continuous-stream counterpart to [`@mariozechner/pi-agent-core`](https://github.com/badlogic/pi-mono) for browser co-browsing, voice-guided coding, and robotics control.
+Zero-dependency, domain-agnostic **Full-Duplex Agent Microkernel**, built as the continuous-stream counterpart to [`@mariozechner/pi-agent-core`](https://github.com/badlogic/pi-mono) and the [Claude Agent SDK loop](https://code.claude.com/docs/en/agent-sdk/agent-loop) for browser co-browsing, voice-guided coding, and robotics control.
+
+<div align="center">
+  <img src="../../docs/assets/duplex-loop-glance-en.svg" width="100%" alt="Half-Duplex Turn Loop vs. Full-Duplex Stream Loop at a Glance" />
+</div>
 
 ## Module Layout
 
@@ -58,4 +62,4 @@ bus.feed("run echo ok\nrun rm -rf /tmp/demo\n");
 
 </details>
 
-Read the full engineering guide in **[docs/README.md](../../docs/README.md)** ([English](../../docs/README.en.md)) and **[design.md](../../design.md)**.
+Read **[How the Full-Duplex Agent Loop Works](../../docs/agent-loop.en.md)** ([中文](../../docs/agent-loop.md)), the five-chapter engineering handbook in **[docs/README.en.md](../../docs/README.en.md)** ([中文](../../docs/README.md)), and **[design.md](../../design.md)**.

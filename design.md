@@ -1,6 +1,6 @@
 # OpenWebSkydive 设计准则（`design.md`）
 
-本文档记录 OpenWebSkydive 的核心架构取舍、代码分层纪律与演进红线。无论是修改微内核、调整浏览器协议，还是编写单文件扩展，都以这里的八条准则为标尺。详细教学拆解与贯穿案例见 [`docs/README.md`](./docs/README.md)。
+本文档记录 OpenWebSkydive 的核心架构取舍、代码分层纪律与演进红线。无论是修改微内核、调整浏览器协议，还是编写单文件扩展，都以这里的八条准则为标尺。单页循环与类型参考见 [`docs/agent-loop.md`](./docs/agent-loop.md)（[English](./docs/agent-loop.en.md)），五章教学拆解与贯穿案例见 [`docs/README.md`](./docs/README.md)。
 
 ---
 

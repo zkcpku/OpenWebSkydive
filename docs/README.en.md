@@ -20,9 +20,10 @@ Following the style of `pi-agent-book`, this handbook avoids abstract formalism 
 | [04. Extension System: Putting Rules & Verbs into the Stream](./04-extensions.md) | Prompt vs. YAML workflow vs. extension: what is the smallest change? How does the unified `bus.on(event, handler)` socket work, why is `await` forbidden inside `on("action")`, and how do we rewrite risky clicks into `confirm 4000` countdowns? | [`packages/omni-gateway/src/extension-loader.ts`](../packages/omni-gateway/src/extension-loader.ts), [`examples/extensions/`](../examples/extensions/) |
 | [05. Observability & Evaluation: Inspect the World, Not Self-Reports](./05-observability-and-eval.md) | Without turn IDs, how does monotonic `epoch` tie together `DuplexSpanRecord` traces and Chrome `motor_ack` receipts? How does the same microkernel run browser co-browsing, voice coding, and robot arm clamping? | [`packages/duplex-core/src/spans.ts`](../packages/duplex-core/src/spans.ts), [`benchmarks/run-eval.mjs`](../benchmarks/run-eval.mjs) |
 
-- **[Design Principles (`design.md`)](../design.md)** — Architectural invariants, layer boundaries, and code-review anti-patterns.
-- **[Glossary](./GLOSSARY.md)** — Quick definitions of terms used across the handbook.
-- **[Source Guide](./SOURCES.md)** — Jump directly from any mechanism to its exact implementation file and test suite.
+- **[How the Full-Duplex Agent Loop Works (`agent-loop.en.md`)](./agent-loop.en.md)** ([中文](./agent-loop.md)): Single-page SDK loop reference structured side-by-side with the Claude Agent SDK loop guide.
+- **[Design Principles (`design.md`)](../design.md)**: Architectural invariants, layer boundaries, and code-review anti-patterns.
+- **[Glossary](./GLOSSARY.md)**: Quick definitions of terms used across the handbook.
+- **[Source Guide](./SOURCES.md)**: Jump directly from any mechanism to its exact implementation file and test suite.
 
 ## Try It Locally (No GPU Required)
 

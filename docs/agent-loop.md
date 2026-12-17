@@ -1,0 +1,274 @@
+# 全双工 Agent 循环工作原理（How the Full-Duplex Agent Loop Works）
+
+**简体中文** | [English](./agent-loop.en.md)
+
+对照 [Claude Agent SDK 的《How the agent loop works》](https://code.claude.com/docs/en/agent-sdk/agent-loop) 与 [`pi` (`badlogic/pi-mono`)](https://github.com/badlogic/pi-mono) 的单向事件流，本文按同样的工程参考结构拆解 [`@openskydive/duplex-core`](../packages/duplex-core) 与 [`DuplexAgent`](../packages/protocol/src/duplex-agent.ts)：消息怎样进出总线、行指令与异步动词怎样并发执行、如何在不阻塞流的前提下做权限确认、上下文窗口怎样分层维护，以及扩展插座挂在哪些精确位置。
+
+---
+
+## 1. 循环速览（The loop at a glance）
+
+在半双工 SDK 里，一次任务由外层 `while (true)` 切成一轮接一轮的 `Turn`：收到输入，等模型生成完整的 `AssistantMessage` 与 `tool_use` 块，挂起主循环跑完工具，把 `tool_result` 塞回下一轮，直到模型不再调用工具、产出 `ResultMessage` 并退出。
+
+接上实时麦克风与动态网页后，外部世界不再停在回合间隙等模型。`DuplexBus` 去掉了外层 `while` 回合锁，把运行期拆成两条并发管道与一个单调递增的整数 `epoch`：
+
+<div align="center">
+  <img src="./assets/duplex-loop-glance-zh.svg" width="100%" alt="半双工回合循环与全双工双流循环速览对比" />
+</div>
+
+一个实时会话按下面五步持续运转：
+
+1. **接收实时感知（Deliver percept）**：语音子句、网页关键帧或执行回执随时通过 `coSpeak()`、`steer()` 或 `followUp()` 进入总线。同步插座 `bus.on("input")` 在 `< 1 ms` 内完成静态帧去重、敏感页丢弃与活跃动词切换。
+2. **投影单次请求（Project payload）**：若历史窗口接近水位，`ContextLedger` 触发 `bus.on("compact")` 切入新窗。随后 `bus.on("prompt")` 与 `bus.on("payload")` 拼好系统提示词、活跃动词语法与当帧元数据头，复用开口期预热的视觉 `Prefix-KV` 发起流式推理。
+3. **逐字符增量解析（Stream & parse）**：模型每吐出一小块字符，`bus.feed(delta, { sourceEpoch })` 先核对 `sourceEpoch === bus.epoch`，再由 `PrefixVerbStreamParser` 剥离 `<think>` 块，在换行符 `\n` 到达前产出 `begin`（提前移动光标）与 `delta`（逐字上屏），在 `\n` 到达瞬间产出 `ready`。
+4. **同步阀门与快慢分轨（Gate & execute）**：每条动作经过同步阀门 `bus.on("action")` 裁决（放行 `allow`、改写 `rewrite` 或拦截 `block`）。浏览器键鼠动作走快轨立即派发；自定义动词的异步 `execute(params, ctx)` 走后台慢轨，跑完后仅当 `(epoch, generation)` 未变才回注观察流。
+5. **热态待命而非退出（Hot standby）**：模型判断当前无需继续操作时输出单字符 `.`（`idle`）。当输出流、首包等待、半行缓冲与后台异步动词全部归零（`bus.isQuiescent === true`）时，总线自动放出排队的 `followUp` 任务，并保持热态监听下一句语音或画面变化。
+
+---
+
+## 2. `epoch`、子句与流推进（对比 `Turns and messages`）
+
+半双工 SDK 用 `Turn 1..maxTurns` 给对话编号。全双工场景里用户边看边补条件、中途随时喊停，切不出首尾对齐的轮次，因此 `DuplexBus` 用单调递增的 **`epoch`** 回答唯一关键的问题：**“此刻到达执行器或回调入口的动作，依据的用户意图过时了吗？”**
+
+以“在购物页挑一台 16G 内存笔记本，去结账页停住让我确认”为例，一次真实会话的推进过程如下：
+
+1. **`epoch = 1`（首句触发）**：用户开口时后台预热当前网页截图的视觉 `KV`；停顿 `200 ms` 说出“往下翻翻，找 16G 内存的款式”，`bus.coSpeak(...)` 送入首条感知，模型流式输出 `scroll down 520\n`，页面开始滚动。
+2. **`epoch = 1`（同 `epoch` 边说边补）**：页面滚动途中，用户补了一句“顺便看下机身重量”。`bus.coSpeak(...)` **不改变 `epoch`**，在途滚动不中断，新条件直接并入后续观察，模型接着输出 `pin 340,480 : 16G 1.24kg\n` 写入 `VFS` 笔记。
+3. **`epoch = 2`（抢占纠偏）**：模型准备点击右侧广告位，刚吐出半行 `click 82`（尚未换行），用户喊出“不对，看左边那台！”。`bus.steer(...)` 立即将 `epoch` 加 `1` 升至 `2`：
+   - 解析器当场清空半行 `click 82`，发出 `{ op: "cancelled", epoch: 2, reason: "steer" }`；
+   - `epoch = 1` 期间仍在网络上传输的残余 `Token` 分片在 `bus.feed(delta, { sourceEpoch: 1 })` 入口直接丢弃；
+   - `epoch = 1` 后台未跑完的异步动词收到 `ctx.signal` 中断信号，迟到返回值被静默拦截。
+4. **`epoch = 2`（静默待命与空闲续接）**：模型点进左边商品的结账页，高危点击被 `on("action")` 同步改写为前端 4 秒倒计时环 `confirm 4000`，随后模型输出 `.` 进入静默。当 `isQuiescent` 变为 `true` 时，先前通过 `bus.followUp(...)` 排队的收尾任务才会出队执行。
+
+### 什么算“当前工作彻底收尾（`isQuiescent`）”
+
+不能只看“模型停止吐字”就放行待办任务。`DuplexKernelEngine.isQuiescent` 同时检查四个条件：
+
+| 条件 | 含义 | 漏掉会发生什么 |
+| :--- | :--- | :--- |
+| `!streamActive` | 模型当前没有正在输出的字符流 | 在模型说话中途撞车插入新任务 |
+| `!awaitingTurn` | 没有已发出请求但尚未收到首包（TTFT）的调用 | 在首包网络等待期误判为空闲 |
+| `!parserHasPendingLine` | 行解析器里没有尚未遇到 `\n` 的半截指令 | 把半截指令和下一阶段输入混在一起 |
+| `inFlightEffects === 0` | 所有自定义动词的后台异步 `execute` 均已结束 | 前一步异步查库或写笔记还没落地就开始做总结 |
+
+---
+
+## 3. 核心流对象类型（对比 `Message types`）
+
+Claude Agent SDK 向调用方产出五类消息（`SystemMessage`、`AssistantMessage`、`UserMessage`、`StreamEvent`、`ResultMessage`）。在 `@openskydive/duplex-core` 中，输入投递、流式动作与物理回执拆成五种精确类型的对象：
+
+| 对象类型 | 产生时机 | 对应半双工 SDK 概念 | 关键字段 |
+| :--- | :--- | :--- | :--- |
+| `DuplexDeliverResult<TPercept>` | 调用 `coSpeak` / `steer` / `followUp` / `deliver` 时同步返回 | `UserMessage` 入队确认 | `mode`, `accepted`, `queued`, `epoch`, `droppedBy`, `discardedFollowUps` |
+| `StreamActionUpdate<TAction, TPreview>` | 调用 `bus.feed()` 或 `bus.flush()` 时同步产出数组 | `StreamEvent` + `AssistantMessage` (`tool_use`) | `id`, `op` (`"begin"` \| `"delta"` \| `"ready"` \| `"cancelled"`), `epoch`, `preview`, `delta`, `action`, `reason` |
+| `CoreVerbResultEvent<TPercept>` | 自定义动词异步 `execute()` 结束且通过 `epoch` 校验时 | `UserMessage` (`tool_result`) | `verb`, `actionId`, `epoch`, `result`, `partial`, `isError` |
+| `CoreMotorAck<TMeta>` | 浏览器或执行器完成一批物理动作回传 `bus.ackMotor()` 时 | 客户端执行回执 | `batchSeq`, `epoch`, `completedCount`, `durationMs`, `data` |
+| `DuplexSpanRecord` | 挂载 `createCoreSpanExtension` 后按因果链自动汇总 | `ResultMessage` 统计 + Trace | `traceId`, `spanId`, `epoch`, `name`, `durationMs`, `status`, `attributes` |
+
+在宿主代码里消费动作流时，按 `update.op` 分支处理四态即可：
+
+```ts
+import { DuplexBus } from "@openskydive/duplex-core";
+
+const bus = new DuplexBus<{ text: string }, { kind: string; x?: number; y?: number }>({
+  onActionUpdates(updates, epoch) {
+    for (const u of updates) {
+      if (u.op === "begin" && u.preview) {
+        // 换行符 \n 到达前：提前把虚拟光标移向目标区域
+      } else if (u.op === "delta" && u.delta) {
+        // 参数逐字到达：输入框实时上屏字符
+      } else if (u.op === "ready" && u.action) {
+        // 遇到 \n 且通过同步阀门 on("action")：正式派发动作（可能已被 rewrite）
+        console.log(`[epoch=${epoch}] dispatch`, u.action);
+      } else if (u.op === "cancelled") {
+        // 被 on("action") 拦截，或被 steer 抢占清空半行
+        console.log(`[epoch=${epoch}] cancelled (${u.reason})`);
+      }
+    }
+  },
+});
+```
+
+---
+
+## 4. 动作与动词执行（对比 `Tool execution`）
+
+### 内建行指令与动态扩展动词
+
+- **协议内建动词（`@openskydive/protocol`）**：面向浏览器交互提供 34 个紧凑单行指令，涵盖指针与键盘（`click`、`move`、`double`、`right`、`drag`、`type`、`press`、`scroll`、`select`）、导航与等待（`goto`、`back`、`forward`、`tab`、`wait`、`idle`）以及共览视觉标注（`box`、`circle`、`bg`、`label`、`platter`、`clear`、`confirm`）。每个单行指令平均仅占 `4-6` 个 Token，比等价 JSON `tool_use` 节省约 `67%-75%` 输出体积。
+- **自定义扩展动词（`bus.registerVerb`）**：任何扩展可在挂载期或运行期注册新动词（如比价笔记 `pin`、文献核查 `cite`、机械臂限位 `reach`），同时声明 `syntax`、`ebnfRule`、换行前 `preview` 解析器与后台异步 `execute(params, ctx)`。
+
+### 并行与串行策略（与 Claude Agent SDK 默认值相反）
+
+在 Claude Agent SDK 中，自定义工具**默认串行执行**，只有显式标注 `readOnlyHint: true` 才会并发运行。
+
+在全双工流里，如果让一个耗时 `400 ms` 的网络查询阻塞后续所有的光标移动和翻页，实时交互感会立刻断裂。因此 `DuplexBus` 采用了相反的默认设计：
+
+| 模式 | 配置方式 | 行为与适用场景 |
+| :--- | :--- | :--- |
+| **快轨直通** | `registerVerb` 不传 `execute` | `\n` 过完 `on("action")` 即刻产出 `ready` 交给前端执行器，耗时 `< 0.1 ms`（如 `click`、`scroll`、`box`）。 |
+| **慢轨并行（默认）** | 提供 `execute`，`executionMode: "parallel"`（默认） | 遇到 `\n` 立即在后台启动异步任务，不阻塞后续行指令解析；通过 `ctx.emitProgress()` 流式回报进度。适合只读检索、外部查询、独立标注。 |
+| **慢轨按动词串行** | 提供 `execute`，`executionMode: "sequential"` | 同一动词的多次调用按到达顺序排队执行；一旦发生 `steer` 抢占（`epoch++`）或 `/reload`（`generation++`），队列中尚未执行的旧项自动清空跳过。适合有序文件写入或状态机推进。 |
+
+---
+
+## 5. 控制循环运行方式（对比 `Control how the loop runs`）
+
+### 围栏与安全边界（替代 `maxTurns`）
+
+持续监听的会话没有固定轮次上限，改由三道硬围栏防止失控或误触：
+
+| 机制 | 所在层 | 拦截的问题 |
+| :--- | :--- | :--- |
+| **`epoch` 单调递增围栏** | `duplex-core` | 拦住打断前残留在网络或异步任务里的旧指令与旧回包 |
+| **`DisplayFrameFence` 画面帧围栏** | `protocol` | 页面刚发生滚动、导航或切走标签页时，拦住模型基于几百毫秒前旧截图算出的滞后坐标点击 |
+| **`ContextLedger` 水位换窗** | `protocol` | 防止多模态长会话撑爆本地显存或拖慢首包延迟 |
+
+### 按需裁剪活跃动词（`setActiveVerbs`）
+
+端侧 `4B` 模型同时面对三十多个工具时容易混淆格式。扩展可以在 `bus.on("input")` 中根据当前页面域名或任务模式调用 `ctx.setActiveVerbs(["click", "scroll", "pin", "idle"])`，一次性同步收缩三处表面：系统提示词里的语法表、解码器的 `EBNF` 约束语法，以及流解析器允许放行的动词集合。未激活的动词若被模型误吐出，解析器会直接将其标为 `cancelled`。
+
+### 不挂起流的权限与护栏模式（对比 `permissionMode` 与 `canUseTool`）
+
+Claude Agent SDK 提供 `default`、`acceptEdits`、`plan`、`dontAsk`、`auto`、`bypassPermissions` 等模式，在需要人工确认时挂起 `canUseTool` 等待回调。全双工主干严禁 `await` 弹窗，同样的安全需求拆到三个零阻塞点位实现：
+
+| 安全需求 | Claude Agent SDK 做法 | OpenWebSkydive 全双工做法 |
+| :--- | :--- | :--- |
+| **敏感源头隔离** | `disallowedTools` / 路径黑名单 | 在 `bus.on("input")` 检测 `chrome://password-manager` 或无痕窗口，直接返回 `null` 丢弃截图，并在 DOM 层二次拒写 `input[type="password"]` |
+| **只读领航模式（类 `plan`）** | `permissionMode: "plan"` | 开启 `/guide` 命令：用 `setActiveVerbs` 只保留视觉标注与滚动动词，并通过 `bus.on("payload")` 仅向当前请求临时附加领航说明（关闭即消失，不污染历史） |
+| **高危动作人工确认** | `PreToolUse` / `canUseTool` `await` 审批 | 在 `bus.on("action")` 同步返回 `{ action: "rewrite", command: { kind: "confirm", durationMs: 4000, ... } }`，把点击变成页面上的 4 秒倒计时圆环；用户喊“停”或双击 `Esc` 即刻取消 |
+| **改写后防止后台偷跑** | 拒绝后不调工具函数 | 当 `rewrite` 改变了动作判别字段（如 `run` 改成 `confirm_run`）时，`DuplexBus` **自动跳过原动词的 `execute` 副作用**（也可通过 `skipExecute: boolean` 显式指定） |
+
+---
+
+## 6. 上下文窗口与三层状态（对比 `The context window`）
+
+### 什么会占用模型上下文
+
+全双工会话把“给模型看的内容”和“给扩展程序自己用的状态”严格分开，避免把内部标志位塞进聊天记录白烧 Token：
+
+| 来源 | 何时进入请求 | Token 与延迟影响 |
+| :--- | :--- | :--- |
+| **系统提示词与活跃动词语法** | 每次请求固定前缀（`bus.on("prompt")`） | 体积小且稳定，直接命中本地 GPU `Prefix-KV` 缓存 |
+| **当前网页关键帧** | 开口期提前预热；静态画面按 FNV-1a 指纹去重跳过 | 语音停顿前已完成视觉编码，实测子句热态首包 `158-398 ms` |
+| **单次请求元数据头（`on("payload")`）** | 仅拼入当次发往模型的载荷，**发完即弃，不写历史** | 承载帧时间戳、标签页列表、分层 UI 锚点与临时模式提示 |
+| **当前窗口交互历史（`ContextLedger`）** | 随当前窗口内子句累积，超水位自动切窗 | 受窗口水位控制，不会无限膨胀 |
+| **跨窗口工作文件（`VFS`）** | 存入会话内存文件系统（如 `pins.md`），按需读取摘要 | 跨窗口保留比价表与长任务进度，不被换窗冲掉 |
+| **扩展恢复账本（`appendEntry`）** | 仅写入会话 JSONL 树与内存账本，**永不发给模型** | **零模型 Token 开销**，专供扩展在 `/reload` 或重连后恢复内部状态 |
+
+### 不堵流的滚动窗口压缩（对比 `AutoCompact`）
+
+当交互历史接近窗口阈值（或用户手动执行 `/compact`）时，`ContextLedger` 触发 `bus.on("compact")` 收集各扩展需要保留的关键摘要，切入新窗口继续接收流式感知，不会因为后台生成长篇总结而卡死正在进行的语音监听。
+
+---
+
+## 7. 会话连续性、原地重配与热重载（对比 `Sessions and continuity`）
+
+1. **原地重配（`agent.reconfigure`）**：运行中切换浏览器视口尺寸、坐标归一化模式或扩展开关时，直接调用 `agent.reconfigure(...)` 原地更新上下文，无需销毁实例再手动搬运 `VFS` 文件和已注册动词。
+2. **零临时文件热重载（`/reload` 与 `generation++`）**：修改 `.ts` 或 `.mjs` 扩展后执行 `/reload`，内核按挂载逆序（LIFO）调用旧扩展的 `bus.on("dispose")` 释放定时器，中断旧扩展关联的 `ctx.signal`，并将 `generation` 加 `1`；旧扩展尚未返回的任何残余异步回调都会因 `generation` 不匹配被静默丢弃。
+3. **跨重载与跨重启恢复（`appendEntry` / `getEntries`）**：扩展在运行期通过 `ctx.appendEntry("pin:item", data)` 记录结构化状态；初始化或挂载时调用 `bus.getEntries("pin:item")`（或传入 `initialEntriesJsonl`）即可原样重放恢复。
+
+---
+
+## 8. 同步插座与旁路观测全景（对比 `Hooks`）
+
+下图展示了 `DuplexBus` 的双入口源码、全部同步插座与旁路通道，以及右侧 `Session Live Scope` 内完整的 10 步闭环：
+
+<div align="center">
+  <img src="./assets/duplex-agent-loop-zh.svg" width="100%" alt="OpenWebSkydive 10 步全双工循环与插座点位全景图" />
+</div>
+
+### 主干同步插座（`bus.on`）与旁路通道（`bus.tap`）速查表
+
+主干上的 `bus.on(...)` 全部在同一事件循环 Tick 内同步跑完（在 `"action"` 或 `"payload"` 中误返回 `Promise` 会直接抛出 `TypeError` 并单条拦截）；慢速日志、指标上报与调用链收集统一挂到微任务隔离的 `bus.tap(...)` 上，即使观测函数抛错也不会影响主干执行：
+
+| 接口 | 事件 / 通道名 | 触发时机 | 返回值契约 |
+| :--- | :--- | :--- | :--- |
+| `bus.on` | `"input"` | 新感知进入总线时（`① → ②`） | 返回修改后的感知；返回 `null` 直接丢弃 |
+| `bus.on` | `"compact"` | 窗口超水位切窗或执行 `/compact` 时（`③`） | 返回需带入新窗口的简短摘要文本 |
+| `bus.on` | `"prompt"` | 组装系统提示词前缀时（`④`） | 返回拼接后的系统提示词字符串 |
+| `bus.on` | `"payload"` | 单次请求发往模型前（`④`） | 返回当次载荷对象；返回 `null` 取消本次发送（禁 `Promise`） |
+| `bus.on` | `"action"` | 行解析器产出 `begin` / `delta` / `ready` 时（`⑦`） | 同步返回 `allow`、`{ action: "block", reason, preempt? }` 或 `{ action: "rewrite", command, skipExecute? }`（禁 `Promise`） |
+| `bus.on` | `"verb_result"` | 自定义动词异步 `execute` 返回且未过期时（`⑧ → ⑨`） | 返回裁剪后的回执感知；返回 `null` 静默不回注模型 |
+| `bus.on` | `"preempt"` | `steer` 或阀门触发 `epoch++` 时（`①` / `⑦`） | 同步清理扩展侧瞬态缓冲 |
+| `bus.on` | `"dispose"` | `/reload` 或 `bus.dispose()` 时 | 按逆序（LIFO）释放定时器、监听器与外部句柄 |
+| `bus.tap` | `"percept"` / `"impulse"` / `"preempt"` / `"effect"` / `"motor_ack"` / `"*"` | 对应主干节点完成后异步微任务触发 | 只读旁路观测；抛错自动隔离到 `onTapError` |
+
+---
+
+## 9. 完整可运行示例（Put it all together）
+
+下面这段零外部依赖的 TypeScript 示例把本文的核心机制串在了一起：注册一个异步动词 `run <cmd>`，在 `on("input")` 拦截敏感页，在 `on("action")` 把 `rm -rf` 同步改写成 `confirm_run`（自动跳过原异步执行），再依次演示 `coSpeak` 并行补充、`steer` 抢占作废半行（`epoch++`）以及 `followUp` 在 `isQuiescent` 归零后自动续接：
+
+```ts
+import { DuplexBus, createCoreSpanExtension, defineCoreExtension } from "@openskydive/duplex-core";
+
+type Percept = { text: string; url?: string };
+type Action = { kind: string; cmd?: string; durationMs?: number };
+
+const shellGuard = defineCoreExtension<Percept, Action>((bus) => {
+  bus.name("demo:shell-guard");
+
+  // 1. 输入过滤：敏感密码页直接丢弃，不送往模型
+  bus.on("input", (percept) => {
+    if (percept.url?.startsWith("chrome://password-manager")) return null;
+    return percept;
+  });
+
+  // 2. 注册支持后台异步执行的流式动词：run <cmd>
+  bus.registerVerb<{ cmd: string }>({
+    verb: "run",
+    syntax: "run <cmd>",
+    parse: (raw) => (raw.trim() ? { action: { kind: "run", cmd: raw.trim() }, params: { cmd: raw.trim() } } : null),
+    execute: async ({ cmd }, ctx) => {
+      await new Promise((r) => setTimeout(r, 15));
+      if (ctx.signal.aborted) return; // 被 steer(epoch++) 或 /reload 中断时立即退出
+      bus.appendEntry("shell:ran", { cmd, epoch: ctx.epoch }); // 零 Token 恢复账本
+      return { text: `exit=0:${cmd}` };
+    },
+  });
+
+  // 3. 同步动作阀门：禁止 await，直接把危险命令改写成前端倒计时确认
+  bus.on("action", (imp) => {
+    if (imp.update.op === "ready" && imp.update.action?.cmd?.includes("rm -rf")) {
+      return {
+        action: "rewrite",
+        command: { kind: "confirm_run", cmd: imp.update.action.cmd, durationMs: 4000 },
+        reason: "Destructive command requires countdown confirmation",
+      }; // kind 从 "run" 变为 "confirm_run"，内核自动跳过上面的 execute()
+    }
+  });
+});
+
+const spans: string[] = [];
+const bus = new DuplexBus<Percept, Action>({
+  extensions: [shellGuard, createCoreSpanExtension({ onSpan: (s) => spans.push(s.name) })],
+  onFollowUpDrained: (p, epoch) => console.log(`[followUp drained @ epoch=${epoch}]`, p.text),
+});
+
+// A. 正常子句进入（epoch = 1）
+bus.coSpeak({ text: "先跑一下单元测试，再清理临时目录" });
+
+// B. 流式吐出两条指令 + 一条还没换行的半截指令，并在运行期排入一条收尾待办 followUp：
+//    第 1 条正常异步启动；第 2 条同步改写为 confirm_run；第 3 条停在半行缓冲
+console.log(bus.feed("run pnpm test\nrun rm -rf /tmp/build\nrun curl http://wrong-host"));
+bus.followUp({ text: "全部跑完后汇总测试报告" }); // queued: true
+
+// C. 用户中途喊停纠偏：steer 立即令 epoch 升至 2，作废半行与旧异步任务（保留待办队列）
+console.log("steer ->", bus.steer({ text: "不对，别发网络请求" }, { reason: "voice_barge_in", preserveFollowUps: true }));
+
+// D. 旧 epoch=1 延迟到达的网络分片被自动丢弃（返回空数组 []）
+console.log("stale chunk ->", bus.feed("-stale\n", { sourceEpoch: 1 }));
+
+// E. 新 epoch=2 输出完成并收尾 flush；待异步任务归零（isQuiescent）后自动触发 followUp
+bus.feed("run echo fixed\n");
+bus.flush();
+```
+
+---
+
+## 延伸阅读
+
+- **五章渐进式工程拆解**：[《全双工 Agent 设计手册》](./README.md)（[第一章：循环与五个原语](./01-from-turns-to-streams.md) · [第二章：观察空间与上下文](./02-observation-and-context.md) · [第三章：流式行指令](./03-streaming-actions.md) · [第四章：扩展系统](./04-extensions.md) · [第五章：可观测性与验收](./05-observability-and-eval.md)）
+- **架构红线与反模式清单**：[`design.md`](../design.md)
+- **微内核 API 与最小示例**：[`packages/duplex-core/README.md`](../packages/duplex-core/README.md)

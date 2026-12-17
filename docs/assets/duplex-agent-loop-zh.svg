@@ -94,24 +94,24 @@
   <text x="86" y="92" class="tab-title">packages/duplex-core/src/bus.ts &gt; DuplexBus</text>
 
   <text x="46" y="121" class="ln">65</text>
-  <text x="46" y="138" class="ln">66</text>
-  <text x="46" y="155" class="ln">416</text>
-  <text x="46" y="172" class="ln">417</text>
-  <text x="46" y="189" class="ln">418</text>
+  <text x="46" y="138" class="ln">390</text>
+  <text x="46" y="155" class="ln">391</text>
+  <text x="46" y="172" class="ln">399</text>
+  <text x="46" y="189" class="ln">405</text>
   <text x="46" y="206" class="ln">445</text>
   <text x="46" y="223" class="ln">449</text>
   <text x="46" y="240" class="ln">457</text>
   <text x="46" y="257" class="ln">458</text>
 
   <text x="55" y="121" class="code"><tspan class="kw">export class</tspan> <tspan class="ty">DuplexBus</tspan>&lt;<tspan class="ty">TPercept</tspan>, <tspan class="ty">TAction</tspan>&gt; {</text>
-  <text x="55" y="138" class="code">  <tspan class="cmt">// 无 while(true) 外循环，上下行两个入口随时并发推进</tspan></text>
-  <text x="55" y="155" class="code">  <tspan class="fn">push</tspan>(percept: <tspan class="ty">TPercept</tspan>, mode = <tspan class="str">"co-speech"</tspan>) {</text>
-  <text x="55" y="172" class="code">    <tspan class="kw">if</tspan> (mode === <tspan class="str">"interrupt"</tspan>) <tspan class="kw">this</tspan>.<tspan class="fn">preempt</tspan>(); <tspan class="cmt">// epoch++</tspan></text>
-  <text x="55" y="189" class="code">    <tspan class="kw">return this</tspan>.kernel.<tspan class="fn">deliver</tspan>(percept, mode);</text>
-  <text x="55" y="206" class="code">  }</text>
-  <text x="55" y="223" class="code">  <tspan class="fn">feed</tspan>(tokenDelta: <tspan class="ty">string</tspan>, sourceEpoch?: <tspan class="ty">number</tspan>) {</text>
-  <text x="55" y="240" class="code">    <tspan class="kw">if</tspan> (sourceEpoch &lt; <tspan class="kw">this</tspan>.epoch) <tspan class="kw">return</tspan> [];</text>
-  <text x="55" y="257" class="code">    <tspan class="kw">return this</tspan>.<tspan class="fn">routeParsed</tspan>(<tspan class="kw">this</tspan>.parser.<tspan class="fn">feed</tspan>(tokenDelta));</text>
+  <text x="55" y="138" class="code">  <tspan class="cmt">// 无 while(true) 外循环：coSpeak / steer / followUp</tspan></text>
+  <text x="55" y="155" class="code">  <tspan class="fn">deliver</tspan>(percept: <tspan class="ty">TPercept</tspan>, opts?: <tspan class="ty">DeliverOpts</tspan>) {</text>
+  <text x="55" y="172" class="code">    <tspan class="kw">return this</tspan>.kernel.<tspan class="fn">deliverIntent</tspan>(percept, opts);</text>
+  <text x="55" y="189" class="code">  }</text>
+  <text x="55" y="206" class="code">  <tspan class="fn">feed</tspan>(delta: <tspan class="ty">string</tspan>, opts?: { sourceEpoch?: <tspan class="ty">number</tspan> }) {</text>
+  <text x="55" y="223" class="code">    <tspan class="kw">if</tspan> (opts?.sourceEpoch &lt; <tspan class="kw">this</tspan>.epoch) <tspan class="kw">return</tspan> [];</text>
+  <text x="55" y="240" class="code">    <tspan class="kw">const</tspan> items = <tspan class="kw">this</tspan>.parser.<tspan class="fn">feed</tspan>(delta, <tspan class="kw">this</tspan>.epoch);</text>
+  <text x="55" y="257" class="code">    <tspan class="kw">return this</tspan>.<tspan class="fn">routeParsed</tspan>(items, <tspan class="kw">this</tspan>.epoch); } }</text>
 
   <!-- L2: Event & Socket Panorama (vs. pi-mono Event Flow) -->
   <rect x="24" y="284" width="412" height="384" rx="8" class="panel" />

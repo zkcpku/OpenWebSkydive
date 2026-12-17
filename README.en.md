@@ -75,14 +75,22 @@ Half-duplex coding agents such as the [Claude Agent SDK phase loop](https://code
   <img src="./docs/assets/duplex-agent-loop-en.svg" width="100%" alt="OpenWebSkydive Full-Duplex Agent Loop and Hook Sockets" />
 </div>
 
-Mirroring `pi-mono`'s split between `@mariozechner/pi-agent-core` and `@mariozechner/pi-coding-agent`, OpenWebSkydive builds **`DuplexAgent`** onto a standalone zero-dependency **`@openskydive/duplex-core`** microkernel (`packages/duplex-core/src/{types,stream-parser,kernel,bus,spans}.ts`). See **[`design.md`](./design.md)** for the core architectural invariants & anti-patterns, and read the **[Full-Duplex Agent Handbook](./docs/README.en.md)** ([中文目录](./docs/README.md)):
+Mirroring `pi-mono`'s split between `@mariozechner/pi-agent-core` and `@mariozechner/pi-coding-agent`, OpenWebSkydive builds **`DuplexAgent`** onto a standalone zero-dependency **`@openskydive/duplex-core`** microkernel (`packages/duplex-core/src/{types,stream-parser,kernel,bus,spans}.ts`). Read **[How the Full-Duplex Agent Loop Works (`docs/agent-loop.en.md`)](./docs/agent-loop.en.md)** ([中文](./docs/agent-loop.md)), **[`design.md`](./design.md)** for core architectural invariants, and the **[Full-Duplex Agent Handbook](./docs/README.en.md)** ([中文目录](./docs/README.md)):
 
-- **[01. From Turns to Streams: Loop & Five Primitives](./docs/01-from-turns-to-streams.md)** — Wakeup, Safe Point, Cancel, Preempt, and Fast/Slow Split; `coSpeak` (concurrent), `steer` (`0 ms` `epoch++` preempt), and `followUp` (`isQuiescent` drain).
-- **[02. Observation & Context: Watching Changes, Coordinates & Windows](./docs/02-observation-and-context.md)** — FNV-1a static-frame dedupe, `norm1000` coordinate mapping in code, `DisplayFrameFence` against stale-frame clicks, `vaultShield`, `VFS` notes, and non-stalling `/compact`.
-- **[03. Action Space: From JSON Tool Calls to Streaming Line DSL](./docs/03-streaming-actions.md)** — `-75.2%` BPE tokens (`28 tok` vs `113 tok`), pre-newline `begin` cursor flight & `delta` LiveTyping, `<think>` / `CRLF` / UTF-16 chunk boundaries, and `setActiveVerbs` EBNF pruning.
-- **[04. Extension System: Putting Rules & Verbs into the Stream](./docs/04-extensions.md)** — Unified **`bus.on(event, handler)`** socket (`"input"`, `"payload"`, `"action"`, `"verb_result"`, `"compact"`, `"preempt"`, `"dispose"`), non-blocking action rewrite (`click` → `confirm 4000`), `registerVerb`, `appendEntry` state replay, and zero-temp-file `.ts` / `.mjs` `/reload`.
-- **[05. Observability & Evaluation: Inspect the World, Not Self-Reports](./docs/05-observability-and-eval.md)** — Epoch-rooted `DuplexSpanRecord` traces, Chrome `motor_ack` receipts, detached `bus.tap` fault isolation, multi-domain reuse, and real Chromium DOM verification.
-- Reference: **[Glossary](./docs/GLOSSARY.md)** · **[Source Guide](./docs/SOURCES.md)**
+- **[01. From Turns to Streams: Loop & Five Primitives](./docs/01-from-turns-to-streams.md)**: Wakeup, Safe Point, Cancel, Preempt, and Fast/Slow Split; `coSpeak` (concurrent), `steer` (`0 ms` `epoch++` preempt), and `followUp` (`isQuiescent` drain).
+- **[02. Observation & Context: Watching Changes, Coordinates & Windows](./docs/02-observation-and-context.md)**: FNV-1a static-frame dedupe, `norm1000` coordinate mapping in code, `DisplayFrameFence` against stale-frame clicks, `vaultShield`, `VFS` notes, and non-stalling `/compact`.
+- **[03. Action Space: From JSON Tool Calls to Streaming Line DSL](./docs/03-streaming-actions.md)**: `-75.2%` BPE tokens (`28 tok` vs `113 tok`), pre-newline `begin` cursor flight & `delta` LiveTyping, `<think>` / `CRLF` / UTF-16 chunk boundaries, and `setActiveVerbs` EBNF pruning.
+- **[04. Extension System: Putting Rules & Verbs into the Stream](./docs/04-extensions.md)**: Unified **`bus.on(event, handler)`** socket (`"input"`, `"payload"`, `"action"`, `"verb_result"`, `"compact"`, `"preempt"`, `"dispose"`), non-blocking action rewrite (`click` -> `confirm 4000`), `registerVerb`, `appendEntry` state replay, and zero-temp-file `.ts` / `.mjs` `/reload`.
+- **[05. Observability & Evaluation: Inspect the World, Not Self-Reports](./docs/05-observability-and-eval.md)**: Epoch-rooted `DuplexSpanRecord` traces, Chrome `motor_ack` receipts, detached `bus.tap` fault isolation, multi-domain reuse, and real Chromium DOM verification.
+- Reference: **[Agent Loop Reference](./docs/agent-loop.en.md)** · **[Glossary](./docs/GLOSSARY.md)** · **[Source Guide](./docs/SOURCES.md)**
+
+| Dimension | Phase Turn Loop (Claude Agent SDK) | Linear Event Flow (`pi-mono`) | Full-Duplex Stream Bus (`OpenWebSkydive`) |
+| :--- | :--- | :--- | :--- |
+| **Live Ingress & Progress** | Outer `while (true)` turn loop; between-turn attachments | `turn_start -> toolcall_end -> turn_end` sequence | Concurrent percept stream + 3 modes (`coSpeak` parallel, `steer` `epoch++`, `followUp` on `isQuiescent`) |
+| **Action Wire & Parsing** | JSON `tool_use` blocks (waits for closing `}` before dispatch) | Waits for `toolcall_end` (`113 tok` for 5 actions) | Streaming line DSL (**`28 tok` · `-75.2%`**) + per-char `begin / delta / ready` (pre-`\n` cursor flight) |
+| **Guardrails & Hooks** | `PreToolUse` / `canUseTool` can `await` human approval | `pi.on("tool_call")` can `await` a prompt | Sync **`bus.on(...)` forbids `await`**: `on("action")` rewrites `click` into `confirm 4000` and skips `execute` |
+| **Context, Memory & State** | Prompt cache + `<system-reminder>` + `CLAUDE.md` + `AutoCompact` | `SOUL.md` + session JSONL + `MEMORY.md` | Speech-warmed `KV` + single-call `on("payload")` + `VFS` files + zero-token `appendEntry` journal |
+| **Cancel, Reload & Taps** | `maxTurns` / `AbortController` + OTel traces | Turn `AbortSignal` + `Agent.subscribe()` | **`epoch++` stale drop** + `DisplayFrameFence` + `generation++` `/reload` + fault-isolated `tap` |
 
 ### 30-Line `DuplexBus` Example
 
