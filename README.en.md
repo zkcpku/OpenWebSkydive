@@ -80,11 +80,12 @@ Mirroring `pi-mono`'s split between `@mariozechner/pi-agent-core` and `@mariozec
 - **Concurrent Sensory-Motor Bus (`S_in(t) ∥ S_out(t)`)**: Replaces the outer `while (hasToolCalls)` turn switcher.
 - **Prefix-Streaming Verb DSL, 1-Token Harmonic Short-Verbs & `O(1)` Parser**: `-75.2%` BPE tokens (`4.0x` decode speedup: `28 tok` vs `113 tok` on `Qwen3-VL-4B` BPE across 5 core actions, and `4 tok` vs `22 tok` before first typed CJK character), parsed at **`0.65 µs/line` (`1.53M lines/s`)** on hot harmonic verbs (`m`/`c`/`t`/`s`/`.`) with pre-newline cursor `begin` flight and `LiveTyping` `delta` streaming.
 - **Time-Tiered Non-Blocking Extension Primitives**:
-  - `bus.onPercept` (`< 1 ms` sync afferent filter): vault shielding, FNV-1a frame deduplication, homophone repair, `0 ms` voice barge-in reflex.
-  - `bus.onImpulse` (`< 0.1 ms` zero-`await` efferent valve; runtime rejects `Promise` returns): **Action Transmutation** rewrites risky instantaneous `click` commands into temporal `confirm 4000 X,Y` visual countdowns without stalling token decoding.
+  - `bus.onPercept` (`< 1 ms` sync afferent filter): vault shielding, FNV-1a frame deduplication, homophone repair, `0 ms` voice barge-in reflex, and zero-turn domain-triggered verb unmasking (`deferred-verbs-extension.ts`).
+  - `bus.onImpulse` (`< 0.1 ms` zero-`await` efferent valve; `Promise` throws `TypeError`, runtime faults fail-closed per-action): **Action Transmutation** rewrites risky instantaneous `click` commands into temporal `confirm 4000 X,Y` visual countdowns without stalling token decoding.
   - `bus.tap` (microtask-detached observer): zero-backpressure telemetry & logging isolated from the real-time path.
-  - `bus.registerVerb`: extends the parser, system prompt, and EBNF grammar in ~8 tokens, supporting **bidirectional sensory-motor execution** (`ctx.emitDsl(...)` onto `S_out(t)` + `feedback` onto `S_in(t)`, both guarded by **Monotonic Causal Epoch** fencing).
-- **Gateway + Browser MV3 `/extensions` & `/reload`**: Auto-discovers `.openskydive/extensions/*.mjs` or `-e <path>` with `POST /api/extensions/reload` on the Gateway, and supports interactive `/extensions` & `/reload` slash commands directly inside the Chrome MV3 SidePanel (`pnpm demo:duplex`, `pnpm eval:duplex-live`).
+  - `bus.registerVerb` / `ctx.registerVerb`: extends the parser, system prompt, and EBNF grammar in ~8 tokens with `executionMode: "parallel" | "sequential"`, `0 ms` `ctx.signal: AbortSignal`, and **bidirectional sensory-motor execution** (`ctx.emitDsl(...)` + `feedback`).
+  - `bus.setActiveVerbs`, `bus.onCompact` (`/compact`), `bus.onDispose`, & `bus.registerProvider`: zero-blocking EBNF logit masking, sliding-window state carry-over, LIFO teardown, and pluggable full-duplex model adapters.
+- **Native `.ts` / `.mjs` Loader + Dual Monotonic Fencing (`epoch` × `generation`)**: Auto-discovers `~/.openskydive/extensions`, `.openskydive/extensions`, or `-e ./ext.ts` with zero temp files, plus live `/extensions`, `/guide`, `/compact`, & `/reload` across Gateway, MCP, and Chrome MV3 SidePanel (`pnpm demo:duplex`, `pnpm eval:duplex-live`).
 
 ---
 

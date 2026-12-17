@@ -47,12 +47,20 @@ export function frameDedupeExtension(): DuplexExtension {
   return defineDuplexExtension((bus) => {
     bus.name("core:frame-dedupe");
     let lastFingerprint = 0;
+    let lastUrl: string | undefined;
+    let lastUiGrounding: string | undefined;
 
     bus.onPercept((percept, ctx) => {
       if (percept.kind !== "frame") return percept;
       const fp = computeFastFrameFingerprint(percept.jpegBase64);
-      const deduped = fp !== 0 && fp === lastFingerprint;
+      const deduped =
+        fp !== 0 &&
+        fp === lastFingerprint &&
+        percept.url === lastUrl &&
+        percept.uiGrounding === lastUiGrounding;
       lastFingerprint = fp;
+      lastUrl = percept.url;
+      lastUiGrounding = percept.uiGrounding;
       ctx.timing.onFrameCaptured(deduped);
       return {
         ...percept,

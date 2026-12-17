@@ -36,6 +36,20 @@ export class DisplayFrameFence {
   }
 
   /**
+   * Monotonically synchronizes `tabGeneration` to an observed upstream tab generation
+   * (e.g. on initial frame ingest after reconnect or multi-tab jumps).
+   */
+  syncTabGeneration(targetGeneration: number, latestTimestampMs?: number): number {
+    if (targetGeneration > this.currentTabGeneration) {
+      this.currentTabGeneration = targetGeneration;
+      if (latestTimestampMs !== undefined) {
+        this.retireUpTo(latestTimestampMs);
+      }
+    }
+    return this.currentTabGeneration;
+  }
+
+  /**
    * Returns `{ stale: false }` if the command's grounding frame is still causally valid,
    * or `{ stale: true, reason }` matching Skydive's stale-frame rejection semantics.
    */

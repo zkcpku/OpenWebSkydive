@@ -1102,6 +1102,7 @@ async def handle_ws_client(ws: Any, engine: LocalMlxOmniEngine) -> None:
                     if next_inst != sess.instructions:
                         sess.instructions = next_inst
                         sess.warmed_turn_seq = -1
+                        sess.prompt_cache_state = PromptCacheState()
                 mods = s_cfg.get("output_modalities") or s_cfg.get("modalities") or []
                 sess.audio_output = "audio" in mods
                 strategy = s_cfg.get("speech_strategy", "co-speech")

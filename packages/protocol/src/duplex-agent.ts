@@ -781,8 +781,11 @@ export class DuplexAgent {
 
     switch (current.kind) {
       case "frame":
-        if (this.currentFrame && current.tabGeneration > this.currentFrame.tabGeneration) {
-          this.fence.advanceTabGeneration(current.captureTs);
+        if (current.tabGeneration > this.fence.tabGeneration) {
+          this.fence.syncTabGeneration(
+            current.tabGeneration,
+            this.currentFrame ? current.captureTs : undefined
+          );
         }
         this.currentFrame = current;
         this.parser.updateContext({

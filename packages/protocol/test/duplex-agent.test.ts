@@ -6,6 +6,7 @@ import {
   StreamingDslParser,
   createStandardDuplexExtensions,
   defineDuplexExtension,
+  frameDedupeExtension,
   guardianValveExtension,
   parseDslLine,
   type DuplexPercept,
@@ -944,9 +945,61 @@ test("DuplexAgent live DuplexHookContext getters, fail-closed onImpulse isolatio
   assert.deepEqual(disposed, ["return", "hook"]);
 });
 
+test("DuplexAgent syncs initial tabGeneration > 1 and frameDedupeExtension preserves SPA uiGrounding changes", () => {
+  const agent = new DuplexAgent({
+    extensions: [frameDedupeExtension()],
+  });
 
+  // 1. First frame arrives at tabGeneration=4 (e.g. reconnect after multi-tab switches)
+  const f1 = agent.ingestPercept({
+    kind: "frame",
+    frameSeq: 1,
+    captureTs: 2000,
+    tabGeneration: 4,
+    width: 1280,
+    height: 800,
+    jpegBase64: "SAME_JPEG_BYTES_AAAA",
+    url: "https://bbs.hupu.com/",
+    uiGrounding: '[nav] "首页" @(40,23)',
+  });
+  assert.equal(f1.accepted, true);
+  assert.equal(agent.fence.tabGeneration, 4);
 
+  // Stale tabGeneration=1 actions must be fenced immediately
+  const staleFeed = agent.feedTokens("click 40,23\n", {
+    groundingCaptureTs: 2000,
+    tabGeneration: 1,
+  });
+  assert.equal(staleFeed.updates.length, 0);
+  assert.equal(staleFeed.blocked.length, 1);
 
+  // 2. Identical frame + identical url/uiGrounding -> marked deduped=true
+  const f2 = agent.ingestPercept({
+    kind: "frame",
+    frameSeq: 2,
+    captureTs: 2050,
+    tabGeneration: 4,
+    width: 1280,
+    height: 800,
+    jpegBase64: "SAME_JPEG_BYTES_AAAA",
+    url: "https://bbs.hupu.com/",
+    uiGrounding: '[nav] "首页" @(40,23)',
+  });
+  assert.equal(f2.percept?.kind === "frame" ? f2.percept.deduped : undefined, true);
 
+  // 3. Same JPEG sample bytes, but SPA board/uiGrounding changed -> must NOT be deduped!
+  const f3 = agent.ingestPercept({
+    kind: "frame",
+    frameSeq: 3,
+    captureTs: 2100,
+    tabGeneration: 4,
+    width: 1280,
+    height: 800,
+    jpegBase64: "SAME_JPEG_BYTES_AAAA",
+    url: "https://bbs.hupu.com/lol",
+    uiGrounding: '[nav] "英雄联盟" @(149,23)',
+  });
+  assert.equal(f3.percept?.kind === "frame" ? f3.percept.deduped : undefined, false);
 
-
+  agent.dispose();
+});

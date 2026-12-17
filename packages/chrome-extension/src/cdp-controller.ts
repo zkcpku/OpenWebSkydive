@@ -106,6 +106,10 @@ export class CdpTabController {
   private lastFrameFingerprint = 0;
   private latestFrameImageSize = { width: 1280, height: 800 };
   private latestCssViewport = { width: 1280, height: 800 };
+  private frameSpaceByCaptureTs = new Map<
+    number,
+    { imgW: number; imgH: number; cssW: number; cssH: number }
+  >();
   private cursorCss: Point2D = { x: 240, y: 200 };
   private lastDispatchedMouseCss: Point2D | null = null;
   private cursorPreset: CursorSpeedPreset = "balanced";
@@ -131,6 +135,7 @@ export class CdpTabController {
   private lastUiGroundingWallMs = 0;
   private uiGroundingInFlight = false;
   private cachedDpr = 1;
+  private cachedDomViewport: { width: number; height: number } | null = null;
   private activeTaskBadgeText: string | null = null;
   private emitToPanel: (evt: BgToPanelEvent) => void;
 
@@ -386,6 +391,10 @@ export class CdpTabController {
         }
       }
       this.attachedTabId = targetTabId;
+      this.cachedUiGrounding = "";
+      this.cachedDomViewport = null;
+      this.uiGroundingInFlight = false;
+      this.lastFrameFingerprint = 0;
       this.sessionStartMonoMs = Date.now();
     }
 
@@ -454,12 +463,22 @@ export class CdpTabController {
 
   private async startScreencastAndWarmup(): Promise<void> {
     if (!this.attachedTabId) return;
-    const metrics = await this.sendCdp<any>("Page.getLayoutMetrics").catch(() => null);
+    const [metrics] = await Promise.all([
+      this.sendCdp<any>("Page.getLayoutMetrics").catch(() => null),
+      this.refreshTabCache(),
+      this.refreshUiGrounding(true),
+    ]);
     const cssW = Math.round(
-      metrics?.cssVisualViewport?.clientWidth || metrics?.cssLayoutViewport?.clientWidth || 1280
+      this.cachedDomViewport?.width ||
+        metrics?.cssLayoutViewport?.clientWidth ||
+        metrics?.cssVisualViewport?.clientWidth ||
+        1280
     );
     const cssH = Math.round(
-      metrics?.cssVisualViewport?.clientHeight || metrics?.cssLayoutViewport?.clientHeight || 800
+      this.cachedDomViewport?.height ||
+        metrics?.cssLayoutViewport?.clientHeight ||
+        metrics?.cssVisualViewport?.clientHeight ||
+        800
     );
     this.latestCssViewport = { width: cssW, height: cssH };
 
@@ -498,17 +517,19 @@ export class CdpTabController {
       const [metrics] = await Promise.all([
         this.sendCdp<any>("Page.getLayoutMetrics"),
         this.refreshTabCache(),
-        this.refreshUiGrounding(),
+        this.refreshUiGrounding(true),
       ]);
 
       const cssW = Math.round(
-        metrics?.cssVisualViewport?.clientWidth ||
+        this.cachedDomViewport?.width ||
           metrics?.cssLayoutViewport?.clientWidth ||
+          metrics?.cssVisualViewport?.clientWidth ||
           1280
       );
       const cssH = Math.round(
-        metrics?.cssVisualViewport?.clientHeight ||
+        this.cachedDomViewport?.height ||
           metrics?.cssLayoutViewport?.clientHeight ||
+          metrics?.cssVisualViewport?.clientHeight ||
           800
       );
       this.latestCssViewport = { width: cssW, height: cssH };
@@ -535,11 +556,13 @@ export class CdpTabController {
       this.frameSeq += 1;
       const fp = computeFastFrameFingerprint(shot.data);
       this.lastFrameFingerprint = fp;
+      const warmupCaptureTs = Date.now();
+      this.recordFrameSpace(warmupCaptureTs, dims.width, dims.height, cssW, cssH);
 
       this.emitToPanel({
         type: "panel.screencastFrame",
         frameSeq: this.frameSeq,
-        captureTs: Date.now(),
+        captureTs: warmupCaptureTs,
         tabGeneration: this.fence.tabGeneration,
         width: dims.width,
         height: dims.height,
@@ -570,8 +593,12 @@ export class CdpTabController {
 
     const data = params.data as string;
     const meta = params.metadata ?? {};
-    const cssW = Math.round(meta.deviceWidth || this.latestCssViewport.width);
-    const cssH = Math.round(meta.deviceHeight || this.latestCssViewport.height);
+    const cssW = Math.round(
+      this.cachedDomViewport?.width || meta.deviceWidth || this.latestCssViewport.width
+    );
+    const cssH = Math.round(
+      this.cachedDomViewport?.height || meta.deviceHeight || this.latestCssViewport.height
+    );
     this.latestCssViewport = { width: cssW, height: cssH };
 
     const dims = readJpegDimensions(data) ?? { width: cssW, height: cssH };
@@ -591,6 +618,7 @@ export class CdpTabController {
     // Guard against monotonic vs wall clock skew in Chromium screencast metadata
     const normalizedCaptureTs =
       Math.abs(Date.now() - captureTs) < 60_000 ? captureTs : Date.now();
+    this.recordFrameSpace(normalizedCaptureTs, dims.width, dims.height, cssW, cssH);
 
     this.emitToPanel({
       type: "panel.screencastFrame",
@@ -618,12 +646,16 @@ export class CdpTabController {
    * numbered `#1, #2...` in visual reading order with exact visible-text click coordinates) so
    * dense portals like `hupu.com` / `zhihu.com` / `github.com` never truncate main-body posts!
    */
-  private async refreshUiGrounding(): Promise<void> {
-    if (!this.attachedTabId || this.uiGroundingInFlight) return;
+  private async refreshUiGrounding(force = false): Promise<void> {
+    const targetTabId = this.attachedTabId;
+    if (!targetTabId || (this.uiGroundingInFlight && !force)) return;
     this.uiGroundingInFlight = true;
     this.lastUiGroundingWallMs = Date.now();
     try {
-      const res = await this.sendCdp<{ result?: { value?: { text?: string; dpr?: number } } }>("Runtime.evaluate", {
+      const res = await (chrome.debugger.sendCommand(
+        { tabId: targetTabId },
+        "Runtime.evaluate",
+        {
         returnByValue: true,
         expression: `(() => {
           const vw = Math.max(1, window.innerWidth);
@@ -864,33 +896,62 @@ export class CdpTabController {
               out.push("[" + b.role + "] \\"" + b.name + "\\" " + b.suffix.trim());
             }
           }
-          return { text: out.join("\\n"), dpr: window.devicePixelRatio || 1 };
+          return { text: out.join("\\n"), dpr: window.devicePixelRatio || 1, vw, vh };
         })()`,
-      });
+      }) as Promise<{ result?: { value?: { text?: string; dpr?: number; vw?: number; vh?: number } } }>);
+      if (this.attachedTabId !== targetTabId) return;
       const val = res?.result?.value;
       if (val && typeof val.text === "string") {
         this.cachedUiGrounding = val.text;
         if (typeof val.dpr === "number" && val.dpr > 0) {
           this.cachedDpr = val.dpr;
         }
+        if (typeof val.vw === "number" && val.vw > 0 && typeof val.vh === "number" && val.vh > 0) {
+          this.cachedDomViewport = { width: Math.round(val.vw), height: Math.round(val.vh) };
+        }
       }
     } catch {
       // Ignore transient navigation errors
     } finally {
-      this.uiGroundingInFlight = false;
+      if (this.attachedTabId === targetTabId) {
+        this.uiGroundingInFlight = false;
+      }
+    }
+  }
+
+  private recordFrameSpace(
+    captureTs: number,
+    imgW: number,
+    imgH: number,
+    cssW: number,
+    cssH: number
+  ): void {
+    this.frameSpaceByCaptureTs.set(captureTs, { imgW, imgH, cssW, cssH });
+    if (this.frameSpaceByCaptureTs.size > 48) {
+      const oldestKey = this.frameSpaceByCaptureTs.keys().next().value;
+      if (oldestKey !== undefined) {
+        this.frameSpaceByCaptureTs.delete(oldestKey);
+      }
     }
   }
 
   /**
    * Maps image-pixel coordinates from the screencast JPEG frame space
    * into exact CSS viewport points expected by `Input.dispatchMouseEvent` and DOM overlays.
+   * Binds to `captureTs`'s exact `{ imgW, imgH, cssW, cssH }` when available so cross-frame
+   * DPR/scale transitions never skew coordinates in flight.
    */
-  private imageToCssPoint(imgX: number, imgY: number): Point2D {
-    const scaleX = this.latestCssViewport.width / Math.max(1, this.latestFrameImageSize.width);
-    const scaleY = this.latestCssViewport.height / Math.max(1, this.latestFrameImageSize.height);
+  private imageToCssPoint(imgX: number, imgY: number, captureTs?: number): Point2D {
+    const bound = captureTs !== undefined ? this.frameSpaceByCaptureTs.get(captureTs) : undefined;
+    const cssW = bound?.cssW ?? this.latestCssViewport.width;
+    const cssH = bound?.cssH ?? this.latestCssViewport.height;
+    const imgW = bound?.imgW ?? this.latestFrameImageSize.width;
+    const imgH = bound?.imgH ?? this.latestFrameImageSize.height;
+    const scaleX = cssW / Math.max(1, imgW);
+    const scaleY = cssH / Math.max(1, imgH);
     return {
-      x: Math.max(0, Math.min(this.latestCssViewport.width - 1, Math.round(imgX * scaleX))),
-      y: Math.max(0, Math.min(this.latestCssViewport.height - 1, Math.round(imgY * scaleY))),
+      x: Math.max(0, Math.min(cssW - 1, Math.round(imgX * scaleX))),
+      y: Math.max(0, Math.min(cssH - 1, Math.round(imgY * scaleY))),
     };
   }
 
@@ -987,7 +1048,11 @@ export class CdpTabController {
     for (const upd of updates) {
       if (upd.op === "begin" && upd.previewTarget && !readyIdsInBatch.has(upd.id)) {
         if (!this.fence.check(upd.inputFrameCaptureTs, upd.tabGeneration).stale) {
-          const cssPt = this.imageToCssPoint(upd.previewTarget.x, upd.previewTarget.y);
+          const cssPt = this.imageToCssPoint(
+            upd.previewTarget.x,
+            upd.previewTarget.y,
+            upd.inputFrameCaptureTs
+          );
           this.sendOverlay({
             type: "overlay.cursorMove",
             x: cssPt.x,
@@ -1072,7 +1137,9 @@ export class CdpTabController {
           this.queueLiveTypingDelta(upd.typingDelta, epoch);
         }
         if (upd.inkPointsDelta && upd.inkPointsDelta.length > 0) {
-          const cssPts = upd.inkPointsDelta.map((p) => this.imageToCssPoint(p.x, p.y));
+          const cssPts = upd.inkPointsDelta.map((p) =>
+            this.imageToCssPoint(p.x, p.y, upd.inputFrameCaptureTs)
+          );
           this.sendOverlay({ type: "overlay.inkDelta", id: upd.id, points: cssPts });
         }
         continue;
@@ -1181,7 +1248,7 @@ export class CdpTabController {
               x: Math.max(0, Math.min(this.latestCssViewport.width - 1, this.cursorCss.x + cmd.x)),
               y: Math.max(0, Math.min(this.latestCssViewport.height - 1, this.cursorCss.y + cmd.y)),
             }
-          : this.imageToCssPoint(cmd.x, cmd.y);
+          : this.imageToCssPoint(cmd.x, cmd.y, captureTs);
         const dist = Math.hypot(dest.x - this.cursorCss.x, dest.y - this.cursorCss.y);
         const dur = computePointerMoveDurationMs(dist, cmd.speed, this.cursorPreset);
 
@@ -1218,7 +1285,7 @@ export class CdpTabController {
       case "click": {
         const target =
           cmd.x !== undefined && cmd.y !== undefined
-            ? this.imageToCssPoint(cmd.x, cmd.y)
+            ? this.imageToCssPoint(cmd.x, cmd.y, captureTs)
             : this.cursorCss;
         this.cursorCss = target;
 
@@ -1356,7 +1423,7 @@ export class CdpTabController {
       }
 
       case "drag": {
-        const pts = cmd.waypoints.map((p) => this.imageToCssPoint(p.x, p.y));
+        const pts = cmd.waypoints.map((p) => this.imageToCssPoint(p.x, p.y, captureTs));
         const start = pts[0];
         this.cursorCss = start;
         await this.sendOverlaySync({
@@ -1427,7 +1494,7 @@ export class CdpTabController {
         const vh = Math.max(1, this.latestCssViewport.height);
         let target: Point2D;
         if (cmd.x !== undefined && cmd.y !== undefined) {
-          target = this.imageToCssPoint(cmd.x, cmd.y);
+          target = this.imageToCssPoint(cmd.x, cmd.y, captureTs);
           this.cursorCss = target;
         } else if (
           this.cursorCss.y < 120 ||
@@ -1602,7 +1669,7 @@ export class CdpTabController {
       }
 
       case "select": {
-        const target = this.imageToCssPoint(cmd.x, cmd.y);
+        const target = this.imageToCssPoint(cmd.x, cmd.y, captureTs);
         this.cursorCss = target;
         this.sendOverlay({ type: "overlay.aiLease", scope: "mouseButton", target, durationMs: 360 });
         this.sendOverlay({ type: "overlay.cursorMove", x: target.x, y: target.y, durationMs: 0 });
@@ -1772,7 +1839,7 @@ export class CdpTabController {
       }
 
       case "confirm": {
-        const cssPt = this.imageToCssPoint(cmd.x, cmd.y);
+        const cssPt = this.imageToCssPoint(cmd.x, cmd.y, captureTs);
         const approved = await new Promise<boolean>((resolve) => {
           this.pendingConfirms.set(id, resolve);
           this.sendOverlay({
@@ -1829,8 +1896,8 @@ export class CdpTabController {
 
       case "platter":
       case "box": {
-        const p1 = this.imageToCssPoint(cmd.x1, cmd.y1);
-        const p2 = this.imageToCssPoint(cmd.x2, cmd.y2);
+        const p1 = this.imageToCssPoint(cmd.x1, cmd.y1, captureTs);
+        const p2 = this.imageToCssPoint(cmd.x2, cmd.y2, captureTs);
         this.sendOverlay({
           type: "overlay.drawCommand",
           id,
@@ -1841,8 +1908,11 @@ export class CdpTabController {
 
       case "circle":
       case "arc": {
-        const c = this.imageToCssPoint(cmd.cx, cmd.cy);
-        const scale = this.latestCssViewport.width / Math.max(1, this.latestFrameImageSize.width);
+        const c = this.imageToCssPoint(cmd.cx, cmd.cy, captureTs);
+        const bound = this.frameSpaceByCaptureTs.get(captureTs);
+        const scale =
+          (bound?.cssW ?? this.latestCssViewport.width) /
+          Math.max(1, bound?.imgW ?? this.latestFrameImageSize.width);
         this.sendOverlay({
           type: "overlay.drawCommand",
           id,
@@ -1853,7 +1923,7 @@ export class CdpTabController {
 
       case "line":
       case "ink": {
-        const pts = cmd.points.map((p) => this.imageToCssPoint(p.x, p.y));
+        const pts = cmd.points.map((p) => this.imageToCssPoint(p.x, p.y, captureTs));
         this.sendOverlay({
           type: "overlay.drawCommand",
           id,
@@ -1863,7 +1933,7 @@ export class CdpTabController {
       }
 
       case "label": {
-        const pt = this.imageToCssPoint(cmd.x, cmd.y);
+        const pt = this.imageToCssPoint(cmd.x, cmd.y, captureTs);
         this.sendOverlay({
           type: "overlay.drawCommand",
           id,
@@ -1879,7 +1949,7 @@ export class CdpTabController {
 
       case "custom": {
         if (cmd.previewTarget) {
-          const dest = this.imageToCssPoint(cmd.previewTarget.x, cmd.previewTarget.y);
+          const dest = this.imageToCssPoint(cmd.previewTarget.x, cmd.previewTarget.y, captureTs);
           this.cursorCss = dest;
           this.sendOverlay({
             type: "overlay.cursorMove",

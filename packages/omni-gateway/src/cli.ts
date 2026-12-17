@@ -33,7 +33,7 @@ if (subcmd === "mcp") {
 } else if (subcmd === "run") {
   const workflowPath = args[1];
   if (!workflowPath) {
-    console.error("Usage: openskydive-gateway run <workflow.yaml|json> [--port 8787] [--output report.json] [-e ext.mjs]");
+    console.error("Usage: openskydive-gateway run <workflow.yaml|json> [--port 8787] [--output report.json] [-e ext.ts|ext.mjs]");
     process.exit(1);
   }
 
@@ -92,7 +92,7 @@ if (subcmd === "mcp") {
       `  2. gemini-live       -> Direct BidiGenerateContent WebSocket\n` +
       `  3. openai-compat-sse -> Local vLLM / SGLang / Ollama (/v1/chat/completions)\n` +
       `  4. dashscope-omni    -> Qwen-Omni-Realtime WebSocket\n` +
-      `  5. Duplex Extensions -> openskydive-gateway -e ./examples/extensions/pin-compare-extension.mjs\n` +
+      `  5. Duplex Extensions -> openskydive-gateway -e ./examples/extensions/deferred-verbs-extension.ts\n` +
       `  6. Hot-Reload Exts   -> curl -X POST http://${host}:${handle.port}/api/extensions/reload\n` +
       `  7. CLI YAML Runner   -> openskydive-gateway run examples/expense-workflow.yaml\n` +
       `  8. MCP Stdio Server  -> openskydive-gateway mcp --port 8787`

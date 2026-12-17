@@ -118,6 +118,7 @@ export class BrowserOmniRuntime {
   private lastUnconsumedAudioSince = 0;
   private lastInjectedFrameSeq = -1;
   private lastVideoInjectWallMs = 0;
+  private lastInjectedUiGrounding = "";
   private lastGeminiGrounding = "";
   private vllmChunkPeriodMs = 1000;
   private vllmSupportsTextAppend = false;
@@ -322,6 +323,23 @@ export class BrowserOmniRuntime {
     // Initialize zero-Node-dep DuplexAgent kernel for Direct Browser Mode
     this.kernel.dispose();
     this.kernel = this.createDirectKernel(vpW, vpH);
+    if (this.latestFrame) {
+      this.kernel.ingestPercept({
+        kind: "frame",
+        frameSeq: this.latestFrame.frameSeq,
+        captureTs: this.latestFrame.captureTs,
+        tabGeneration: this.latestFrame.tabGeneration,
+        width: this.latestFrame.width,
+        height: this.latestFrame.height,
+        jpegBase64: this.latestFrame.jpegBase64,
+        url: this.latestFrame.url,
+        title: this.latestFrame.title,
+        incognito: this.latestFrame.incognito,
+        openTabs: this.latestFrame.openTabs,
+        uiGrounding: this.latestFrame.uiGrounding,
+        deduped: false,
+      });
+    }
 
     const systemPrompt = this.kernel.buildSystemPrompt({
       viewportWidth: vpW,
@@ -864,7 +882,9 @@ export class BrowserOmniRuntime {
       res.percept.deduped &&
       this.latestFrame &&
       this.latestFrame.width === effectiveFrame.width &&
-      this.latestFrame.height === effectiveFrame.height
+      this.latestFrame.height === effectiveFrame.height &&
+      this.latestFrame.url === effectiveFrame.url &&
+      this.latestFrame.uiGrounding === effectiveFrame.uiGrounding
     ) {
       // Refresh causal capture timestamp while keeping frameSeq stable so vllm-omni skips duplicate ViT prefill!
       this.latestFrame = { ...this.latestFrame, captureTs: effectiveFrame.captureTs };
@@ -875,15 +895,19 @@ export class BrowserOmniRuntime {
 
     // Skydive `LauncherVideo` / `warmupPicture` idle prewarm: stream changed frames while silent
     // so local MLX-Omni pre-warms ViT + System-Prompt KV BEFORE the user speaks a single word!
+    const groundingChanged =
+      Boolean(effectiveFrame.uiGrounding) &&
+      effectiveFrame.uiGrounding !== this.lastInjectedUiGrounding;
     if (
       this.opts.mode === "direct-vllm-omni" &&
       this.vllmSupportsIdleImagePrewarm &&
       this.directVllmWs?.readyState === WebSocket.OPEN &&
       this.turnStartWallMs === 0 &&
-      Date.now() - this.lastVideoInjectWallMs >= 200
+      (groundingChanged || Date.now() - this.lastVideoInjectWallMs >= 200)
     ) {
       this.lastInjectedFrameSeq = effectiveFrame.frameSeq;
       this.lastVideoInjectWallMs = Date.now();
+      this.lastInjectedUiGrounding = effectiveFrame.uiGrounding ?? "";
       this.directVllmWs.send(
         JSON.stringify({
           type: "input_audio_buffer.append",
