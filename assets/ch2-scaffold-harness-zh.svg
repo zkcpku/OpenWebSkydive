@@ -1,0 +1,121 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 980 346" width="980" height="346">
+  <defs>
+    <style>
+      .bg { fill: #0d1117; }
+      .p-hd { fill: #131820; stroke: #30363d; stroke-width: 1.2; }
+      .p-fd { fill: #101823; stroke: #2f81f7; stroke-width: 1.3; }
+
+      .c-muted { fill: #1b222c; stroke: #484f58; stroke-width: 1.15; }
+      .c-slate { fill: #161f2b; stroke: #388bfd; stroke-width: 1.15; }
+      .c-blue  { fill: #13253e; stroke: #388bfd; stroke-width: 1.25; }
+      .c-purp  { fill: #211936; stroke: #a371f7; stroke-width: 1.25; }
+      .c-amb   { fill: #2b2013; stroke: #d29922; stroke-width: 1.25; }
+      .c-grn   { fill: #12281f; stroke: #2ea043; stroke-width: 1.25; }
+      .c-rose  { fill: #2b1820; stroke: #f85149; stroke-width: 1.25; }
+      .c-sky   { fill: #112834; stroke: #39c5cf; stroke-width: 1.25; }
+      .c-dash-a { fill: #221b13; stroke: #d29922; stroke-width: 1.25; stroke-dasharray: 5 3; }
+      .c-dash-b { fill: #111c2a; stroke: #58a6ff; stroke-width: 1.25; stroke-dasharray: 5 3; }
+      .c-dash-g { fill: #10231c; stroke: #3fb950; stroke-width: 1.25; stroke-dasharray: 5 3; }
+
+      .title { font: 600 15.5px -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei", sans-serif; fill: #e6edf3; }
+      .sub   { font: 400 11.2px -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei", sans-serif; fill: #8b949e; }
+      .h-hd  { font: 600 12px -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei", sans-serif; fill: #9ca3af; }
+      .h-fd  { font: 600 12px -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei", sans-serif; fill: #79c0ff; }
+
+      .bt    { font: 600 11.4px -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei", sans-serif; fill: #f0f6fc; text-anchor: middle; }
+      .bs    { font: 400 10px -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei", sans-serif; fill: #9ca3af; text-anchor: middle; }
+      .bm    { font: 500 9.8px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; fill: #a5d6ff; text-anchor: middle; }
+      .bmy   { font: 500 9.8px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; fill: #e3b341; text-anchor: middle; }
+      .bmg   { font: 500 9.8px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; fill: #56d364; text-anchor: middle; }
+      .bmr   { font: 600 9.8px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; fill: #ff7b72; text-anchor: middle; }
+
+      .tl    { font: 500 9.8px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; fill: #8b949e; }
+      .note  { font: 400 10.2px -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei", sans-serif; fill: #9ca3af; text-anchor: middle; }
+      .noteg { font: 500 10.2px -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei", sans-serif; fill: #56d364; text-anchor: middle; }
+    </style>
+    <marker id="ag" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="5.5" markerHeight="5.5" orient="auto-start-reverse">
+      <path d="M 0 1.5 L 8.5 5 L 0 8.5 z" fill="#8b949e" />
+    </marker>
+    <marker id="ab" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="5.5" markerHeight="5.5" orient="auto-start-reverse">
+      <path d="M 0 1.5 L 8.5 5 L 0 8.5 z" fill="#58a6ff" />
+    </marker>
+    <marker id="ay" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="5.5" markerHeight="5.5" orient="auto-start-reverse">
+      <path d="M 0 1.5 L 8.5 5 L 0 8.5 z" fill="#d29922" />
+    </marker>
+    <marker id="ar" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="5.5" markerHeight="5.5" orient="auto-start-reverse">
+      <path d="M 0 1.5 L 8.5 5 L 0 8.5 z" fill="#f85149" />
+    </marker>
+    <marker id="ak" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="5.5" markerHeight="5.5" orient="auto-start-reverse">
+      <path d="M 0 1.5 L 8.5 5 L 0 8.5 z" fill="#3fb950" />
+    </marker>
+  </defs>
+
+  <rect width="980" height="346" rx="12" class="bg" />
+  <text x="22" y="28" class="title">第 2 章对比：Agent Scaffold（脚手架）与 Harness（工作流）</text>
+  <text x="22" y="47" class="sub">两边都把通用底座与业务工作流拆开；全双工底座把扩展接口收敛为同步阀门、流式动词与热重载隔离</text>
+
+  <rect x="18" y="60" width="462" height="270" rx="9" class="p-hd" />
+  <text x="34" y="82" class="h-hd">半双工编码 Agent：插件目录与 Hook 驱动 Harness</text>
+
+  <rect x="500" y="60" width="462" height="270" rx="9" class="p-fd" />
+  <text x="516" y="82" class="h-fd">全双工 OpenWebSkydive：流式微内核与单文件热重载扩展</text>
+
+<rect x="38" y="96" width="422" height="86" rx="7" class="c-dash-a" />
+<text x="249" y="115" class="bt">Agent Harness（垂直工作流：以 AutoResearch 为例）</text>
+  <rect x="52" y="126" width="118" height="42" rx="6" class="c-muted" />
+  <text x="111" y="144" class="bt">/autoresearch</text>
+  <text x="111" y="159.5" class="bs">Skill 注入目标</text>
+  <line x1="170" y1="147" x2="188" y2="147" stroke="#d29922" stroke-width="1.5" marker-end="url(#ay)" />
+  <rect x="190" y="126" width="124" height="42" rx="6" class="c-muted" />
+  <text x="252" y="144" class="bt">RunExperiment</text>
+  <text x="252" y="159.5" class="bs">跑实验记 JSONL</text>
+  <line x1="314" y1="147" x2="332" y2="147" stroke="#d29922" stroke-width="1.5" marker-end="url(#ay)" />
+  <rect x="334" y="126" width="114" height="42" rx="6" class="c-rose" />
+  <text x="391" y="144" class="bt">Stop: exit 2</text>
+  <text x="391" y="159.5" class="bmr">拦截退出续跑</text>
+  <line x1="249" y1="206" x2="249" y2="184" stroke="#8b949e" stroke-width="1.5" marker-end="url(#ag)" />
+<text x="249" y="199" class="note">声明式组合底座能力</text>
+<rect x="38" y="208" width="422" height="108" rx="7" class="c-muted" />
+<text x="249" y="227" class="bt">Agent Scaffold（通用底座：六类声明式扩展点）</text>
+  <rect x="50" y="236" width="126" height="30" rx="6" class="c-slate" />
+  <text x="113" y="255" class="bt">Skill / Command</text>
+  <rect x="186" y="236" width="126" height="30" rx="6" class="c-slate" />
+  <text x="249" y="255" class="bt">Hook (20+ 点位)</text>
+  <rect x="322" y="236" width="126" height="30" rx="6" class="c-slate" />
+  <text x="385" y="255" class="bt">Subagent (.md)</text>
+  <rect x="50" y="274" width="126" height="30" rx="6" class="c-slate" />
+  <text x="113" y="293" class="bt">Tool (JSON Schema)</text>
+  <rect x="186" y="274" width="126" height="30" rx="6" class="c-slate" />
+  <text x="249" y="293" class="bt">Mode (Plan/Auto)</text>
+  <rect x="322" y="274" width="126" height="30" rx="6" class="c-slate" />
+  <text x="385" y="293" class="bt">Plugin (清单分发)</text>
+<rect x="520" y="96" width="422" height="86" rx="7" class="c-dash-g" />
+<text x="731" y="115" class="bt">Full-Duplex Harness（实时共览与高危护栏工作流）</text>
+  <rect x="534" y="126" width="118" height="42" rx="6" class="c-grn" />
+  <text x="593" y="144" class="bt">pin 比价扩展</text>
+  <text x="593" y="159.5" class="bmg">画圈 + 写 VFS</text>
+  <line x1="652" y1="147" x2="670" y2="147" stroke="#3fb950" stroke-width="1.5" marker-end="url(#ak)" />
+  <rect x="672" y="126" width="122" height="42" rx="6" class="c-blue" />
+  <text x="733" y="144" class="bt">/guide 领航</text>
+  <text x="733" y="159.5" class="bm">只读裁剪动词</text>
+  <line x1="794" y1="147" x2="812" y2="147" stroke="#d29922" stroke-width="1.5" marker-end="url(#ay)" />
+  <rect x="814" y="126" width="116" height="42" rx="6" class="c-amb" />
+  <text x="872" y="144" class="bt">confirm 4000</text>
+  <text x="872" y="159.5" class="bmy">同步改写确认环</text>
+  <line x1="731" y1="206" x2="731" y2="184" stroke="#58a6ff" stroke-width="1.5" marker-end="url(#ab)" />
+<text x="731" y="199" class="noteg">单文件 .ts/.mjs 热重载 (/reload · generation++)</text>
+<rect x="520" y="208" width="422" height="108" rx="7" class="c-blue" />
+<text x="731" y="227" class="bt">Full-Duplex Scaffold（duplex-core + protocol 微内核）</text>
+  <rect x="532" y="236" width="126" height="30" rx="6" class="c-purp" />
+  <text x="595" y="255" class="bt">registerVerb</text>
+  <rect x="668" y="236" width="126" height="30" rx="6" class="c-amb" />
+  <text x="731" y="255" class="bt">sync bus.on(...)</text>
+  <rect x="804" y="236" width="126" height="30" rx="6" class="c-sky" />
+  <text x="867" y="255" class="bt">async bus.tap(...)</text>
+  <rect x="532" y="274" width="126" height="30" rx="6" class="c-grn" />
+  <text x="595" y="293" class="bt">setActiveVerbs</text>
+  <rect x="668" y="274" width="126" height="30" rx="6" class="c-slate" />
+  <text x="731" y="293" class="bt">/command &amp; flag</text>
+  <rect x="804" y="274" width="126" height="30" rx="6" class="c-slate" />
+  <text x="867" y="293" class="bt">YAML Workflow</text>
+</svg>

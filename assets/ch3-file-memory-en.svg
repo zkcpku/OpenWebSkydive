@@ -1,0 +1,97 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 980 346" width="980" height="346">
+  <defs>
+    <style>
+      .bg { fill: #0d1117; }
+      .p-hd { fill: #131820; stroke: #30363d; stroke-width: 1.2; }
+      .p-fd { fill: #101823; stroke: #2f81f7; stroke-width: 1.3; }
+
+      .c-muted { fill: #1b222c; stroke: #484f58; stroke-width: 1.15; }
+      .c-slate { fill: #161f2b; stroke: #388bfd; stroke-width: 1.15; }
+      .c-blue  { fill: #13253e; stroke: #388bfd; stroke-width: 1.25; }
+      .c-purp  { fill: #211936; stroke: #a371f7; stroke-width: 1.25; }
+      .c-amb   { fill: #2b2013; stroke: #d29922; stroke-width: 1.25; }
+      .c-grn   { fill: #12281f; stroke: #2ea043; stroke-width: 1.25; }
+      .c-rose  { fill: #2b1820; stroke: #f85149; stroke-width: 1.25; }
+      .c-sky   { fill: #112834; stroke: #39c5cf; stroke-width: 1.25; }
+      .c-dash-a { fill: #221b13; stroke: #d29922; stroke-width: 1.25; stroke-dasharray: 5 3; }
+      .c-dash-b { fill: #111c2a; stroke: #58a6ff; stroke-width: 1.25; stroke-dasharray: 5 3; }
+      .c-dash-g { fill: #10231c; stroke: #3fb950; stroke-width: 1.25; stroke-dasharray: 5 3; }
+
+      .title { font: 600 15.5px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; fill: #e6edf3; }
+      .sub   { font: 400 11.2px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; fill: #8b949e; }
+      .h-hd  { font: 600 12px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; fill: #9ca3af; }
+      .h-fd  { font: 600 12px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; fill: #79c0ff; }
+
+      .bt    { font: 600 11.4px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; fill: #f0f6fc; text-anchor: middle; }
+      .bs    { font: 400 10px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; fill: #9ca3af; text-anchor: middle; }
+      .bm    { font: 500 9.8px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; fill: #a5d6ff; text-anchor: middle; }
+      .bmy   { font: 500 9.8px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; fill: #e3b341; text-anchor: middle; }
+      .bmg   { font: 500 9.8px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; fill: #56d364; text-anchor: middle; }
+      .bmr   { font: 600 9.8px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; fill: #ff7b72; text-anchor: middle; }
+
+      .tl    { font: 500 9.8px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; fill: #8b949e; }
+      .note  { font: 400 10.2px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; fill: #9ca3af; text-anchor: middle; }
+      .noteg { font: 500 10.2px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; fill: #56d364; text-anchor: middle; }
+    </style>
+    <marker id="ag" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="5.5" markerHeight="5.5" orient="auto-start-reverse">
+      <path d="M 0 1.5 L 8.5 5 L 0 8.5 z" fill="#8b949e" />
+    </marker>
+    <marker id="ab" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="5.5" markerHeight="5.5" orient="auto-start-reverse">
+      <path d="M 0 1.5 L 8.5 5 L 0 8.5 z" fill="#58a6ff" />
+    </marker>
+    <marker id="ay" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="5.5" markerHeight="5.5" orient="auto-start-reverse">
+      <path d="M 0 1.5 L 8.5 5 L 0 8.5 z" fill="#d29922" />
+    </marker>
+    <marker id="ar" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="5.5" markerHeight="5.5" orient="auto-start-reverse">
+      <path d="M 0 1.5 L 8.5 5 L 0 8.5 z" fill="#f85149" />
+    </marker>
+    <marker id="ak" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="5.5" markerHeight="5.5" orient="auto-start-reverse">
+      <path d="M 0 1.5 L 8.5 5 L 0 8.5 z" fill="#3fb950" />
+    </marker>
+  </defs>
+
+  <rect width="980" height="346" rx="12" class="bg" />
+  <text x="22" y="28" class="title">Chapter 3: File-Centric Memory vs. Three-Tier Stream State</text>
+  <text x="22" y="47" class="sub">Both use a concise AGENTS.md map; DuplexBus separates 1-call hints, VFS files &amp; zero-token replay journals</text>
+
+  <rect x="18" y="60" width="462" height="270" rx="9" class="p-hd" />
+  <text x="34" y="82" class="h-hd">Half-Duplex Code Agent: MEMORY.md Index &amp; Forked Extraction</text>
+
+  <rect x="500" y="60" width="462" height="270" rx="9" class="p-fd" />
+  <text x="516" y="82" class="h-fd">Full-Duplex OpenWebSkydive: VFS Truth + 0-Token Journal</text>
+
+  <rect x="38" y="96" width="204" height="52" rx="6" class="c-muted" />
+  <text x="140" y="119" class="bt">Repo Root AGENTS.md</text>
+  <text x="140" y="134.5" class="bm">~100-line TOC -&gt; docs/</text>
+  <rect x="256" y="96" width="204" height="52" rx="6" class="c-muted" />
+  <text x="358" y="119" class="bt">User Dir MEMORY.md</text>
+  <text x="358" y="134.5" class="bm">user · feedback · project · ref</text>
+  <line x1="140" y1="148" x2="140" y2="170" stroke="#8b949e" stroke-width="1.5" marker-end="url(#ag)" />
+  <line x1="358" y1="148" x2="358" y2="170" stroke="#8b949e" stroke-width="1.5" marker-end="url(#ag)" />
+  <rect x="38" y="172" width="422" height="46" rx="6" class="c-slate" />
+  <text x="249" y="192" class="bt">&lt;system-reminder&gt; Index + Sidecar Top-N Selection</text>
+  <text x="249" y="207.5" class="bs">Guides main agent to read topic Markdown files on demand</text>
+  <line x1="249" y1="218" x2="249" y2="240" stroke="#8b949e" stroke-width="1.5" marker-end="url(#ag)" />
+  <rect x="38" y="242" width="422" height="70" rx="6" class="c-purp" />
+  <text x="249" y="274" class="bt">Async Extraction: End-of-Turn Forked Subagent + AutoDream</text>
+  <text x="249" y="289.5" class="bs">Extracts &amp; consolidates memory files off the interactive turn</text>
+  <rect x="520" y="96" width="422" height="44" rx="6" class="c-blue" />
+  <text x="731" y="115" class="bt">Repo Root AGENTS.md (62-Line Map) -&gt; design.md · docs/</text>
+  <text x="731" y="130.5" class="bs">Repo rules stay in docs/; runtime state splits into 3 tiers</text>
+  <line x1="586" y1="140" x2="586" y2="162" stroke="#d29922" stroke-width="1.5" marker-end="url(#ay)" />
+  <line x1="731" y1="140" x2="731" y2="162" stroke="#3fb950" stroke-width="1.5" marker-end="url(#ak)" />
+  <line x1="876" y1="140" x2="876" y2="162" stroke="#58a6ff" stroke-width="1.5" marker-end="url(#ab)" />
+  <rect x="520" y="164" width="132" height="68" rx="6" class="c-amb" />
+  <text x="586" y="195" class="bt">on(&quot;payload&quot;)</text>
+  <text x="586" y="210.5" class="bmy">Mode hints</text>
+  <rect x="665" y="164" width="132" height="68" rx="6" class="c-grn" />
+  <text x="731" y="195" class="bt">In-Session VFS</text>
+  <text x="731" y="210.5" class="bmg">pins.md truth</text>
+  <rect x="810" y="164" width="132" height="68" rx="6" class="c-sky" />
+  <text x="876" y="195" class="bt">appendEntry</text>
+  <text x="876" y="210.5" class="bm">0-token JSONL</text>
+  <line x1="731" y1="232" x2="731" y2="252" stroke="#3fb950" stroke-width="1.5" marker-end="url(#ak)" />
+  <rect x="520" y="254" width="422" height="58" rx="6" class="c-grn" />
+  <text x="731" y="280" class="bt">Quiescent Consolidation (iff bus.isQuiescent === true)</text>
+  <text x="731" y="295.5" class="bs">Consolidates only after stream, parser &amp; slow verbs settle</text>
+</svg>

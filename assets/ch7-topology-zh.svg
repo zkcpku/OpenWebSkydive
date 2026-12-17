@@ -1,0 +1,101 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 980 346" width="980" height="346">
+  <defs>
+    <style>
+      .bg { fill: #0d1117; }
+      .p-hd { fill: #131820; stroke: #30363d; stroke-width: 1.2; }
+      .p-fd { fill: #101823; stroke: #2f81f7; stroke-width: 1.3; }
+
+      .c-muted { fill: #1b222c; stroke: #484f58; stroke-width: 1.15; }
+      .c-slate { fill: #161f2b; stroke: #388bfd; stroke-width: 1.15; }
+      .c-blue  { fill: #13253e; stroke: #388bfd; stroke-width: 1.25; }
+      .c-purp  { fill: #211936; stroke: #a371f7; stroke-width: 1.25; }
+      .c-amb   { fill: #2b2013; stroke: #d29922; stroke-width: 1.25; }
+      .c-grn   { fill: #12281f; stroke: #2ea043; stroke-width: 1.25; }
+      .c-rose  { fill: #2b1820; stroke: #f85149; stroke-width: 1.25; }
+      .c-sky   { fill: #112834; stroke: #39c5cf; stroke-width: 1.25; }
+      .c-dash-a { fill: #221b13; stroke: #d29922; stroke-width: 1.25; stroke-dasharray: 5 3; }
+      .c-dash-b { fill: #111c2a; stroke: #58a6ff; stroke-width: 1.25; stroke-dasharray: 5 3; }
+      .c-dash-g { fill: #10231c; stroke: #3fb950; stroke-width: 1.25; stroke-dasharray: 5 3; }
+
+      .title { font: 600 15.5px -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei", sans-serif; fill: #e6edf3; }
+      .sub   { font: 400 11.2px -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei", sans-serif; fill: #8b949e; }
+      .h-hd  { font: 600 12px -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei", sans-serif; fill: #9ca3af; }
+      .h-fd  { font: 600 12px -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei", sans-serif; fill: #79c0ff; }
+
+      .bt    { font: 600 11.4px -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei", sans-serif; fill: #f0f6fc; text-anchor: middle; }
+      .bs    { font: 400 10px -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei", sans-serif; fill: #9ca3af; text-anchor: middle; }
+      .bm    { font: 500 9.8px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; fill: #a5d6ff; text-anchor: middle; }
+      .bmy   { font: 500 9.8px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; fill: #e3b341; text-anchor: middle; }
+      .bmg   { font: 500 9.8px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; fill: #56d364; text-anchor: middle; }
+      .bmr   { font: 600 9.8px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; fill: #ff7b72; text-anchor: middle; }
+
+      .tl    { font: 500 9.8px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; fill: #8b949e; }
+      .note  { font: 400 10.2px -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei", sans-serif; fill: #9ca3af; text-anchor: middle; }
+      .noteg { font: 500 10.2px -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei", sans-serif; fill: #56d364; text-anchor: middle; }
+    </style>
+    <marker id="ag" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="5.5" markerHeight="5.5" orient="auto-start-reverse">
+      <path d="M 0 1.5 L 8.5 5 L 0 8.5 z" fill="#8b949e" />
+    </marker>
+    <marker id="ab" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="5.5" markerHeight="5.5" orient="auto-start-reverse">
+      <path d="M 0 1.5 L 8.5 5 L 0 8.5 z" fill="#58a6ff" />
+    </marker>
+    <marker id="ay" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="5.5" markerHeight="5.5" orient="auto-start-reverse">
+      <path d="M 0 1.5 L 8.5 5 L 0 8.5 z" fill="#d29922" />
+    </marker>
+    <marker id="ar" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="5.5" markerHeight="5.5" orient="auto-start-reverse">
+      <path d="M 0 1.5 L 8.5 5 L 0 8.5 z" fill="#f85149" />
+    </marker>
+    <marker id="ak" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="5.5" markerHeight="5.5" orient="auto-start-reverse">
+      <path d="M 0 1.5 L 8.5 5 L 0 8.5 z" fill="#3fb950" />
+    </marker>
+  </defs>
+
+  <rect width="980" height="346" rx="12" class="bg" />
+  <text x="22" y="28" class="title">第 7 章对比：CLI + Server + SDK 多端拓扑与屏幕穿透操控</text>
+  <text x="22" y="47" class="sub">居中同构会话内核同时驱动网关 CLI/SDK 与浏览器直连插件，共享点击穿透浮层与 Esc 急停原语</text>
+
+  <rect x="18" y="60" width="462" height="270" rx="9" class="p-hd" />
+  <text x="34" y="82" class="h-hd">半双工编码 Agent：App Server 居中 + 桌面穿透控制</text>
+
+  <rect x="500" y="60" width="462" height="270" rx="9" class="p-fd" />
+  <text x="516" y="82" class="h-fd">全双工 OpenWebSkydive：四层同构内核 + 浏览器穿透共览</text>
+
+  <rect x="38" y="100" width="108" height="36" rx="6" class="c-muted" />
+  <text x="92" y="122" class="bt">CLI / TUI</text>
+  <rect x="38" y="146" width="108" height="36" rx="6" class="c-muted" />
+  <text x="92" y="168" class="bt">Desktop App</text>
+  <rect x="38" y="192" width="108" height="36" rx="6" class="c-muted" />
+  <text x="92" y="214" class="bt">Web Runtime</text>
+  <line x1="148" y1="118" x2="184" y2="118" stroke="#8b949e" stroke-width="1.4" marker-start="url(#ag)" marker-end="url(#ag)" />
+  <line x1="148" y1="164" x2="184" y2="164" stroke="#8b949e" stroke-width="1.4" marker-start="url(#ag)" marker-end="url(#ag)" />
+  <line x1="148" y1="210" x2="184" y2="210" stroke="#8b949e" stroke-width="1.4" marker-start="url(#ag)" marker-end="url(#ag)" />
+  <rect x="186" y="122" width="126" height="84" rx="6" class="c-purp" />
+  <text x="249" y="161" class="bt">App Server</text>
+  <text x="249" y="176.5" class="bm">JSON-RPC Harness</text>
+  <line x1="314" y1="118" x2="350" y2="118" stroke="#8b949e" stroke-width="1.4" marker-start="url(#ag)" marker-end="url(#ag)" />
+  <line x1="314" y1="164" x2="350" y2="164" stroke="#8b949e" stroke-width="1.4" marker-start="url(#ag)" marker-end="url(#ag)" />
+  <line x1="314" y1="210" x2="350" y2="210" stroke="#8b949e" stroke-width="1.4" marker-start="url(#ag)" marker-end="url(#ag)" />
+  <rect x="352" y="100" width="108" height="36" rx="6" class="c-muted" />
+  <text x="406" y="122" class="bt">VS Code / IDE</text>
+  <rect x="352" y="146" width="108" height="36" rx="6" class="c-muted" />
+  <text x="406" y="168" class="bt">Agent SDK</text>
+  <rect x="352" y="192" width="108" height="36" rx="6" class="c-muted" />
+  <text x="406" y="214" class="bt">Channels / CI</text>
+  <rect x="38" y="246" width="422" height="66" rx="6" class="c-slate" />
+  <text x="249" y="276" class="bt">桌面端 Computer Use 交互原语</text>
+  <text x="249" y="291.5" class="bm">withClickThrough 点击穿透窗口浮层  +  escHotkey 按 Esc 中止</text>
+  <rect x="630" y="96" width="202" height="54" rx="6" class="c-blue" />
+  <text x="731" y="120" class="bt">L0 duplex-core + L1 protocol</text>
+  <text x="731" y="135.5" class="bm">HostSessionCoordinator</text>
+  <line x1="680" y1="150" x2="680" y2="174" stroke="#58a6ff" stroke-width="1.5" marker-end="url(#ab)" />
+  <line x1="782" y1="150" x2="782" y2="174" stroke="#3fb950" stroke-width="1.5" marker-end="url(#ak)" />
+  <rect x="520" y="176" width="202" height="54" rx="6" class="c-purp" />
+  <text x="621" y="200" class="bt">L2 omni-gateway</text>
+  <text x="621" y="215.5" class="bm">WS · CLI · SDK · MCP</text>
+  <rect x="740" y="176" width="202" height="54" rx="6" class="c-sky" />
+  <text x="841" y="200" class="bt">L3 Chrome MV3</text>
+  <text x="841" y="215.5" class="bm">DirectOmni · CDP · Sidepanel</text>
+  <rect x="520" y="246" width="422" height="66" rx="6" class="c-grn" />
+  <text x="731" y="276" class="bt">浏览器端全双工共览与零延迟急停</text>
+  <text x="731" y="291.5" class="bmg">Shadow DOM 点击穿透标注层 + 语音“停” / 双击 Esc 立即 epoch++</text>
+</svg>

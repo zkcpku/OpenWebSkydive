@@ -281,6 +281,62 @@ Zooming out from the inner loop to a complete production agent system (compactio
 | **6. Model & Agent co-design** | Aim for the structural sweet spot between unstructured prose and rigid late schemas; delete early RAG crutches in favor of lightweight `grep` as models improve. | **Action sweet spot at `4-6` token line DSL + scoped `EBNF`**, paired with [`design.md`](../design.md) Rule 6 separating **compensating parts** (portal anchor quotas, pinyin repair, removable as small models improve) from **boundary parts** (`vaultShield`, `DisplayFrameFence`, `confirm` ring). |
 | **7. `CLI + Server + SDK` topology & Computer Use** | Central `App Server / Harness` serves CLI, desktop, web, and IDEs over a unified protocol; desktop `Computer Use` relies on click-through overlays and global `Esc` abort hotkeys. | Four-layer isomorphic stack: `duplex-core` (L0) + `protocol` `HostSessionCoordinator` (L1) drive both **`omni-gateway`** (WS server / CLI / SDK / MCP, L2) and the **Chrome MV3 extension** (click-through Shadow DOM overlays + voice / `Esc Esc` `0 ms` `epoch++` abort, L3). |
 
+### 10.1 Compaction funnel vs. ingress split & ephemeral payload
+
+Occasional verbose CLI tool outputs can enter `messages[]` first and get pruned in four stages later; continuous browser frames and dozens of per-frame UI anchors would flood a small model's context within seconds. Splitting static-frame dedupe, single-call `on("payload")` headers, and clean clause history at ingress avoids history bloat upfront:
+
+<div align="center">
+  <img src="./assets/ch1-compaction-en.svg" width="100%" alt="Chapter 1: Post-Hoc 4-Stage Compaction vs. Ingress Split & Ephemeral Payload" />
+</div>
+
+### 10.2 Agent Scaffold vs. domain Harness composition
+
+Both paradigms separate the reusable base engine (Scaffold) from domain workflows (Harness). In `DuplexBus`, the scaffold centers on streaming line verbs, zero-await synchronous valves, and `generation++`-isolated `.ts` / `.mjs` hot reload:
+
+<div align="center">
+  <img src="./assets/ch2-scaffold-harness-en.svg" width="100%" alt="Chapter 2: Agent Scaffold vs. Domain Harness Composition" />
+</div>
+
+### 10.3 File-centric memory vs. three-tier stream state
+
+A concise root [`AGENTS.md`](../AGENTS.md) acts as the repository map, while runtime state splits cleanly into single-call `on("payload")` hints, cross-window `VFS` files (`pins.md`), and zero-token `appendEntry` JSONL replay journals consolidated only when `bus.isQuiescent === true`:
+
+<div align="center">
+  <img src="./assets/ch3-file-memory-en.svg" width="100%" alt="Chapter 3: File-Centric Memory vs. Three-Tier Stream State" />
+</div>
+
+### 10.4 Serial turn waterfall vs. 4-track Perfetto timeline
+
+Without discrete `turn_id` boundaries, `createCoreSpanExtension` and `formatPerfettoTraceJson` place percepts, pre-newline impulses, async verbs, and browser motor receipts onto four concurrent [Perfetto](https://ui.perfetto.dev) tracks sliced by vertical `epoch++` preempt markers:
+
+<div align="center">
+  <img src="./assets/ch4-observability-en.svg" width="100%" alt="Chapter 4: Serial Turn Waterfall vs. 4-Track Concurrent Perfetto Timeline" />
+</div>
+
+### 10.5 Always-on `assistantForceAsync` vs. epoch-fenced slow verbs
+
+When a turn-based CLI evolves into an always-on assistant, subagents must be forced asynchronous so they stop blocking the input queue. `DuplexBus` starts with decoupled parallel slow verbs by default and fences late completions against `(epoch, generation)`:
+
+<div align="center">
+  <img src="./assets/ch5-async-workers-en.svg" width="100%" alt="Chapter 5: Always-On assistantForceAsync vs. Native Epoch-Fenced Slow Verbs" />
+</div>
+
+### 10.6 Model & Harness co-design: sweet spot and subtraction
+
+Single-line `4-6` token verbs with scoped `EBNF` hit the streaming sweet spot between unparsed prose and `113`-token closing-brace JSON, while [`design.md`](../design.md) Rule 6 isolates removable `4B`-model crutches from permanent physical safety boundaries:
+
+<div align="center">
+  <img src="./assets/ch6-codesign-en.svg" width="100%" alt="Chapter 6: Model & Harness Co-Design Sweet Spot and Subtraction" />
+</div>
+
+### 10.7 `CLI + Server + SDK` topology & click-through Computer Use
+
+An isomorphic `HostSessionCoordinator` powers both `omni-gateway` (WS server, CLI, SDK, MCP) and the Chrome MV3 extension, pairing click-through Shadow DOM overlays with `0 ms` voice and `Esc Esc` preemption:
+
+<div align="center">
+  <img src="./assets/ch7-topology-en.svg" width="100%" alt="Chapter 7: CLI + Server + SDK Topology & Click-Through Computer Use" />
+</div>
+
 ---
 
 ## Next steps

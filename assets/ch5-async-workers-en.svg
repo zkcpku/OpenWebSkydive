@@ -1,0 +1,91 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 980 346" width="980" height="346">
+  <defs>
+    <style>
+      .bg { fill: #0d1117; }
+      .p-hd { fill: #131820; stroke: #30363d; stroke-width: 1.2; }
+      .p-fd { fill: #101823; stroke: #2f81f7; stroke-width: 1.3; }
+
+      .c-muted { fill: #1b222c; stroke: #484f58; stroke-width: 1.15; }
+      .c-slate { fill: #161f2b; stroke: #388bfd; stroke-width: 1.15; }
+      .c-blue  { fill: #13253e; stroke: #388bfd; stroke-width: 1.25; }
+      .c-purp  { fill: #211936; stroke: #a371f7; stroke-width: 1.25; }
+      .c-amb   { fill: #2b2013; stroke: #d29922; stroke-width: 1.25; }
+      .c-grn   { fill: #12281f; stroke: #2ea043; stroke-width: 1.25; }
+      .c-rose  { fill: #2b1820; stroke: #f85149; stroke-width: 1.25; }
+      .c-sky   { fill: #112834; stroke: #39c5cf; stroke-width: 1.25; }
+      .c-dash-a { fill: #221b13; stroke: #d29922; stroke-width: 1.25; stroke-dasharray: 5 3; }
+      .c-dash-b { fill: #111c2a; stroke: #58a6ff; stroke-width: 1.25; stroke-dasharray: 5 3; }
+      .c-dash-g { fill: #10231c; stroke: #3fb950; stroke-width: 1.25; stroke-dasharray: 5 3; }
+
+      .title { font: 600 15.5px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; fill: #e6edf3; }
+      .sub   { font: 400 11.2px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; fill: #8b949e; }
+      .h-hd  { font: 600 12px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; fill: #9ca3af; }
+      .h-fd  { font: 600 12px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; fill: #79c0ff; }
+
+      .bt    { font: 600 11.4px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; fill: #f0f6fc; text-anchor: middle; }
+      .bs    { font: 400 10px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; fill: #9ca3af; text-anchor: middle; }
+      .bm    { font: 500 9.8px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; fill: #a5d6ff; text-anchor: middle; }
+      .bmy   { font: 500 9.8px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; fill: #e3b341; text-anchor: middle; }
+      .bmg   { font: 500 9.8px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; fill: #56d364; text-anchor: middle; }
+      .bmr   { font: 600 9.8px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; fill: #ff7b72; text-anchor: middle; }
+
+      .tl    { font: 500 9.8px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; fill: #8b949e; }
+      .note  { font: 400 10.2px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; fill: #9ca3af; text-anchor: middle; }
+      .noteg { font: 500 10.2px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; fill: #56d364; text-anchor: middle; }
+    </style>
+    <marker id="ag" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="5.5" markerHeight="5.5" orient="auto-start-reverse">
+      <path d="M 0 1.5 L 8.5 5 L 0 8.5 z" fill="#8b949e" />
+    </marker>
+    <marker id="ab" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="5.5" markerHeight="5.5" orient="auto-start-reverse">
+      <path d="M 0 1.5 L 8.5 5 L 0 8.5 z" fill="#58a6ff" />
+    </marker>
+    <marker id="ay" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="5.5" markerHeight="5.5" orient="auto-start-reverse">
+      <path d="M 0 1.5 L 8.5 5 L 0 8.5 z" fill="#d29922" />
+    </marker>
+    <marker id="ar" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="5.5" markerHeight="5.5" orient="auto-start-reverse">
+      <path d="M 0 1.5 L 8.5 5 L 0 8.5 z" fill="#f85149" />
+    </marker>
+    <marker id="ak" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="5.5" markerHeight="5.5" orient="auto-start-reverse">
+      <path d="M 0 1.5 L 8.5 5 L 0 8.5 z" fill="#3fb950" />
+    </marker>
+  </defs>
+
+  <rect width="980" height="346" rx="12" class="bg" />
+  <text x="22" y="28" class="title">Chapter 5: Always-On assistantForceAsync vs. Native Epoch-Fenced Slow Verbs</text>
+  <text x="22" y="47" class="sub">Always-on assistants force async workers to unblock input; DuplexBus runs parallel slow verbs with epoch fences</text>
+
+  <rect x="18" y="60" width="462" height="270" rx="9" class="p-hd" />
+  <text x="34" y="82" class="h-hd">Half-Duplex Code Agent: Sync Subagents -&gt; Forced Async</text>
+
+  <rect x="500" y="60" width="462" height="270" rx="9" class="p-fd" />
+  <text x="516" y="82" class="h-fd">Full-Duplex OpenWebSkydive: Parallel Slow Track + Epoch Gate</text>
+
+  <rect x="38" y="96" width="422" height="54" rx="6" class="c-muted" />
+  <text x="249" y="120" class="bt">Default CLI Mode: Synchronous Subagent (runAgent)</text>
+  <text x="249" y="135.5" class="bs">Reuses query() loop with isolated context; parent awaits result</text>
+  <line x1="249" y1="150" x2="249" y2="178" stroke="#d29922" stroke-width="1.5" marker-end="url(#ay)" />
+<text x="249" y="169" class="bmy">Hits input-queue bottleneck in Always-On mode</text>
+  <rect x="38" y="182" width="422" height="68" rx="6" class="c-amb" />
+  <text x="249" y="213" class="bt">Half-Duplex Tipping Point: assistantForceAsync = true</text>
+  <text x="249" y="228.5" class="bmy">Forces all subagents async so main input queue never blocks</text>
+  <line x1="249" y1="250" x2="249" y2="268" stroke="#8b949e" stroke-width="1.5" marker-end="url(#ag)" />
+  <rect x="38" y="270" width="422" height="42" rx="6" class="c-slate" />
+  <text x="249" y="288" class="bt">Notifies parent asynchronously via &lt;task-notification&gt;</text>
+  <text x="249" y="303.5" class="bs">Converges toward an asynchronous event-driven bus</text>
+  <rect x="520" y="96" width="422" height="46" rx="6" class="c-blue" />
+  <text x="731" y="116" class="bt">Natively Non-Blocking Main Stream (Speech &amp; Cursor Live)</text>
+  <text x="731" y="131.5" class="bs">Input stream and background verbs stay decoupled</text>
+  <line x1="622" y1="142" x2="622" y2="166" stroke="#58a6ff" stroke-width="1.5" marker-end="url(#ab)" />
+  <line x1="840" y1="142" x2="840" y2="166" stroke="#58a6ff" stroke-width="1.5" marker-end="url(#ab)" />
+  <rect x="520" y="168" width="202" height="66" rx="6" class="c-purp" />
+  <text x="621" y="198" class="bt">Slow Verbs Default &quot;parallel&quot;</text>
+  <text x="621" y="213.5" class="bm">Streams ctx.emitProgress()</text>
+  <rect x="740" y="168" width="202" height="66" rx="6" class="c-sky" />
+  <text x="841" y="198" class="bt">Opt-In &quot;sequential&quot; Queue</text>
+  <text x="841" y="213.5" class="bm">Aborts &amp; flushes on ctx.signal</text>
+  <line x1="622" y1="234" x2="622" y2="256" stroke="#3fb950" stroke-width="1.5" marker-end="url(#ak)" />
+  <line x1="840" y1="234" x2="840" y2="256" stroke="#3fb950" stroke-width="1.5" marker-end="url(#ak)" />
+  <rect x="520" y="258" width="422" height="54" rx="6" class="c-grn" />
+  <text x="731" y="282" class="bt">Completion Fence: (epoch, generation) -&gt; on(&quot;verb_result&quot;)</text>
+  <text x="731" y="297.5" class="bs">Injects feedback iff epoch still matches; drops stale results</text>
+</svg>
