@@ -883,7 +883,7 @@ test("DuplexBus enforces alias-aware first-mounted verb conflict precedence with
   bus.dispose();
 });
 
-test("PrefixVerbStreamParser supports spaceless 1-token harmonic verb+coordinate flight and preserves digit-suffixed verbs", () => {
+test("PrefixVerbStreamParser supports spaceless 1-token harmonic verb+coordinate flight and preserves digit-suffixed verbs", async () => {
   type Percept = { kind: "tick" };
   type Action = { kind: string; x: number; y: number };
 
@@ -947,6 +947,25 @@ test("PrefixVerbStreamParser supports spaceless 1-token harmonic verb+coordinate
   assert.deepEqual(readyUpdates[0].action, { kind: "reach", x: 420, y: 180 });
   assert.deepEqual(readyUpdates[1].action, { kind: "reach", x: -12, y: 8 });
   assert.deepEqual(readyUpdates[2].action, { kind: "pen2", x: 90, y: 45 });
+
+  // 3. Proprioceptive `bus.ackMotor` closes the physical actuator loop via `tap("motor_ack")` & `tap("*")`
+  const seenAcks: number[] = [];
+  let wildcardMotorAck = false;
+  bus.use(
+    defineCoreExtension((b) => {
+      b.name("robot:proprioception");
+      b.tap("motor_ack", (ack) => seenAcks.push(ack.batchSeq));
+      b.tap("*", (evt) => {
+        if (evt.channel === "motor_ack") wildcardMotorAck = true;
+      });
+    })
+  );
+  bus.ackMotor({ batchSeq: 7, completedCount: 3, durationMs: 12 });
+  await new Promise((r) => setTimeout(r, 5));
+  assert.deepEqual(seenAcks, [7]);
+  assert.equal(wildcardMotorAck, true);
+  assert.equal(bus.diagnostics().motorAcks, 1);
+
   bus.dispose();
 });
 

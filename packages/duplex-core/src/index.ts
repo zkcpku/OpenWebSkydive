@@ -113,11 +113,20 @@ export interface CoreVerbResultEvent<TPercept> {
   error?: string;
 }
 
+export interface CoreMotorAck<TMeta = unknown> {
+  batchSeq: number;
+  epoch: number;
+  completedCount: number;
+  durationMs: number;
+  data?: TMeta;
+}
+
 export interface CoreTapMap<TPercept, TAction, TPreview = unknown> {
   percept: TPercept;
   impulse: CoreImpulse<TAction, TPreview>;
   preempt: CorePreemptEvent<TAction, TPreview>;
   effect: CoreEffectResult;
+  motor_ack: CoreMotorAck;
 }
 
 export type CoreTapChannel = keyof CoreTapMap<any, any, any>;
@@ -1368,6 +1377,7 @@ export interface DuplexBusOptions<TPercept, TAction, TPreview = unknown> {
 
 export interface DuplexBusDiagnostics extends DuplexKernelStats {
   seq: number;
+  motorAcks: number;
   verbs: string[];
   verbConflicts: DuplexVerbConflict[];
 }
@@ -1378,6 +1388,7 @@ export interface DuplexBusDiagnostics extends DuplexKernelStats {
 export class DuplexBus<TPercept, TAction, TPreview = unknown> {
   private impulseSeq = 0;
   private macroSeq = 0;
+  private motorAckCount = 0;
   readonly kernel: DuplexKernelEngine<
     TPercept,
     CoreImpulse<TAction, TPreview>,
@@ -1660,6 +1671,23 @@ export class DuplexBus<TPercept, TAction, TPreview = unknown> {
   flush(): StreamActionUpdate<TAction, TPreview>[] {
     const epoch = this.kernel.epoch;
     return this.routeParsed(this.parser.flush(epoch), epoch);
+  }
+
+  /**
+   * Records a physical actuator execution receipt (`motor_ack` proprioception) and notifies
+   * `tap("motor_ack")` + `tap("*")` observers with zero backpressure on the real-time stream.
+   */
+  ackMotor<TMeta = unknown>(
+    ack: Omit<CoreMotorAck<TMeta>, "epoch"> & { epoch?: number }
+  ): CoreMotorAck<TMeta> {
+    const epoch = ack.epoch ?? this.kernel.epoch;
+    const fullAck: CoreMotorAck<TMeta> = {
+      ...ack,
+      epoch,
+    };
+    this.motorAckCount += 1;
+    this.kernel.emitTap("motor_ack", fullAck, this.createContext(epoch));
+    return fullAck;
   }
 
   private routeParsed(
@@ -1956,6 +1984,7 @@ export class DuplexBus<TPercept, TAction, TPreview = unknown> {
     return {
       ...this.kernel.stats(),
       seq: this.impulseSeq,
+      motorAcks: this.motorAckCount,
       verbs: [...this.verbSpecs.keys()],
       verbConflicts: this.verbConflicts.map((c) => ({
         verb: c.verb,
