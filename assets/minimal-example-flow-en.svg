@@ -1,4 +1,4 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 724" width="1200" height="724">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 892" width="1200" height="892">
   <defs>
     <style>
       .bg { fill: #0d1117; }
@@ -15,6 +15,9 @@
       .card-green { fill: #161b22; stroke: #2ea043; stroke-width: 1.3; }
       .card-amber { fill: #161b22; stroke: #d29922; stroke-width: 1.4; }
       .card-purple { fill: #161b22; stroke: #8957e5; stroke-width: 1.3; }
+
+      .cmp-panel { fill: #121720; stroke: #30363d; stroke-width: 1.3; }
+      .cmp-card { fill: #161b22; stroke: #30363d; stroke-width: 1.1; }
 
       .title { font: 600 18px -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif; fill: #e6edf3; }
       .subtitle { font: 400 12.2px -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif; fill: #8b949e; }
@@ -35,13 +38,21 @@
       .c-title-g { font: 600 12.8px -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif; fill: #56d364; }
       .c-title-y { font: 600 12.8px -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif; fill: #e3b341; }
       .c-title-p { font: 600 12.8px -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif; fill: #d2a8ff; }
+      .cmp-hdr { font: 600 13px -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif; fill: #e6edf3; }
 
       .desc { font: 400 11.2px -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif; fill: #c9d1d9; }
       .desc-muted { font: 400 10.8px -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif; fill: #8b949e; }
+      .cmp-note-pi { font: 400 10.6px -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif; fill: #8b949e; }
+      .cmp-note-dx { font: 400 10.6px -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif; fill: #c9d1d9; }
+
       .imono { font: 500 10.6px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; fill: #79c0ff; }
       .imono-g { font: 500 10.6px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; fill: #56d364; }
       .imono-y { font: 500 10.6px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; fill: #e3b341; }
       .imono-r { font: 500 10.6px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; fill: #ff7b72; }
+      .cmp-pi { font: 500 10.1px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; fill: #8b949e; }
+      .cmp-c { font: 500 10.1px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; fill: #56d4dd; }
+      .cmp-y { font: 500 10.1px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; fill: #e3b341; }
+      .cmp-p { font: 500 10.1px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; fill: #d2a8ff; }
     </style>
 
     <marker id="arr-b" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
@@ -61,7 +72,7 @@
     </marker>
   </defs>
 
-  <rect width="1200" height="724" rx="12" class="bg" />
+  <rect width="1200" height="892" rx="12" class="bg" />
 
   <!-- Top Header -->
   <text x="26" y="35" class="title">Registering a Streaming Verb and Rewriting Risky Commands in 30 Lines</text>
@@ -76,23 +87,18 @@
   <text x="96" y="96" class="tab-title">minimal-guard.ts (@openskydive/duplex-core)</text>
 
   <!-- Highlight Bands inside Editor -->
-  <!-- Band 1: Lines 3-4 (y=155..193) -->
   <rect x="31" y="155" width="612" height="39" rx="5" class="band-blue" />
   <rect x="31" y="155" width="4" height="39" rx="2" fill="#388bfd" />
 
-  <!-- Band 2: Lines 6-11 (y=212..326) -->
   <rect x="31" y="212" width="612" height="115" rx="5" class="band-cyan" />
   <rect x="31" y="212" width="4" height="115" rx="2" fill="#39c5cf" />
 
-  <!-- Band 3: Lines 12-15 (y=329..403) -->
   <rect x="31" y="329" width="612" height="75" rx="5" class="band-green" />
   <rect x="31" y="329" width="4" height="75" rx="2" fill="#2ea043" />
 
-  <!-- Band 4: Lines 18-26 (y=441..612) -->
   <rect x="31" y="441" width="612" height="172" rx="5" class="band-amber" />
   <rect x="31" y="441" width="4" height="172" rx="2" fill="#d29922" />
 
-  <!-- Band 5: Lines 29-30 (y=650..690) -->
   <rect x="31" y="650" width="612" height="41" rx="5" class="band-purple" />
   <rect x="31" y="650" width="4" height="41" rx="2" fill="#8957e5" />
 
@@ -170,8 +176,6 @@
   <line x1="643" y1="668" x2="682" y2="668" stroke="#8957e5" stroke-width="1.6" marker-end="url(#arr-p)" />
 
   <!-- RIGHT: 5 Callout Cards -->
-
-  <!-- Callout 1 (y=76..184) -->
   <rect x="686" y="76" width="490" height="108" rx="8" class="card-blue" />
   <circle cx="708" cy="100" r="10" fill="#388bfd" />
   <text x="708" y="104" class="badge-txt">1</text>
@@ -180,7 +184,6 @@
   <text x="702" y="150" class="desc">action rules together in one file, and run <tspan class="imono">/reload</tspan> after editing</text>
   <text x="702" y="171" class="desc-muted"><tspan class="imono">.ts</tspan> or <tspan class="imono">.mjs</tspan> to swap it live.</text>
 
-  <!-- Callout 2 (y=196..312) -->
   <rect x="686" y="196" width="490" height="116" rx="8" class="card-cyan" />
   <circle cx="708" cy="220" r="10" fill="#39c5cf" />
   <text x="708" y="224" class="badge-txt">2</text>
@@ -189,7 +192,6 @@
   <text x="702" y="270" class="desc">Incoming chunks are scanned character by character, emitting</text>
   <text x="702" y="291" class="desc"><tspan class="imono">op: "ready"</tspan> as soon as <tspan class="imono">\n</tspan> arrives.</text>
 
-  <!-- Callout 3 (y=324..432) -->
   <rect x="686" y="324" width="490" height="108" rx="8" class="card-green" />
   <circle cx="708" cy="348" r="10" fill="#2ea043" />
   <text x="708" y="352" class="badge-txt">3</text>
@@ -198,7 +200,6 @@
   <text x="702" y="398" class="desc">checks <tspan class="imono">ctx.signal</tspan> on cancel. If <tspan class="imono">epoch</tspan> is unchanged when it finishes,</text>
   <text x="702" y="419" class="desc"><tspan class="imono-g">{ text: "done:..." }</tspan> feeds back into the input stream.</text>
 
-  <!-- Callout 4 (y=444..574) -->
   <rect x="686" y="444" width="490" height="130" rx="8" class="card-amber" />
   <circle cx="708" cy="468" r="10" fill="#d29922" />
   <text x="708" y="472" class="badge-txt">4</text>
@@ -208,7 +209,6 @@
   <text x="702" y="539" class="desc"><tspan class="imono">DuplexBus</tspan> skips line 12 <tspan class="imono-r">execute</tspan> so <tspan class="imono-r">rm -rf</tspan> never runs.</text>
   <text x="702" y="560" class="desc-muted">Browser checkout clicks turn into 4s confirm rings the same way.</text>
 
-  <!-- Callout 5 (y=586..702) -->
   <rect x="686" y="586" width="490" height="116" rx="8" class="card-purple" />
   <circle cx="708" cy="610" r="10" fill="#8957e5" />
   <text x="708" y="614" class="badge-txt">5</text>
@@ -216,4 +216,32 @@
   <text x="702" y="639" class="desc">Line 1 (<tspan class="imono-g">"run echo ok\n"</tspan>) runs execute and feeds back <tspan class="imono-g">"done:echo ok"</tspan>.</text>
   <text x="702" y="662" class="desc">Line 2 (<tspan class="imono-y">"run rm -rf /tmp/demo\n"</tspan>) emits <tspan class="imono-y">{ kind: "confirm_run" }</tspan>, skips</text>
   <text x="702" y="684" class="desc-muted">line 12 <tspan class="imono-r">execute</tspan>, and lets the stream keep moving.</text>
+
+  <!-- BOTTOM: Comparison Strip vs. pi-agent-core -->
+  <rect x="24" y="718" width="1152" height="152" rx="9" class="cmp-panel" />
+  <text x="42" y="743" class="cmp-hdr">What changes compared with pi (pi-agent-core)</text>
+
+  <!-- Comparison Card A: Tool vs Streaming Verb -->
+  <rect x="40" y="756" width="362" height="102" rx="7" class="cmp-card" />
+  <text x="54" y="776" class="cmp-pi">pi: registerTool({ parameters, execute })</text>
+  <text x="54" y="795" class="cmp-note-pi">Waits for full JSON args, then finishes execute per turn.</text>
+  <line x1="54" y1="806" x2="388" y2="806" stroke="#30363d" stroke-width="1" />
+  <text x="54" y="825" class="cmp-c">duplex: registerVerb({ syntax, parse, execute })</text>
+  <text x="54" y="845" class="cmp-note-dx">Fires on <tspan class="imono">\n</tspan> and runs <tspan class="imono">execute</tspan> in the background.</text>
+
+  <!-- Comparison Card B: Async Confirm vs Sync Rewrite -->
+  <rect x="419" y="756" width="362" height="102" rx="7" class="cmp-card" />
+  <text x="433" y="776" class="cmp-pi">pi: on("tool_call", async () =&gt; await confirm())</text>
+  <text x="433" y="795" class="cmp-note-pi">Pauses between turns and waits on a confirmation dialog.</text>
+  <line x1="433" y1="806" x2="767" y2="806" stroke="#30363d" stroke-width="1" />
+  <text x="433" y="825" class="cmp-y">duplex: on("action", () =&gt; ({ action: "rewrite" }))</text>
+  <text x="433" y="845" class="cmp-note-dx">Sync-only (no <tspan class="imono">Promise</tspan>). Swaps <tspan class="imono">kind</tspan> and skips <tspan class="imono">execute</tspan>.</text>
+
+  <!-- Comparison Card C: Turn Prompt vs Continuous Stream + Epoch -->
+  <rect x="798" y="756" width="362" height="102" rx="7" class="cmp-card" />
+  <text x="812" y="776" class="cmp-pi">pi: await agent.prompt(msg)</text>
+  <text x="812" y="795" class="cmp-note-pi">Runs one turn at a time, cancelled by a turn AbortSignal.</text>
+  <line x1="812" y1="806" x2="1146" y2="806" stroke="#30363d" stroke-width="1" />
+  <text x="812" y="825" class="cmp-p">duplex: bus.feed(chunk) / bus.push(percept)</text>
+  <text x="812" y="845" class="cmp-note-dx">Streams chunks anytime, and <tspan class="imono">epoch++</tspan> drops stale results.</text>
 </svg>
