@@ -84,12 +84,12 @@ Mirroring `pi-mono`'s split between `@mariozechner/pi-agent-core` and `@mariozec
 - **[05. Observability & Evaluation: Inspect the World, Not Self-Reports](./docs/05-observability-and-eval.md)** — Epoch-rooted `DuplexSpanRecord` traces, Chrome `motor_ack` receipts, detached `bus.tap` fault isolation, multi-domain reuse, and real Chromium DOM verification.
 - Reference: **[Glossary](./docs/GLOSSARY.md)** · **[Source Guide](./docs/SOURCES.md)**
 
-### Minimal `DuplexBus` Example (Annotated Code Walkthrough)
+### 30-Line `DuplexBus` Example
 
-This standalone snippet from [`@openskydive/duplex-core`](./packages/duplex-core/README.md) shows how a streaming verb (`run <cmd>`) and a non-blocking action guard (`bus.on("action")`) work together without stalling the live stream:
+A runnable [`@openskydive/duplex-core`](./packages/duplex-core/README.md) extension that registers a `run <cmd>` verb and turns `rm -rf` commands into confirmation requests:
 
 <div align="center">
-  <img src="./docs/assets/minimal-example-flow-en.svg" width="100%" alt="Code Anatomy of a Full-Duplex Extension: Streaming Verbs & Zero-Await Rewrite" />
+  <img src="./docs/assets/minimal-example-flow-en.svg" width="100%" alt="Registering a Streaming Verb and Rewriting Risky Commands in 30 Lines" />
 </div>
 
 <details>
@@ -114,7 +114,7 @@ const guard = defineCoreExtension<{ text: string }, Action>((bus) => {
     },
   });
 
-  // Never `await` on the action stream: rewrite risky commands synchronously
+  // Don't await a prompt on the stream: rewrite risky commands to confirm_run
   bus.on("action", (imp) => {
     if (imp.update.op === "ready" && imp.update.action?.cmd?.includes("rm -rf")) {
       return {

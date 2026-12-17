@@ -15,7 +15,7 @@ Zero-dependency, domain-agnostic **Full-Duplex Agent Microkernel** — built as 
 ## Minimal Example
 
 <div align="center">
-  <img src="../../docs/assets/minimal-example-flow-en.svg" width="100%" alt="Code Anatomy of a Full-Duplex Extension: Streaming Verbs & Zero-Await Rewrite" />
+  <img src="../../docs/assets/minimal-example-flow-en.svg" width="100%" alt="Registering a Streaming Verb and Rewriting Risky Commands in 30 Lines" />
 </div>
 
 <details open>
@@ -40,7 +40,7 @@ const guard = defineCoreExtension<{ text: string }, Action>((bus) => {
     },
   });
 
-  // Never `await` on the action stream: rewrite risky commands synchronously
+  // Don't await a prompt on the stream: rewrite risky commands to confirm_run
   bus.on("action", (imp) => {
     if (imp.update.op === "ready" && imp.update.action?.cmd?.includes("rm -rf")) {
       return {

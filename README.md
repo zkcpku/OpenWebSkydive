@@ -141,12 +141,12 @@ vllm serve Qwen/Qwen3-VL-4B-Instruct --port 8099
 | **工具注册与状态** | `registerTool` / `registerCommand` / `appendEntry` | `registerVerb` 流式新动词 + `setActiveVerbs` 按需激活 + `appendEntry` 零 Token 状态恢复 + `tap` 旁路观察 |
 | **取消与热重载边界** | 轮次号 `turn_id` + `AbortController` | **`epoch++` 抢占作废** + `DisplayFrameFence` 旧帧拦截 + `generation++` `.ts`/`.mjs` 在线 `/reload` |
 
-### 最小代码示例：逐行拆解流式动词与不堵流的动作改写
+### 30 行代码示例：注册新动词与拦截高危命令
 
-下面用 [`@openskydive/duplex-core`](./packages/duplex-core/README.md) 的一段完整可运行扩展，对照展示如何注册带异步副作用的 `run <cmd>` 流式动词，并用 `bus.on("action")` 在不暂停主循环的前提下拦截高危命令：
+下面这段 [`@openskydive/duplex-core`](./packages/duplex-core/README.md) 代码可以直接运行，展示了扩展里最常用的两件事：加一个新动词 `run <cmd>`，再把 `rm -rf` 改成确认请求。
 
 <div align="center">
-  <img src="./docs/assets/minimal-example-flow-zh.svg" width="100%" alt="逐行图解最小全双工扩展：注册流式动词与不堵流的动作改写" />
+  <img src="./docs/assets/minimal-example-flow-zh.svg" width="100%" alt="用 30 行代码加一个流式动词，并在动作流里拦住高危命令" />
 </div>
 
 <details>
@@ -171,7 +171,7 @@ const guard = defineCoreExtension<{ text: string }, Action>((bus) => {
     },
   });
 
-  // 绝不在动作流上写 await 等待弹窗；当场同步改写高危命令
+  // 别在动作流里 await 等确认，直接把高危命令改成 confirm_run
   bus.on("action", (imp) => {
     if (imp.update.op === "ready" && imp.update.action?.cmd?.includes("rm -rf")) {
       return {
