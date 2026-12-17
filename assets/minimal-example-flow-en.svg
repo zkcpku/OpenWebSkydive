@@ -41,7 +41,7 @@
       .imono { font: 500 10.6px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; fill: #79c0ff; }
       .imono-g { font: 500 10.6px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; fill: #56d364; }
       .imono-y { font: 500 10.6px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; fill: #e3b341; }
-      .imono-r { font: 600 10.6px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; fill: #ff7b72; }
+      .imono-r { font: 500 10.6px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; fill: #ff7b72; }
     </style>
 
     <marker id="arr-b" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
@@ -64,8 +64,8 @@
   <rect width="1200" height="724" rx="12" class="bg" />
 
   <!-- Top Header -->
-  <text x="26" y="35" class="title">Code Anatomy of a Full-Duplex Extension: Streaming Verbs &amp; Zero-Await Rewrite</text>
-  <text x="26" y="57" class="subtitle">Runnable @openskydive/duplex-core snippet on the left, with its five runtime mechanics &amp; two-line trace annotated on the right</text>
+  <text x="26" y="35" class="title">Registering a Streaming Verb and Rewriting Risky Commands in 30 Lines</text>
+  <text x="26" y="57" class="subtitle">Safe commands run in the background, while rm -rf becomes confirm_run without pausing the stream</text>
 
   <!-- LEFT: Code Editor Container -->
   <rect x="24" y="76" width="626" height="626" rx="9" class="editor" />
@@ -73,7 +73,7 @@
   <circle cx="43" cy="92" r="5.2" fill="#ff5f56" />
   <circle cx="60" cy="92" r="5.2" fill="#ffbd2e" />
   <circle cx="77" cy="92" r="5.2" fill="#27c93f" />
-  <text x="96" y="96" class="tab-title">minimal-guard.ts — @openskydive/duplex-core</text>
+  <text x="96" y="96" class="tab-title">minimal-guard.ts (@openskydive/duplex-core)</text>
 
   <!-- Highlight Bands inside Editor -->
   <!-- Band 1: Lines 3-4 (y=155..193) -->
@@ -147,7 +147,7 @@
   <text x="64" y="396" class="code">    },</text>
   <text x="64" y="415" class="code">  });</text>
 
-  <text x="64" y="453" class="code">  <tspan class="cmt">// Never `await` on the action stream: rewrite risky commands synchronously</tspan></text>
+  <text x="64" y="453" class="code">  <tspan class="cmt">// Don't await a prompt on the stream: rewrite risky commands to confirm_run</tspan></text>
   <text x="64" y="472" class="code">  bus.<tspan class="fn">on</tspan>(<tspan class="str">"action"</tspan>, (imp) =&gt; {</text>
   <text x="64" y="491" class="code">    <tspan class="kw">if</tspan> (imp.update.op === <tspan class="str">"ready"</tspan> &amp;&amp; imp.update.action?.cmd?.<tspan class="fn">includes</tspan>(<tspan class="str">"rm -rf"</tspan>)) {</text>
   <text x="64" y="510" class="code">      <tspan class="kw">return</tspan> {</text>
@@ -162,58 +162,58 @@
   <text x="64" y="662" class="code"><tspan class="kw">const</tspan> bus = <tspan class="kw">new</tspan> <tspan class="ty">DuplexBus</tspan>({ <tspan class="prop">extensions</tspan>: [guard] });</text>
   <text x="64" y="681" class="code">bus.<tspan class="fn">feed</tspan>(<tspan class="str">"run echo ok\nrun rm -rf /tmp/demo\n"</tspan>);</text>
 
-  <!-- Horizontal Leader Arrows from Code Bands to Callout Cards -->
+  <!-- Horizontal Leader Arrows -->
   <line x1="643" y1="168" x2="682" y2="168" stroke="#388bfd" stroke-width="1.6" marker-end="url(#arr-b)" />
   <line x1="643" y1="264" x2="682" y2="264" stroke="#39c5cf" stroke-width="1.6" marker-end="url(#arr-c)" />
   <line x1="643" y1="366" x2="682" y2="366" stroke="#2ea043" stroke-width="1.6" marker-end="url(#arr-g)" />
   <line x1="643" y1="515" x2="682" y2="515" stroke="#d29922" stroke-width="1.6" marker-end="url(#arr-y)" />
   <line x1="643" y1="668" x2="682" y2="668" stroke="#8957e5" stroke-width="1.6" marker-end="url(#arr-p)" />
 
-  <!-- RIGHT: 5 Annotated Callout Cards -->
+  <!-- RIGHT: 5 Callout Cards -->
 
   <!-- Callout 1 (y=76..184) -->
   <rect x="686" y="76" width="490" height="108" rx="8" class="card-blue" />
   <circle cx="708" cy="100" r="10" fill="#388bfd" />
   <text x="708" y="104" class="badge-txt">1</text>
-  <text x="726" y="104" class="c-title-b">Single-File Extension Socket (defineCoreExtension)</text>
-  <text x="702" y="128" class="desc">Typed over input percepts <tspan class="imono">{ text }</tspan> and actions <tspan class="imono">Action</tspan>.</text>
-  <text x="702" y="149" class="desc">Mounts custom streaming verbs and stream guards in one pure function;</text>
-  <text x="702" y="170" class="desc-muted">hot-reloads cleanly from native .ts / .mjs files via /reload.</text>
+  <text x="726" y="104" class="c-title-b">Pack verbs and guards into one function</text>
+  <text x="702" y="129" class="desc">Takes <tspan class="imono">{ text }</tspan> inputs and emits <tspan class="imono">Action</tspan> objects. Keep custom verbs and</text>
+  <text x="702" y="150" class="desc">action rules together in one file, and run <tspan class="imono">/reload</tspan> after editing</text>
+  <text x="702" y="171" class="desc-muted"><tspan class="imono">.ts</tspan> or <tspan class="imono">.mjs</tspan> to swap it live.</text>
 
   <!-- Callout 2 (y=196..312) -->
   <rect x="686" y="196" width="490" height="116" rx="8" class="card-cyan" />
   <circle cx="708" cy="220" r="10" fill="#39c5cf" />
   <text x="708" y="224" class="badge-txt">2</text>
-  <text x="726" y="224" class="c-title-c">Line-Incremental Verb Parser (registerVerb + parse)</text>
-  <text x="702" y="248" class="desc">Auto-composes prompt docs and EBNF grammar (<tspan class="imono">run &lt;cmd&gt;</tspan>).</text>
-  <text x="702" y="269" class="desc">Scans token chunks character-by-character without waiting for JSON <tspan class="imono">}</tspan>;</text>
-  <text x="702" y="290" class="desc">commits <tspan class="imono">op: "ready"</tspan> at every <tspan class="imono">\n</tspan> safe point.</text>
+  <text x="726" y="224" class="c-title-c">Commit on \n instead of waiting for closing JSON</text>
+  <text x="702" y="249" class="desc"><tspan class="imono">registerVerb</tspan> adds <tspan class="imono">run &lt;cmd&gt;</tspan> to the prompt and grammar rules.</text>
+  <text x="702" y="270" class="desc">Incoming chunks are scanned character by character, emitting</text>
+  <text x="702" y="291" class="desc"><tspan class="imono">op: "ready"</tspan> as soon as <tspan class="imono">\n</tspan> arrives.</text>
 
   <!-- Callout 3 (y=324..432) -->
   <rect x="686" y="324" width="490" height="108" rx="8" class="card-green" />
   <circle cx="708" cy="348" r="10" fill="#2ea043" />
   <text x="708" y="352" class="badge-txt">3</text>
-  <text x="726" y="352" class="c-title-g">Fast/Slow Split: Async execute &amp; Epoch-Fenced Feedback</text>
-  <text x="702" y="376" class="desc">Runs asynchronously off the hot path; bound to <tspan class="imono">ctx.signal</tspan> for 0 ms abort.</text>
-  <text x="702" y="397" class="desc">When finished, checks that <tspan class="imono">epoch</tspan> has not advanced before re-injecting</text>
-  <text x="702" y="418" class="desc"><tspan class="imono-g">{ text: "done:..." }</tspan> back into the live input stream.</text>
+  <text x="726" y="352" class="c-title-g">Run slow side effects off the stream</text>
+  <text x="702" y="377" class="desc"><tspan class="imono">execute</tspan> runs in the background so later lines do not wait on it, and</text>
+  <text x="702" y="398" class="desc">checks <tspan class="imono">ctx.signal</tspan> on cancel. If <tspan class="imono">epoch</tspan> is unchanged when it finishes,</text>
+  <text x="702" y="419" class="desc"><tspan class="imono-g">{ text: "done:..." }</tspan> feeds back into the input stream.</text>
 
   <!-- Callout 4 (y=444..574) -->
   <rect x="686" y="444" width="490" height="130" rx="8" class="card-amber" />
   <circle cx="708" cy="468" r="10" fill="#d29922" />
   <text x="708" y="472" class="badge-txt">4</text>
-  <text x="726" y="472" class="c-title-y">Never await on the Stream: Sync Action Rewrite</text>
-  <text x="702" y="496" class="desc">An <tspan class="imono">await</tspan> popup on the action stream would freeze live voice &amp; video.</text>
-  <text x="702" y="517" class="desc">On <tspan class="imono-y">"rm -rf"</tspan>, rewrites <tspan class="imono">kind</tspan> to <tspan class="imono-y">"confirm_run"</tspan> in &lt; 0.05 ms:</text>
-  <text x="702" y="539" class="desc"><tspan class="imono-r">★ Kernel guarantee:</tspan> because <tspan class="imono">kind</tspan> changed, line 12 <tspan class="imono">execute</tspan> is skipped</text>
-  <text x="702" y="560" class="desc-muted">automatically (in browser co-browsing: checkout click → confirm 4000 ring).</text>
+  <text x="726" y="472" class="c-title-y">Rewrite risky actions instead of awaiting a prompt</text>
+  <text x="702" y="497" class="desc">An <tspan class="imono">await</tspan> here would stall incoming audio and video frames. Returning</text>
+  <text x="702" y="518" class="desc"><tspan class="imono-y">rewrite</tspan> swaps <tspan class="imono">kind</tspan> to <tspan class="imono-y">"confirm_run"</tspan> on the spot. Since <tspan class="imono">kind</tspan> changed,</text>
+  <text x="702" y="539" class="desc"><tspan class="imono">DuplexBus</tspan> skips line 12 <tspan class="imono-r">execute</tspan> so <tspan class="imono-r">rm -rf</tspan> never runs.</text>
+  <text x="702" y="560" class="desc-muted">Browser checkout clicks turn into 4s confirm rings the same way.</text>
 
   <!-- Callout 5 (y=586..702) -->
   <rect x="686" y="586" width="490" height="116" rx="8" class="card-purple" />
   <circle cx="708" cy="610" r="10" fill="#8957e5" />
   <text x="708" y="614" class="badge-txt">5</text>
-  <text x="726" y="614" class="c-title-p">Runtime Trace of the Two Fed Lines (bus.feed)</text>
-  <text x="702" y="639" class="desc"><tspan class="imono-g">① "run echo ok\n"</tspan> → allowed → async execute → <tspan class="imono-g">{ text: "done:echo ok" }</tspan></text>
-  <text x="702" y="662" class="desc"><tspan class="imono-y">② "run rm -rf /tmp/demo\n"</tspan> → rewritten to <tspan class="imono-y">{ kind: "confirm_run" }</tspan></text>
-  <text x="718" y="684" class="desc-muted">↳ <tspan class="imono-r">run.execute</tspan> auto-skipped; stream continues with 0 ms stall.</text>
+  <text x="726" y="614" class="c-title-p">What bus.feed(...) emits for these two lines</text>
+  <text x="702" y="639" class="desc">Line 1 (<tspan class="imono-g">"run echo ok\n"</tspan>) runs execute and feeds back <tspan class="imono-g">"done:echo ok"</tspan>.</text>
+  <text x="702" y="662" class="desc">Line 2 (<tspan class="imono-y">"run rm -rf /tmp/demo\n"</tspan>) emits <tspan class="imono-y">{ kind: "confirm_run" }</tspan>, skips</text>
+  <text x="702" y="684" class="desc-muted">line 12 <tspan class="imono-r">execute</tspan>, and lets the stream keep moving.</text>
 </svg>
