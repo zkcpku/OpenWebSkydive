@@ -20,7 +20,7 @@
 | [第四章　扩展系统：把规则与新动词装进流里](./04-extensions.md) | 改提示词、写 YAML 工作流还是写扩展？统一的 `bus.on(event, handler)` 插座为什么禁止在动作检查里 `await`？不暂停流怎么让人确认高危点击？怎样注册新动词、保存恢复状态并热重载 `.ts` 扩展？ | [`packages/omni-gateway/src/extension-loader.ts`](../packages/omni-gateway/src/extension-loader.ts)、[`examples/extensions/`](../examples/extensions/) |
 | [第五章　可观测性与评估：查世界，不听汇报](./05-observability-and-eval.md) | 没有离散轮次号以后，怎样用 `epoch` 串起调用链与浏览器真实执行回执 `motor_ack`？旁路观察 `tap` 为什么不能反压主干？同一套微内核怎样复用到语音改代码和机械臂？怎样独立验收？ | [`packages/duplex-core/src/spans.ts`](../packages/duplex-core/src/spans.ts)、[`benchmarks/run-eval.mjs`](../benchmarks/run-eval.mjs) |
 
-遇到陌生词可随时翻阅 **[术语表](./GLOSSARY.md)**；想按具体机制直接跳进实现文件，可查 **[源码导读](./SOURCES.md)**；参与代码演进与代码审查时，请对照根目录的 **[设计准则 (`design.md`)](../design.md)**。
+想在一页内对照 Claude Agent SDK 快速掌握完整消息生命周期、并发策略与全部插座，可先读 **[《全双工 Agent 循环工作原理》(`agent-loop.md`)](./agent-loop.md)**（[English](./agent-loop.en.md)）；遇到陌生词可随时翻阅 **[术语表](./GLOSSARY.md)**；想按具体机制直接跳进实现文件，可查 **[源码导读](./SOURCES.md)**；参与代码演进与代码审查时，请对照根目录的 **[设计准则 (`design.md`)](../design.md)**。
 
 ## 贯穿案例
 

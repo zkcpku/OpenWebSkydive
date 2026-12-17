@@ -1,0 +1,136 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 980 390" width="980" height="390">
+  <defs>
+    <style>
+      .bg { fill: #0d1117; }
+      .band-hd { fill: #131820; stroke: #30363d; stroke-width: 1.2; }
+      .band-fd { fill: #101923; stroke: #2f81f7; stroke-width: 1.3; }
+      .loop-hd { fill: none; stroke: #6e7681; stroke-width: 1.4; stroke-dasharray: 6 4; }
+      .loop-fd { fill: #0d1520; stroke: #388bfd; stroke-width: 1.5; stroke-dasharray: 7 4; }
+
+      .box-muted { fill: #1c2128; stroke: #484f58; stroke-width: 1.2; }
+      .box-hd { fill: #1f2937; stroke: #6e7681; stroke-width: 1.2; }
+      .box-in { fill: #13253e; stroke: #388bfd; stroke-width: 1.3; }
+      .box-eval { fill: #211936; stroke: #a371f7; stroke-width: 1.3; }
+      .box-act { fill: #2c2012; stroke: #d29922; stroke-width: 1.3; }
+      .box-hot { fill: #12281f; stroke: #3fb950; stroke-width: 1.4; }
+
+      .band-lbl { font: 600 12px -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei", sans-serif; fill: #8b949e; }
+      .band-lbl-fd { font: 600 12.5px -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei", sans-serif; fill: #79c0ff; }
+      .loop-lbl { font: 500 10.8px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; fill: #8b949e; text-anchor: middle; }
+      .loop-lbl-fd { font: 600 11px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; fill: #58a6ff; text-anchor: middle; }
+
+      .b-title { font: 600 12px -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei", sans-serif; fill: #e6edf3; text-anchor: middle; }
+      .b-sub { font: 400 10.2px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; fill: #8b949e; text-anchor: middle; }
+      .b-sub-c { font: 500 10.2px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; fill: #a5d6ff; text-anchor: middle; }
+
+      .edge-lbl { font: 500 10.4px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; fill: #9ca3af; text-anchor: middle; }
+      .edge-red { font: 600 10.4px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; fill: #ff7b72; text-anchor: middle; }
+      .edge-amb { font: 600 10.4px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; fill: #e3b341; text-anchor: middle; }
+      .edge-grn { font: 600 10.4px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; fill: #56d364; text-anchor: middle; }
+    </style>
+
+    <marker id="m-gray" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M 0 1.5 L 8.5 5 L 0 8.5 z" fill="#8b949e" />
+    </marker>
+    <marker id="m-blue" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M 0 1.5 L 8.5 5 L 0 8.5 z" fill="#58a6ff" />
+    </marker>
+    <marker id="m-red" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M 0 1.5 L 8.5 5 L 0 8.5 z" fill="#f85149" />
+    </marker>
+    <marker id="m-amb" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M 0 1.5 L 8.5 5 L 0 8.5 z" fill="#d29922" />
+    </marker>
+    <marker id="m-grn" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M 0 1.5 L 8.5 5 L 0 8.5 z" fill="#3fb950" />
+    </marker>
+  </defs>
+
+  <rect width="980" height="390" rx="12" class="bg" />
+
+  <!-- ==================== TOP BAND: HALF-DUPLEX (Claude Agent SDK) ==================== -->
+  <rect x="18" y="16" width="944" height="156" rx="10" class="band-hd" />
+  <text x="34" y="37" class="band-lbl">半双工回合循环（Claude Agent SDK / pi-mono：外层 while 锁，回合间隙世界静止）</text>
+
+  <!-- Outer agentic loop dashed box -->
+  <rect x="206" y="46" width="504" height="92" rx="9" class="loop-hd" />
+  <text x="458" y="62" class="loop-lbl">agentic loop (Turn 1..maxTurns)</text>
+
+  <!-- Box 1: Your prompt -->
+  <rect x="32" y="70" width="150" height="44" rx="6" class="box-muted" />
+  <text x="107" y="90" class="b-title">单轮输入</text>
+  <text x="107" y="105" class="b-sub">Your prompt</text>
+
+  <line x1="182" y1="92" x2="222" y2="92" stroke="#8b949e" stroke-width="1.6" marker-end="url(#m-gray)" />
+
+  <!-- Box 2: Model evaluates -->
+  <rect x="226" y="70" width="166" height="44" rx="6" class="box-hd" />
+  <text x="309" y="90" class="b-title">模型整轮推理</text>
+  <text x="309" y="105" class="b-sub">AssistantMessage</text>
+
+  <line x1="392" y1="92" x2="500" y2="92" stroke="#8b949e" stroke-width="1.6" marker-end="url(#m-gray)" />
+  <text x="446" y="84" class="edge-lbl">tool_use</text>
+
+  <!-- Box 3: Tool call(s) -->
+  <rect x="504" y="70" width="184" height="44" rx="6" class="box-hd" />
+  <text x="596" y="90" class="b-title">挂起跑工具 / 等审批</text>
+  <text x="596" y="105" class="b-sub">await PreToolUse</text>
+
+  <!-- Feedback arc: tool result -->
+  <path d="M 596 114 L 596 130 Q 596 135 590 135 L 315 135 Q 309 135 309 130 L 309 118" fill="none" stroke="#8b949e" stroke-width="1.5" marker-end="url(#m-gray)" />
+  <text x="452" y="129" class="edge-lbl">tool_result (UserMessage)</text>
+
+  <!-- Exit path: no tool calls -> Final answer -->
+  <path d="M 266 114 L 266 156 L 788 156 L 788 118" fill="none" stroke="#8b949e" stroke-width="1.5" marker-end="url(#m-gray)" />
+  <text x="648" y="151" class="edge-lbl">no tool calls (循环终止退出)</text>
+
+  <rect x="748" y="70" width="194" height="44" rx="6" class="box-muted" />
+  <text x="845" y="90" class="b-title">返回结果并退出</text>
+  <text x="845" y="105" class="b-sub">ResultMessage</text>
+
+  <!-- ==================== BOTTOM BAND: FULL-DUPLEX (OpenWebSkydive DuplexBus) ==================== -->
+  <rect x="18" y="186" width="944" height="188" rx="10" class="band-fd" />
+  <text x="34" y="208" class="band-lbl-fd">全双工双流循环（OpenWebSkydive DuplexBus：无外层 while 锁，单调递增 epoch 淘汰旧回包）</text>
+
+  <!-- Session Live Scope dashed box -->
+  <rect x="206" y="218" width="526" height="142" rx="10" class="loop-fd" />
+  <text x="469" y="235" class="loop-lbl-fd">Session Live Scope (epoch = k, generation = g)</text>
+
+  <!-- Box 1: Live percepts -->
+  <rect x="32" y="258" width="154" height="52" rx="6" class="box-in" />
+  <text x="109" y="280" class="b-title">实时感知流</text>
+  <text x="109" y="297" class="b-sub-c">coSpeak · steer · 帧</text>
+
+  <!-- Preempt arc on steer -->
+  <path d="M 109 258 L 109 246 Q 109 240 117 240 L 296 240 Q 304 240 304 254" fill="none" stroke="#f85149" stroke-width="1.5" stroke-dasharray="4 3" marker-end="url(#m-red)" />
+  <text x="200" y="234" class="edge-red">steer → epoch++</text>
+
+  <!-- Normal coSpeak / frame ingress -->
+  <line x1="186" y1="284" x2="222" y2="284" stroke="#58a6ff" stroke-width="1.7" marker-end="url(#m-blue)" />
+
+  <!-- Box 2: Stream evaluate -->
+  <rect x="226" y="258" width="170" height="52" rx="6" class="box-eval" />
+  <text x="311" y="280" class="b-title">流式解码行指令</text>
+  <text x="311" y="297" class="b-sub-c">begin → delta → ready</text>
+
+  <!-- \n + sync on("action") -->
+  <line x1="396" y1="284" x2="510" y2="284" stroke="#d29922" stroke-width="1.7" marker-end="url(#m-amb)" />
+  <text x="453" y="275" class="edge-amb">\n 同步 on("action")</text>
+
+  <!-- Box 3: Fast action + Slow verb -->
+  <rect x="514" y="258" width="202" height="52" rx="6" class="box-act" />
+  <text x="615" y="280" class="b-title">快轨键鼠 + 慢轨异步动词</text>
+  <text x="615" y="297" class="b-sub-c">allow · rewrite · block</text>
+
+  <!-- Continuous feedback arc (fenced by epoch == k) -->
+  <path d="M 615 310 L 615 344 Q 615 350 607 350 L 319 350 Q 311 350 311 344 L 311 314" fill="none" stroke="#58a6ff" stroke-width="1.6" marker-end="url(#m-blue)" />
+  <text x="463" y="343" class="edge-lbl">motor_ack + verb_result（仅接收 epoch == k）</text>
+
+  <!-- Bidirectional Hot Standby (contrasting Final answer) -->
+  <line x1="732" y1="276" x2="764" y2="276" stroke="#3fb950" stroke-width="1.6" marker-end="url(#m-grn)" />
+  <line x1="768" y1="294" x2="736" y2="294" stroke="#58a6ff" stroke-width="1.5" marker-end="url(#m-blue)" />
+
+  <rect x="768" y="258" width="174" height="52" rx="6" class="box-hot" />
+  <text x="855" y="280" class="b-title">热态待命（不退出）</text>
+  <text x="855" y="297" class="edge-grn">idle "." · isQuiescent</text>
+</svg>
