@@ -130,7 +130,7 @@ vllm serve Qwen/Qwen3-VL-4B-Instruct --port 8099
 - **[第二章　观察空间与上下文：盯屏、坐标与窗口](./docs/02-observation-and-context.md)**（静态帧去重、`norm1000` 坐标换算、画面过期围栏 `DisplayFrameFence`、密码页遮蔽与不堵流压缩 `/compact`）
 - **[第三章　动作空间：从 JSON 工具调用到流式行指令](./docs/03-streaming-actions.md)**（单行指令省 `75%` Token、换行前 `begin` 光标预移与 `delta` 逐字上屏、按需激活 `setActiveVerbs`）
 - **[第四章　扩展系统：把规则与新动词装进流里](./docs/04-extensions.md)**（统一插座 `bus.on(event, handler)`、结账点击改写为 `confirm 4000` 倒计时环、`registerVerb`、`.ts` 热重载）
-- **[第五章　可观测性与评估：查世界，不听汇报](./docs/05-observability-and-eval.md)**（纪元追踪 `DuplexSpanRecord`、浏览器物理回执 `motor_ack`、跨领域复用与真实 DOM 验收）
+- **[第五章　可观测性与评估：查世界，不听汇报](./docs/05-observability-and-eval.md)**（按 `epoch` 串联 `DuplexSpanRecord`、浏览器物理回执 `motor_ack`、跨领域复用与真实 DOM 验收）
 - 随手查阅：**[术语表](./docs/GLOSSARY.md)** · **[源码导读](./docs/SOURCES.md)**
 
 | 工程维度 | 回合制 ReAct 循环（如 `pi` Agent） | 全双工事件总线（`OpenWebSkydive DuplexAgent`） |
@@ -139,7 +139,7 @@ vllm serve Qwen/Qwen3-VL-4B-Instruct --port 8099
 | **动作格式与解析** | JSON `Tool Call`（5 动作 `113 tok`，需等 `}` 闭合） | 流式行指令（**`28 tok` · 省 `75.2%`**，首字 `4 tok`）+ 逐字符解析器（`\n` 前提前移动光标） |
 | **扩展生命周期插座** | `pi.on(event, handler)`（可在回合间隙 `await` 确认） | 统一 **`bus.on(event, handler)`**：`input` 过滤、`payload` 改写、**`action` 禁 `await` 检查**（把 `click` 改写为 `confirm` 倒计时） |
 | **工具注册与状态** | `registerTool` / `registerCommand` / `appendEntry` | `registerVerb` 流式新动词 + `setActiveVerbs` 按需激活 + `appendEntry` 零 Token 状态恢复 + `tap` 旁路观察 |
-| **取消与热重载边界** | 轮次号 `turn_id` + `AbortController` | **纪元号 `epoch++` 抢占作废** + `DisplayFrameFence` 旧帧拦截 + `generation++` `.ts`/`.mjs` 在线 `/reload` |
+| **取消与热重载边界** | 轮次号 `turn_id` + `AbortController` | **`epoch++` 抢占作废** + `DisplayFrameFence` 旧帧拦截 + `generation++` `.ts`/`.mjs` 在线 `/reload` |
 
 只需一个单文件 **TypeScript (`.ts`) 或 ESM (`.mjs`)** 模块即可扩展自定义流式动词、输入过滤、动作护栏与自定义模型后端，支持 `~/.openskydive/extensions/`、`.openskydive/extensions/` 自动发现，以及网关与 Chrome 侧边栏 `/extensions` · `/compact` · `/reload` 在线热重载：
 
@@ -223,7 +223,7 @@ OpenWebSkydive/
 │   ├── 02-observation-and-context.md    # 第二章：盯屏去重、归一化坐标、过期围栏与窗口压缩
 │   ├── 03-streaming-actions.md          # 第三章：流式行指令、换行前四步状态与按需激活
 │   ├── 04-extensions.md                 # 第四章：统一 bus.on 插座、动作改写与 .ts 热重载
-│   ├── 05-observability-and-eval.md     # 第五章：纪元追踪、物理回执与真实 DOM 独立验收
+│   ├── 05-observability-and-eval.md     # 第五章：按 epoch 追踪、物理回执与真实 DOM 独立验收
 │   ├── GLOSSARY.md                      # 随手查术语表
 │   └── SOURCES.md                       # 按机制定位源码与测试导读
 ├── examples/

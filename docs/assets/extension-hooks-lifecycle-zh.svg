@@ -59,9 +59,9 @@
   <text x="376" y="156" class="desc">零临时文件 Data URL · 原样保留 import.meta.url/dirname</text>
 
   <rect x="724" y="108" width="314" height="54" rx="5" class="chip" />
-  <text x="736" y="126" class="lbl">异步预演录制 + /reload 代数切换</text>
+  <text x="736" y="126" class="lbl">异步预演录制 + /reload 热重载切换</text>
   <text x="736" y="143" class="mono-g">async(bus) → &lt;0.05ms 同步挂载 | generation++</text>
-  <text x="736" y="156" class="desc">LIFO onDispose 清理 · appendEntry 事件溯源恢复</text>
+  <text x="736" y="156" class="desc">LIFO onDispose 清理 · appendEntry 本地状态恢复</text>
 
   <!-- MIDDLE BAND: Real-Time Event Bus -->
   <rect x="24" y="192" width="1032" height="252" rx="8" class="band-bus" />
@@ -134,14 +134,14 @@
   <text x="236" y="370" text-anchor="end" class="mono-p">on("verb_result")</text>
   <text x="54" y="388" class="desc">• 脱敏 / 截断 / 错误文案整理</text>
   <text x="54" y="403" class="desc">• 返回 null 抑制结果回注</text>
-  <text x="54" y="418" class="desc">• 检查纪元未过期后交回输入流</text>
+  <text x="54" y="418" class="desc">• 检查 epoch 未过期后交回输入流</text>
 
   <!-- Loop arrow from onVerbResult up to S_in(t) -->
   <line x1="135" y1="350" x2="135" y2="312" stroke="#a371f7" stroke-width="1.5" marker-end="url(#ap)" />
 
   <!-- BOTTOM BAND: Zero-Backpressure Taps & Causal Observability -->
   <rect x="24" y="460" width="1032" height="98" rx="8" class="band-tap" />
-  <text x="42" y="484" class="sec">3. 零背压旁路探针与厂商中立因果纪元可观测层（queueMicrotask 隔离 · 主干流延迟严格 +0.00 ms）</text>
+  <text x="42" y="484" class="sec">3. 旁路观察与按 epoch 追踪（queueMicrotask 微任务隔离 · 主干流延迟严格 +0.00 ms）</text>
 
   <rect x="42" y="496" width="510" height="48" rx="5" class="chip" />
   <text x="54" y="515" class="mono-p">bus.tap("*" | "percept" | "impulse" | "verb_result" | "motor_ack")</text>
@@ -149,5 +149,5 @@
 
   <rect x="564" y="496" width="474" height="48" rx="5" class="chip" />
   <text x="576" y="515" class="mono-g">core:causal-spans → DuplexSpanRecord (traceId="skydive:epoch:N")</text>
-  <text x="576" y="532" class="desc">精确记录 preNewlineHeadStartMs 换行前预飞提前量、阀门嬗变与物理执行耗时</text>
+  <text x="576" y="532" class="desc">记录换行前光标预移提前量 (preNewlineHeadStartMs)、动作改写与实际执行耗时</text>
 </svg>
