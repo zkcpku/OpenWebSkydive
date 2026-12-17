@@ -426,12 +426,50 @@ async function extractExtensionsFromModule(mod: any, sourcePath: string): Promis
   );
 }
 
+function discoverSettingsExtensions(
+  settingsFilePath: string,
+  baseDir: string,
+  loadErrors: ExtensionLoadError[]
+): string[] {
+  if (!fs.existsSync(settingsFilePath)) return [];
+  try {
+    const raw = fs.readFileSync(settingsFilePath, "utf8");
+    const parsed = JSON.parse(raw) as { extensions?: unknown; noExtensions?: unknown };
+    if (parsed?.noExtensions === true) return [];
+    if (!Array.isArray(parsed?.extensions)) return [];
+    const out: string[] = [];
+    for (const item of parsed.extensions) {
+      if (typeof item !== "string" || !item.trim()) continue;
+      const resolved = path.resolve(baseDir, item.trim());
+      if (!fs.existsSync(resolved)) {
+        loadErrors.push({
+          path: resolved,
+          error: `Configured extension in ${settingsFilePath} not found: ${resolved}`,
+        });
+        continue;
+      }
+      if (fs.statSync(resolved).isDirectory()) {
+        out.push(...discoverExtensionFilesInDir(resolved));
+      } else {
+        out.push(resolved);
+      }
+    }
+    return out;
+  } catch (err) {
+    loadErrors.push({
+      path: settingsFilePath,
+      error: `Invalid settings.json: ${err instanceof Error ? err.message : String(err)}`,
+    });
+    return [];
+  }
+}
+
 /**
  * Discovers and dynamically imports single-file TypeScript & JavaScript `DuplexExtension`
  * modules (`.ts`, `.mts`, `.mjs`, `.js` + `<subdir>/index.*`) in deterministic `pi`-parity precedence order:
  *   1. Explicit CLI `-e / --extension` paths (highest precedence — wins first-mounted verb & valve order)
- *   2. Project `.openskydive/extensions/`
- *   3. User global `~/.openskydive/extensions/`
+ *   2. Project `.openskydive/extensions/` + `.openskydive/settings.json` `"extensions"`
+ *   3. User global `~/.openskydive/extensions/` + `~/.openskydive/settings.json` `"extensions"`
  *
  * Auto-discovered modules are fault-isolated (`pi` loader parity): a syntax or factory error in one
  * discovered file is recorded in `loadErrors` without crashing healthy extensions or `/reload`.
@@ -479,15 +517,28 @@ export async function loadDuplexExtensions(
     }
   }
 
-  // 2. Project `.openskydive/extensions` -> 3. Global `~/.openskydive/extensions`
+  // 2. Project `.openskydive/extensions` + `.openskydive/settings.json` ->
+  // 3. Global `~/.openskydive/extensions` + `~/.openskydive/settings.json`
   if (autoDiscover) {
-    const localDir = path.join(cwd, ".openskydive", "extensions");
+    const localRoot = path.join(cwd, ".openskydive");
+    const localDir = path.join(localRoot, "extensions");
     for (const f of discoverExtensionFilesInDir(localDir)) {
+      pushUnique(f, false);
+    }
+    for (const f of discoverSettingsExtensions(path.join(localRoot, "settings.json"), cwd, loadErrors)) {
       pushUnique(f, false);
     }
     if (includeGlobal) {
       const globalDir = opts.globalDir ?? path.join(os.homedir(), ".openskydive", "extensions");
+      const globalRoot = opts.globalDir ? path.dirname(opts.globalDir) : path.join(os.homedir(), ".openskydive");
       for (const f of discoverExtensionFilesInDir(globalDir)) {
+        pushUnique(f, false);
+      }
+      for (const f of discoverSettingsExtensions(
+        path.join(globalRoot, "settings.json"),
+        globalRoot,
+        loadErrors
+      )) {
         pushUnique(f, false);
       }
     }

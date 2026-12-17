@@ -25,15 +25,18 @@ function readSingleFlag(flag: string): string | undefined {
 }
 
 const cliExtensionPaths = collectFlagValues(["-e", "--extension"]);
+const noAutoExtensions = args.includes("--no-extensions") || args.includes("-ne");
 
 if (subcmd === "mcp") {
   const port = Number(readSingleFlag("--port") || process.env.PORT || 8787);
   const host = readSingleFlag("--host") || process.env.HOST || "127.0.0.1";
-  await startOpenSkydiveMcpStdioServer(port, host, cliExtensionPaths);
+  await startOpenSkydiveMcpStdioServer(port, host, cliExtensionPaths, !noAutoExtensions);
 } else if (subcmd === "run") {
   const workflowPath = args[1];
   if (!workflowPath) {
-    console.error("Usage: openskydive-gateway run <workflow.yaml|json> [--port 8787] [--output report.json] [-e ext.ts|ext.mjs]");
+    console.error(
+      "Usage: openskydive-gateway run <workflow.yaml|json> [--port 8787] [--output report.json] [-e ext.ts|ext.mjs] [--no-extensions]"
+    );
     process.exit(1);
   }
 
@@ -48,6 +51,7 @@ if (subcmd === "mcp") {
     host,
     serverListeningTimeout: connectTimeoutMs,
     extensionPaths: cliExtensionPaths,
+    autoDiscoverExtensions: !noAutoExtensions,
   });
   const wsUrl = await agent.start();
   console.log(`[OpenSkydive CLI] Waiting for Chrome Extension Gateway Bridge on ${wsUrl} ...`);
@@ -77,13 +81,22 @@ if (subcmd === "mcp") {
   const host = readSingleFlag("--host") || process.env.HOST || "127.0.0.1";
   const extensionPaths = collectFlagValues(["-e", "--extension"]);
 
-  const handle = await startOmniGatewayServer(port, host, { extensionPaths });
+  const handle = await startOmniGatewayServer(port, host, {
+    extensionPaths,
+    autoDiscoverExtensions: !noAutoExtensions,
+  });
   console.log(`[OpenSkydive Gateway] Listening on ${handle.url}`);
   console.log(`[OpenSkydive Gateway] Health check: http://${host}:${handle.port}/health`);
   if (handle.loadedExtensionPaths().length > 0) {
     console.log(
       `[OpenSkydive Gateway] Mounted DuplexExtensions (${handle.loadedExtensionPaths().length}):\n` +
         handle.loadedExtensionPaths().map((p) => `  • ${p}`).join("\n")
+    );
+  }
+  if (handle.extensionLoadErrors().length > 0) {
+    console.warn(
+      `[OpenSkydive Gateway] Isolated extension load errors (${handle.extensionLoadErrors().length}):\n` +
+        handle.extensionLoadErrors().map((e) => `  ⚠ ${e.path}: ${e.error}`).join("\n")
     );
   }
   console.log(

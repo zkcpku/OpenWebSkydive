@@ -1531,6 +1531,24 @@ test("loadDuplexExtensions & OmniGateway enforce pi precedence (SDK > CLI -e > p
     assert.equal(reloadOut.loadErrors.length, 0, "Fixing disk extension cleared loadErrors on /reload");
     const cmdAfter = await gateway.executeCommand("/repaired");
     assert.equal(cmdAfter.output, "repaired-after-reload");
+
+    // Also verify `.openskydive/settings.json` `"extensions"` discovery (`pi` settings.json parity)
+    const externalSettingsExt = path.join(tmpRoot, "settings-ext.ts");
+    fs.writeFileSync(
+      externalSettingsExt,
+      `import { defineDuplexExtension } from "@openskydive/protocol";
+       export default defineDuplexExtension((bus) => {
+         bus.name("settings:configured");
+         bus.registerCommand("from_settings", { handler: () => "settings-ext-ok" });
+       });\n`
+    );
+    fs.writeFileSync(
+      path.join(projRoot, ".openskydive", "settings.json"),
+      JSON.stringify({ extensions: [externalSettingsExt] })
+    );
+    await gateway.reloadExtensions();
+    const cmdSettings = await gateway.executeCommand("/from_settings");
+    assert.equal(cmdSettings.output, "settings-ext-ok");
   } finally {
     await gateway.close();
     fs.rmSync(tmpRoot, { recursive: true, force: true });

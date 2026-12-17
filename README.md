@@ -129,9 +129,9 @@ vllm serve Qwen/Qwen3-VL-4B-Instruct --port 8099
 | 工程维度 | 半双工 ReAct 范式（如 `pi` Agent） | 全双工神经总线范式（`OpenWebSkydive DuplexAgent`） |
 | :--- | :--- | :--- |
 | **控制流模型** | 外层 `while (hasToolCalls)` 显式切回合 | 并发感知-运动双流 $S_{\text{in}}(t) \parallel S_{\text{out}}(t)$，模型内置回合与静默 |
-| **动作表达与解析** | JSON `Tool Call`（`Qwen3` 5 动作实测 `113 BPE tok`，需等 `}` 闭合） | 前缀动词与谐波短动词（`m`/`c`/`t`/`s`/`.`，实测 **`28 BPE tok` · `-75.2%` · `4.0x` 解码提速**，首汉字上屏仅 `4 tok`）+ `O(1)` 全动词零正则解析器（**`0.40 µs/行` · `250万+ 行/秒`**，34 动词混合流 `84万+ 行/秒`，`\n` 前即触发光标预飞） |
-| **扩展与拦截机制** | `await on("tool_call")`（可挂起循环等待确认） | **时间分层非阻塞原语**：`onPercept` 传入滤镜（含 `0 ms` 感知域渐进激活）、`onImpulse` 零 `await` 同步阀门（动作嬗变 + 单指令 Fail-Closed 异常隔离）、`onVerbResult` 闭环反馈裁剪/修复 + `ctx.emitProgress`、`tap('*')` 微任务隔离探针、`registerVerb` / `ctx.registerVerb` 双向流式新动词（支持 `ctx.signal` `0 ms` 中止与 `executionMode` 串并控制）、`setActiveVerbs` 词表收敛、`onCompact`（`/compact`）零阻塞窗口压缩、`onDispose` 逆序资源回收与 `registerProvider` 可插拔双工模型后端 |
-| **状态与热重载围栏** | 离散回合号 `turn_id` + `AbortController` | **双维单调围栏（`epoch` 因果纪元 × `generation` 挂载代数）** + `DisplayFrameFence`，插话挪鼠与 `/reload` 热重载 `0 ms` 隔离旧流与残余异步回调 |
+| **动作表达与解析** | JSON `Tool Call`（`Qwen3` 5 动作实测 `113 BPE tok`，需等 `}` 闭合） | 前缀动词与谐波短动词（`m`/`c`/`t`/`s`/`.`，实测 **`28 BPE tok` · `-75.2%` · `4.0x` 解码提速**，首汉字上屏仅 `4 tok`）+ `O(1)` 全动词零正则切片解析器（谐波短动词 **`0.22 µs/行` · `460万+ 行/秒`**，34 动词混合流 **`109万+ 行/秒`**，`\n` 前即触发光标预飞） |
+| **扩展与拦截机制** | `await on("tool_call")`（可挂起循环等待确认） | **时间分层非阻塞原语**：`onPercept` 传入滤镜（含 `0 ms` 感知域渐进激活）、`onImpulse` 零 `await` 同步阀门（动作嬗变 + 单指令 Fail-Closed 异常隔离）、`onVerbResult` 闭环反馈重写 + `ctx.emitProgress`、`tap('*' \| 'motor_ack')` 微任务隔离探针与物理执行本体感觉回执、`registerVerb` / `ctx.registerVerb` 双向流式新动词（主名/短别名首挂载冲突保护 + `ctx.signal` `0 ms` 中止 + `executionMode` 串并控制）、`appendEntry`/`getEntries`/`initialEntriesJsonl` 零 Token 事件溯源状态恢复、模式自适应 `ctx.hasUI`/`ctx.ui`、`setActiveVerbs` 全后端动态 EBNF 掩码、`onCompact`（`/compact`）、`onDispose` 与 `registerProvider` |
+| **状态与热重载围栏** | 离散回合号 `turn_id` + `AbortController` | **双维单调围栏（`epoch` 因果纪元 × `generation` 挂载代数）** + `DisplayFrameFence` + `0 ms` 可中断物理执行队列，确定性 `SDK > CLI -e > 项目 > 全局` 挂载序与自动发现故障隔离（`loadErrors`） |
 
 只需一个单文件 **TypeScript (`.ts`) 或 ESM (`.mjs`)** 模块即可扩展自定义流式 DSL 动词、感知滤镜、零等待运动阀门与自定义双工模型后端，支持全局 `~/.openskydive/extensions/`、项目 `.openskydive/extensions/` 自动发现，以及网关与 Chrome 侧边栏 `/extensions` · `/compact` · `/reload` 在线热重载（零临时文件，保留会话 VFS 记忆与因果纪元）：
 

@@ -297,9 +297,15 @@ export async function handleMcpJsonRpcRequest(
 export async function startOpenSkydiveMcpStdioServer(
   port = 8787,
   host = "127.0.0.1",
-  extensionPaths?: string[]
+  extensionPaths?: string[],
+  autoDiscoverExtensions = true
 ): Promise<void> {
-  const agent = new AgentOverChromeBridge({ port, host, extensionPaths });
+  const agent = new AgentOverChromeBridge({
+    port,
+    host,
+    extensionPaths,
+    autoDiscoverExtensions,
+  });
   const wsUrl = await agent.start();
   process.stderr.write(`[OpenSkydive MCP] Bridge listening on ${wsUrl} (stdio JSON-RPC 2.0 ready)\n`);
 
