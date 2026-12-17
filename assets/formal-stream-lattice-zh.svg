@@ -1,0 +1,160 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1080 560" width="1080" height="560">
+  <defs>
+    <style>
+      .bg { fill: #0d1117; }
+      .panel { fill: #161b22; stroke: #30363d; stroke-width: 1.2; }
+      .panel-blue { fill: #161b22; stroke: #2f81f7; stroke-width: 1.4; }
+      .box-dark { fill: #0d1117; stroke: #30363d; stroke-width: 1; }
+      .bar-warn { fill: #3d1e20; stroke: #f85149; stroke-width: 1.1; }
+      .bar-amber { fill: #342614; stroke: #d29922; stroke-width: 1.1; }
+      .bar-green { fill: #122d22; stroke: #3fb950; stroke-width: 1.2; }
+      .bar-blue { fill: #13253e; stroke: #58a6ff; stroke-width: 1.2; }
+      .bar-purple { fill: #261b3a; stroke: #a371f7; stroke-width: 1.2; }
+      .node-live { fill: #13253e; stroke: #58a6ff; stroke-width: 1.6; }
+      .node-stale { fill: #21262d; stroke: #484f58; stroke-width: 1.1; stroke-dasharray: 4 3; }
+      .node-reload { fill: #122d22; stroke: #3fb950; stroke-width: 1.6; }
+      .title { font: 600 17.5px -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei", sans-serif; fill: #e6edf3; }
+      .subtitle { font: 400 12px -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei", sans-serif; fill: #8b949e; }
+      .sec { font: 600 13.5px -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei", sans-serif; fill: #e6edf3; }
+      .lbl { font: 600 11.5px -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei", sans-serif; fill: #e6edf3; }
+      .desc { font: 400 11px -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei", sans-serif; fill: #9ca3af; }
+      .mono { font: 500 11px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; fill: #79c0ff; }
+      .mono-g { font: 500 11px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; fill: #56d364; }
+      .mono-r { font: 500 11px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; fill: #ff7b72; }
+      .mono-p { font: 500 11px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; fill: #d2a8ff; }
+    </style>
+    <marker id="arr-g" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M 0 1.5 L 8.5 5 L 0 8.5 z" fill="#3fb950" />
+    </marker>
+    <marker id="arr-b" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M 0 1.5 L 8.5 5 L 0 8.5 z" fill="#58a6ff" />
+    </marker>
+    <marker id="arr-r" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M 0 1.5 L 8.5 5 L 0 8.5 z" fill="#f85149" />
+    </marker>
+    <marker id="arr-gray" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M 0 1.5 L 8.5 5 L 0 8.5 z" fill="#8b949e" />
+    </marker>
+  </defs>
+
+  <rect width="1080" height="560" rx="10" class="bg" />
+
+  <!-- Header -->
+  <text x="26" y="34" class="title">全双工形式化模型：首动作时延下界（TTFMA）流水线重叠与双维单调栅栏格 (ε, g)</text>
+  <text x="26" y="54" class="subtitle">左：串行闭合屏障 vs. 前缀可判定流式重叠定理  |  右：因果纪元 ε × 挂载代数 g 乘积偏序格上的无僵尸副作用不变量</text>
+
+  <!-- LEFT TOP PANEL: Half-Duplex Serial Turn Latency -->
+  <rect x="24" y="72" width="584" height="214" rx="8" class="panel" />
+  <text x="42" y="98" class="sec">1A. 半双工离散回合时延串行累加（后缀闭合阻塞）</text>
+  <text x="42" y="116" class="mono-r">TTFMA_HD = T_EOS (720ms) + T_TTFT + N_JSON·t_tok (22 tok) + T_await + T_Fitts</text>
+
+  <!-- Timeline axis HD -->
+  <line x1="42" y1="188" x2="588" y2="188" stroke="#484f58" stroke-width="1.2" marker-end="url(#arr-gray)" />
+  <rect x="44" y="142" width="112" height="36" rx="4" class="bar-warn" />
+  <text x="54" y="159" class="lbl">等待整句静音</text>
+  <text x="54" y="173" class="mono-r">T_EOS ≥ 720ms</text>
+
+  <rect x="158" y="142" width="84" height="36" rx="4" class="bar-amber" />
+  <text x="167" y="159" class="lbl">全图 Prefill</text>
+  <text x="167" y="173" class="mono">T_TTFT</text>
+
+  <rect x="244" y="142" width="136" height="36" rx="4" class="bar-warn" />
+  <text x="253" y="159" class="lbl">JSON 闭合等待 "}"</text>
+  <text x="253" y="173" class="mono-r">22 tok (后缀依赖)</text>
+
+  <rect x="382" y="142" width="96" height="36" rx="4" class="bar-warn" />
+  <text x="390" y="159" class="lbl">await Hook</text>
+  <text x="390" y="173" class="mono-r">挂起确认阻塞</text>
+
+  <rect x="480" y="142" width="96" height="36" rx="4" class="bar-blue" />
+  <text x="488" y="159" class="lbl">光标移动点击</text>
+  <text x="488" y="173" class="mono">T_Fitts(d)</text>
+
+  <text x="44" y="214" class="desc">• 瓶颈 1：JSON AST 为右括号闭合语言，第 1..N-1 个 Token 到达期间无法通过 Schema 校验。</text>
+  <text x="44" y="232" class="desc">• 瓶颈 2：若遇到 max_tokens 截断，整批半成品 JSON 调用全部作废（零渐进收益）。</text>
+  <text x="44" y="250" class="desc">• 瓶颈 3：回合内 await on("tool_call") 直接冻结解码器，破坏 60fps 帧新鲜度约束。</text>
+  <line x1="480" y1="134" x2="480" y2="196" stroke="#f85149" stroke-width="1.3" stroke-dasharray="3 2" />
+  <text x="442" y="272" class="mono-r">▲ 物理执行推迟至此</text>
+
+  <!-- LEFT BOTTOM PANEL: Full-Duplex Prefix-Decidable Stream Overlap -->
+  <rect x="24" y="300" width="584" height="238" rx="8" class="panel-blue" />
+  <text x="42" y="326" class="sec">1B. 全双工前缀可判定流式重叠（1-Token 谐波动词 + 换行前预飞行）</text>
+  <text x="42" y="344" class="mono-g">TTFMA_FD = T_TTFT_warm (158ms) + k_prefix·t_tok (4 tok)   [省去 T_EOS 与 JSON 闭合等待]</text>
+
+  <!-- Parallel tracks FD -->
+  <text x="42" y="376" class="lbl">S_in(t) 感知流</text>
+  <rect x="132" y="360" width="160" height="26" rx="4" class="bar-green" />
+  <text x="142" y="377" class="mono-g">开口即预热 Prefix-KV</text>
+  <rect x="300" y="360" width="280" height="26" rx="4" class="bar-green" />
+  <text x="310" y="377" class="desc">持续采样 60fps 帧 + coSpeak 同声补充 + 0ms 语音打断监听</text>
+
+  <text x="42" y="413" class="lbl">S_out(t) 解码</text>
+  <rect x="218" y="396" width="52" height="26" rx="4" class="bar-blue" />
+  <text x="225" y="413" class="mono">TTFT</text>
+  <rect x="272" y="396" width="82" height="26" rx="4" class="bar-blue" />
+  <text x="278" y="413" class="mono">pin320,480:</text>
+  <rect x="356" y="396" width="132" height="26" rx="4" class="bar-purple" />
+  <text x="364" y="413" class="mono-p">MacBook Air M4\n</text>
+  <rect x="490" y="396" width="88" height="26" rx="4" class="bar-blue" />
+  <text x="498" y="413" class="mono">c820,740\n</text>
+
+  <text x="42" y="451" class="lbl">物理执行器</text>
+  <rect x="354" y="434" width="120" height="26" rx="4" class="bar-green" />
+  <text x="362" y="451" class="mono-g">begin: 光标预飞 T_Fitts</text>
+  <rect x="488" y="434" width="92" height="26" rx="4" class="bar-amber" />
+  <text x="494" y="451" class="mono">Valve: confirm</text>
+
+  <line x1="354" y1="422" x2="354" y2="434" stroke="#3fb950" stroke-width="1.5" marker-end="url(#arr-g)" />
+  <text x="42" y="484" class="desc">• 换行前流水线重叠收益：Δ_headstart = min(T_tail, T_Fitts(d))，\n 到达时虚拟光标已就位目标坐标。</text>
+  <text x="42" y="502" class="desc">• 零等待阀门契约：onImpulse 耗时 &lt; 0.1ms（实测 ~0.15ms），结账页 click 原地嬗变为 confirm 4000。</text>
+  <text x="42" y="520" class="desc">• 主动静默：无需说话或操作时仅吐出单 Token "."（1 tok vs. JSON 15 tok），保持双工监听不断流。</text>
+
+  <!-- RIGHT PANEL: 2D Monotonic Product Lattice (epoch, generation) -->
+  <rect x="628" y="72" width="428" height="466" rx="8" class="panel" />
+  <text x="648" y="98" class="sec">2. 双维单调栅栏乘积格 (ε, g) ∈ ℕ × ℕ</text>
+  <text x="648" y="118" class="desc">取代半双工 turn_id，正交隔离「因果抢占」与「扩展热重载」</text>
+
+  <!-- Lattice Axes -->
+  <line x1="684" y1="364" x2="1024" y2="364" stroke="#8b949e" stroke-width="1.4" marker-end="url(#arr-gray)" />
+  <line x1="684" y1="364" x2="684" y2="148" stroke="#8b949e" stroke-width="1.4" marker-end="url(#arr-gray)" />
+  <text x="866" y="386" class="mono">因果纪元 ε (epoch) →</text>
+  <text x="646" y="140" class="mono-g">↑ 挂载代数 g (generation)</text>
+
+  <!-- Row g=1 -->
+  <rect x="706" y="302" width="84" height="42" rx="6" class="node-stale" />
+  <text x="724" y="321" class="mono">(ε=1, g=1)</text>
+  <text x="716" y="336" class="desc">旧纪元已围栏</text>
+
+  <line x1="790" y1="323" x2="824" y2="323" stroke="#f85149" stroke-width="1.4" marker-end="url(#arr-r)" />
+  <text x="792" y="313" class="mono-r">preempt</text>
+
+  <rect x="826" y="302" width="84" height="42" rx="6" class="node-stale" />
+  <text x="844" y="321" class="mono">(ε=2, g=1)</text>
+  <text x="836" y="336" class="desc">旧插件代已卸</text>
+
+  <!-- Vertical reload (2,1) -> (2,2) -->
+  <line x1="868" y1="302" x2="868" y2="236" stroke="#3fb950" stroke-width="1.6" marker-end="url(#arr-g)" />
+  <text x="876" y="274" class="mono-g">/reload (g++)</text>
+  <text x="876" y="288" class="desc">保留 ε=2 与 VFS</text>
+
+  <!-- Row g=2 -->
+  <rect x="826" y="190" width="84" height="44" rx="6" class="node-reload" />
+  <text x="844" y="210" class="mono-g">(ε=2, g=2)</text>
+  <text x="836" y="226" class="desc">热重载不断流</text>
+
+  <line x1="910" y1="212" x2="942" y2="212" stroke="#58a6ff" stroke-width="1.5" marker-end="url(#arr-b)" />
+  <text x="912" y="202" class="mono">steer</text>
+
+  <rect x="944" y="190" width="88" height="44" rx="6" class="node-live" />
+  <text x="962" y="210" class="mono">(ε=3, g=2)</text>
+  <text x="955" y="226" class="lbl">当前活动态</text>
+
+  <!-- Invariant Box -->
+  <rect x="648" y="402" width="388" height="120" rx="6" class="box-dark" />
+  <text x="662" y="423" class="lbl">栅栏提交充要条件（Fenced Commit Invariant）：</text>
+  <text x="662" y="443" class="mono-g">Commit(op @ ε₀, g₀) ⟺ (g₀ = g_now) ∧ (ε₀ = ε_now)</text>
+  <text x="662" y="465" class="desc">1. 语音插话 / 物理晃动鼠标：ε ↦ ε+1，0ms 触发 ctx.signal.abort()，</text>
+  <text x="662" y="482" class="desc">   清空旧纪元未决行与陈旧 followUp（返回 discardedFollowUps）。</text>
+  <text x="662" y="500" class="desc">2. 在线 /reload：g ↦ g+1 且 ε 不变，LIFO 执行 onDispose，旧代异步</text>
+  <text x="662" y="515" class="desc">   回调静默丢弃，新扩展通过 getEntries 事件溯源 0 Token 恢复状态。</text>
+</svg>
