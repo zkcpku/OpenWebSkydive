@@ -104,21 +104,21 @@
 
   <!-- Bar 1 -->
   <text x="44" y="384" class="lbl">OpenAI JSON tool_call</text>
-  <rect x="246" y="371" width="565" height="18" rx="3" class="bar-r" />
-  <text x="822" y="385" class="mono">113 tok (1.00x · 首动需 22 tok 等 "}" 闭合)</text>
+  <rect x="242" y="371" width="474" height="18" rx="3" class="bar-r" />
+  <text x="728" y="385" class="mono">113 tok (1.00x · 首动需 22 tok 等 "}" 闭合)</text>
 
   <!-- Bar 2 -->
   <text x="44" y="414" class="lbl">极简 JSON {"tool":...}</text>
-  <rect x="246" y="401" width="305" height="18" rx="3" class="bar-y" />
-  <text x="562" y="415" class="mono">61 tok  (1.85x · 首动需 11 tok 等 "}" 闭合)</text>
+  <rect x="242" y="401" width="256" height="18" rx="3" class="bar-y" />
+  <text x="510" y="415" class="mono">61 tok  (1.85x · 首动需 11 tok 等 "}" 闭合)</text>
 
   <!-- Bar 3 -->
   <text x="44" y="444" class="lbl">Skydive 标准前缀动词 DSL</text>
-  <rect x="246" y="431" width="155" height="18" rx="3" class="bar-b" />
-  <text x="412" y="445" class="mono">31 tok  (3.65x · \n 前预飞 · idle 仅 1 tok)</text>
+  <rect x="242" y="431" width="130" height="18" rx="3" class="bar-b" />
+  <text x="384" y="445" class="mono">31 tok  (3.65x · \n 前预飞 · idle 仅 1 tok)</text>
 
   <!-- Bar 4 -->
   <text x="44" y="474" class="lbl">无空格谐波短动词 DSL</text>
-  <rect x="246" y="461" width="140" height="18" rx="3" class="bar-g" />
-  <text x="398" y="475" class="mono-g">28 tok  (4.04x · -75.2% Token 税 · 首汉字上屏仅 4 tok · "." 单 Token 静默)</text>
+  <rect x="242" y="461" width="118" height="18" rx="3" class="bar-g" />
+  <text x="372" y="475" class="mono-g">28 tok  (4.04x · -75.2% Token 税 · 首汉字上屏仅 4 tok · "." 单 Token 静默)</text>
 </svg>

@@ -77,8 +77,8 @@
   <line x1="228" y1="271" x2="254" y2="271" stroke="#3fb950" stroke-width="1.5" marker-end="url(#ag)" />
 
   <rect x="256" y="232" width="228" height="78" rx="6" class="node-in" />
-  <text x="268" y="252" class="lbl">① 传入滤镜 / 反射弧</text>
-  <text x="392" y="252" class="mono-g">onPercept (&lt;1ms)</text>
+  <text x="268" y="252" class="lbl">① 传入滤镜</text>
+  <text x="472" y="252" text-anchor="end" class="mono-g">onPercept (&lt;1ms)</text>
   <text x="268" y="270" class="desc">• 感知 ctx.deliveryMode / isQuiescent</text>
   <text x="268" y="285" class="desc">• 返回 null 0ms 本地反射闭环（免 LLM）</text>
   <text x="268" y="300" class="desc">• 域名感知 setActiveVerbs 0 回合解掩码</text>
@@ -86,8 +86,8 @@
   <line x1="484" y1="271" x2="510" y2="271" stroke="#3fb950" stroke-width="1.5" marker-end="url(#ag)" />
 
   <rect x="512" y="232" width="232" height="78" rx="6" class="node-wire" />
-  <text x="524" y="252" class="lbl">② 出站瞬态投影</text>
-  <text x="626" y="252" class="mono">onModelPayload (&lt;0.5ms)</text>
+  <text x="524" y="252" class="lbl">② 瞬态投影</text>
+  <text x="732" y="252" text-anchor="end" class="mono">onModelPayload (&lt;0.5ms)</text>
   <text x="524" y="270" class="desc">• 禁 Promise · 仅改写出站线载荷</text>
   <text x="524" y="285" class="desc">• 如 /guide 注入瞬态只读提示</text>
   <text x="524" y="300" class="desc">• 保持本地会话日志与 KV 缓存纯净</text>
@@ -113,21 +113,21 @@
   <line x1="822" y1="389" x2="794" y2="389" stroke="#58a6ff" stroke-width="1.5" marker-end="url(#ab)" />
 
   <rect x="534" y="350" width="258" height="78" rx="6" class="node-valve" />
-  <text x="546" y="370" class="lbl">③ 传出安全阀门</text>
-  <text x="646" y="370" class="mono-r">onImpulse (&lt;0.1ms 禁 await)</text>
+  <text x="546" y="370" class="lbl">③ 传出阀门</text>
+  <text x="780" y="370" text-anchor="end" class="mono-r">onImpulse (&lt;0.1ms 禁 await)</text>
   <text x="546" y="388" class="desc">• 返回 Promise 立即抛 TypeError</text>
   <text x="546" y="403" class="desc">• 动作嬗变 click → confirm 4000</text>
   <text x="546" y="418" class="desc">• 判别子改变自动跳过原动词 execute</text>
 
   <line x1="534" y1="389" x2="506" y2="389" stroke="#58a6ff" stroke-width="1.5" marker-end="url(#ab)" />
 
-  <rect x="278" y="350" width="226" height="78" rx="6" class="node-act" />
-  <text x="290" y="370" class="lbl">物理执行器 &amp; 异步动词执行</text>
-  <text x="290" y="388" class="mono">CDP / 机械臂 + execute(ctx.signal)</text>
-  <text x="290" y="404" class="desc">• 回传 motor_ack 本体感觉回执</text>
-  <text x="290" y="419" class="desc">• ctx.emitDsl / ctx.emitProgress</text>
+  <rect x="272" y="350" width="232" height="78" rx="6" class="node-act" />
+  <text x="284" y="370" class="lbl">物理执行器 &amp; 异步动词执行</text>
+  <text x="284" y="388" class="mono">CDP / 机械臂 + execute(signal)</text>
+  <text x="284" y="404" class="desc">• 回传 motor_ack 本体感觉回执</text>
+  <text x="284" y="419" class="desc">• ctx.emitDsl / ctx.emitProgress</text>
 
-  <line x1="278" y1="389" x2="250" y2="389" stroke="#a371f7" stroke-width="1.5" marker-end="url(#ap)" />
+  <line x1="272" y1="389" x2="250" y2="389" stroke="#a371f7" stroke-width="1.5" marker-end="url(#ap)" />
 
   <rect x="42" y="350" width="206" height="78" rx="6" class="node-fb" />
   <text x="54" y="370" class="lbl">④ 闭环反馈重写</text>
@@ -143,11 +143,11 @@
   <rect x="24" y="460" width="1032" height="98" rx="8" class="band-tap" />
   <text x="42" y="484" class="sec">3. 零背压旁路探针与厂商中立因果纪元可观测层（queueMicrotask 隔离 · 主干流延迟严格 +0.00 ms）</text>
 
-  <rect x="42" y="496" width="474" height="48" rx="5" class="chip" />
-  <text x="54" y="515" class="mono-p">bus.tap("*" | "percept" | "impulse" | "verb_result" | "preempt" | "motor_ack")</text>
-  <text x="54" y="532" class="desc">异常与慢 I/O 完全隔离至 tapErrors / errorsByExtension，绝不反压实时音视频与解码流</text>
+  <rect x="42" y="496" width="510" height="48" rx="5" class="chip" />
+  <text x="54" y="515" class="mono-p">bus.tap("*" | "percept" | "impulse" | "verb_result" | "motor_ack")</text>
+  <text x="54" y="532" class="desc">异常与慢 I/O 完全隔离至 tapErrors / errorsByExtension，绝不反压实时音视频流</text>
 
-  <rect x="534" y="496" width="504" height="48" rx="5" class="chip" />
-  <text x="546" y="515" class="mono-g">core:causal-spans → DuplexSpanRecord (traceId = "skydive:epoch:N")</text>
-  <text x="546" y="532" class="desc">精确记录 preNewlineHeadStartMs 换行前飞行提前量、阀门嬗变与物理执行闭环耗时</text>
+  <rect x="564" y="496" width="474" height="48" rx="5" class="chip" />
+  <text x="576" y="515" class="mono-g">core:causal-spans → DuplexSpanRecord (traceId="skydive:epoch:N")</text>
+  <text x="576" y="532" class="desc">精确记录 preNewlineHeadStartMs 换行前预飞提前量、阀门嬗变与物理执行耗时</text>
 </svg>
