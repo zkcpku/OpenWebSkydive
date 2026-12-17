@@ -31,6 +31,24 @@ export class GeminiLiveAdapter implements OmniRealtimeAdapter {
   private coordSpace: "pixel" | "norm1000" = "pixel";
   private lastSentUiGrounding = "";
 
+  updateSessionInstructions(systemPrompt: string): void {
+    if (this.ws && this.ws.readyState === WebSocket.OPEN && this.setupDone) {
+      this.ws.send(
+        JSON.stringify({
+          clientContent: {
+            turns: [
+              {
+                role: "user",
+                parts: [{ text: `[Runtime Verb & Policy Update]\n${systemPrompt}` }],
+              },
+            ],
+            turnComplete: false,
+          },
+        })
+      );
+    }
+  }
+
   async connect(
     config: OmniSessionConfig,
     systemPrompt: string,

@@ -29,6 +29,20 @@ export class DashScopeOmniAdapter implements OmniRealtimeAdapter {
   private coordSpace: "pixel" | "norm1000" = "pixel";
   private lastSentUiGrounding = "";
 
+  updateSessionInstructions(systemPrompt: string): void {
+    if (this.ws && this.ws.readyState === WebSocket.OPEN) {
+      this.ws.send(
+        JSON.stringify({
+          event_id: `evt_${Date.now()}`,
+          type: "session.update",
+          session: {
+            instructions: systemPrompt,
+          },
+        })
+      );
+    }
+  }
+
   async connect(
     config: OmniSessionConfig,
     systemPrompt: string,

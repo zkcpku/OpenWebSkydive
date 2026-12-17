@@ -8,7 +8,7 @@ import {
   type DuplexExtension,
   type DuplexExtensionAPI,
 } from "@openskydive/protocol";
-import { loadDuplexExtensions } from "./extension-loader.js";
+import { loadDuplexExtensions, type ExtensionLoadError } from "./extension-loader.js";
 import type { OmniProviderFactory } from "./providers/types.js";
 import { SkydiveGatewaySession } from "./session.js";
 
@@ -64,6 +64,7 @@ export interface GatewayServerHandle {
   port: number;
   url: string;
   loadedExtensionPaths: () => string[];
+  extensionLoadErrors: () => ExtensionLoadError[];
   /** Register or override a full-duplex `OmniRealtimeAdapter` provider at runtime. */
   registerProvider: (name: string, factory: OmniProviderFactory) => void;
   /** Remove a custom provider registered via `registerProvider` or `options.providers`. */
@@ -73,6 +74,7 @@ export interface GatewayServerHandle {
   /** Hot-reloads disk & in-memory `DuplexExtension` modules across all active sessions (`pi /reload` equivalent). */
   reloadExtensions: (extraExtensions?: DuplexExtension[]) => Promise<{
     loadedPaths: string[];
+    loadErrors: ExtensionLoadError[];
     updatedSessions: number;
   }>;
   setActiveVerbs: (verbs: readonly string[] | null, sessionId?: string) => DuplexDiagnostics;
@@ -165,9 +167,11 @@ export async function startOmniGatewayServer(
     cacheBust: false,
   });
   let activeLoadedPaths = initialLoaded.loadedPaths;
+  let activeLoadErrors = initialLoaded.loadErrors;
+  // SDK inline `options.extensions` -> explicit CLI `-e` -> project `.openskydive` -> global `~/.openskydive`
   let activeExtensions: DuplexExtension[] = [
-    ...initialLoaded.extensions,
     ...(options.extensions ?? []),
+    ...initialLoaded.extensions,
   ];
   const headlessKernel = new DuplexAgent({
     extensions: activeExtensions,
@@ -181,9 +185,10 @@ export async function startOmniGatewayServer(
       cacheBust: true,
     });
     activeLoadedPaths = reloaded.loadedPaths;
+    activeLoadErrors = reloaded.loadErrors;
     activeExtensions = [
-      ...reloaded.extensions,
       ...(extraExtensions ?? options.extensions ?? []),
+      ...reloaded.extensions,
     ];
     extensionProviders.clear();
     headlessKernel.reloadExtensions(activeExtensions);
@@ -192,6 +197,7 @@ export async function startOmniGatewayServer(
     }
     return {
       loadedPaths: activeLoadedPaths,
+      loadErrors: activeLoadErrors,
       updatedSessions: sessions.size,
     };
   };
@@ -254,6 +260,7 @@ export async function startOmniGatewayServer(
         paradigm: "full-duplex-bus",
         connectedSessions: sessions.size,
         loadedExtensions: activeLoadedPaths,
+        extensionLoadErrors: activeLoadErrors,
         providers: listProviders(),
       });
       return;
@@ -285,6 +292,7 @@ export async function startOmniGatewayServer(
           sendJson(res, 200, {
             ok: true,
             loadedPaths: [...activeLoadedPaths],
+            loadErrors: [...activeLoadErrors],
             loadedExtensions: activeDiag.extensions,
             commands: activeDiag.commands,
             customVerbs: activeDiag.customVerbs,
@@ -445,6 +453,7 @@ export async function startOmniGatewayServer(
     port: actualPort,
     url: `ws://${host}:${actualPort}/realtime/sd?protocol=openskydive-v1`,
     loadedExtensionPaths: () => [...activeLoadedPaths],
+    extensionLoadErrors: () => [...activeLoadErrors],
     registerProvider: (name: string, factory: OmniProviderFactory) => {
       const clean = name.trim().toLowerCase();
       if (!clean || /\s/.test(clean)) {

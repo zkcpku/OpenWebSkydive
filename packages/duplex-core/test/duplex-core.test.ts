@@ -883,3 +883,71 @@ test("DuplexBus enforces alias-aware first-mounted verb conflict precedence with
   bus.dispose();
 });
 
+test("PrefixVerbStreamParser supports spaceless 1-token harmonic verb+coordinate flight and preserves digit-suffixed verbs", () => {
+  type Percept = { kind: "tick" };
+  type Action = { kind: string; x: number; y: number };
+
+  const robotHarmonic = defineCoreExtension<Percept, Action, { x: number; y: number }>((bus) => {
+    bus.name("robot:harmonic-coords");
+    bus.registerVerb({
+      verb: "reach",
+      aliases: ["r"],
+      syntax: "r<X>,<Y>",
+      preview: (rawArgs) => {
+        const comma = rawArgs.indexOf(",");
+        if (comma <= 0 || comma >= rawArgs.length - 1) return null;
+        const x = Number(rawArgs.slice(0, comma));
+        const y = Number(rawArgs.slice(comma + 1));
+        return Number.isFinite(x) && Number.isFinite(y) ? { x, y } : null;
+      },
+      parse: (rawArgs) => {
+        const comma = rawArgs.indexOf(",");
+        if (comma <= 0) return null;
+        return {
+          action: {
+            kind: "reach",
+            x: Number(rawArgs.slice(0, comma)),
+            y: Number(rawArgs.slice(comma + 1)),
+          },
+        };
+      },
+    });
+    bus.registerVerb({
+      verb: "pen2",
+      syntax: "pen2 <X>,<Y>",
+      parse: (rawArgs) => {
+        const comma = rawArgs.indexOf(",");
+        if (comma <= 0) return null;
+        return {
+          action: {
+            kind: "pen2",
+            x: Number(rawArgs.slice(0, comma)),
+            y: Number(rawArgs.slice(comma + 1)),
+          },
+        };
+      },
+    });
+  });
+
+  const bus = new DuplexBus<Percept, Action, { x: number; y: number }>({
+    extensions: [robotHarmonic],
+  });
+
+  // 1. Pre-newline speculative `begin` fires on spaceless `r420,180` before `\n`!
+  const preUpdates = bus.feed("r420,180");
+  assert.equal(preUpdates.length, 1);
+  assert.equal(preUpdates[0].op, "begin");
+  assert.deepEqual(preUpdates[0].preview, { x: 420, y: 180 });
+
+  // 2. Newline finalizes `r420,180`, negative relative `r-12,8`, and registered digit-suffixed `pen2 90,45`
+  const readyUpdates = bus
+    .feed("\nr-12,8\npen2 90,45\n")
+    .filter((u) => u.op === "ready");
+  assert.equal(readyUpdates.length, 3);
+  assert.deepEqual(readyUpdates[0].action, { kind: "reach", x: 420, y: 180 });
+  assert.deepEqual(readyUpdates[1].action, { kind: "reach", x: -12, y: 8 });
+  assert.deepEqual(readyUpdates[2].action, { kind: "pen2", x: 90, y: 45 });
+  bus.dispose();
+});
+
+

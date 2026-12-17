@@ -344,7 +344,10 @@ function nowMicros(): number {
     : Date.now() * 1000;
 }
 
-function splitVerbHead(trimmed: string): { verbLower: string; rawArgs: string } {
+function splitVerbHead(
+  trimmed: string,
+  verbs?: ReadonlyMap<string, unknown>
+): { verbLower: string; rawArgs: string } {
   const len = trimmed.length;
   let i = 0;
   while (i < len) {
@@ -352,14 +355,41 @@ function splitVerbHead(trimmed: string): { verbLower: string; rawArgs: string } 
     if (c === 32 || c === 9 || c === 58) break;
     i++;
   }
-  const verbLower = trimmed.slice(0, i).toLowerCase();
+  const tokenLower = trimmed.slice(0, i).toLowerCase();
+  if (!verbs || verbs.has(tokenLower)) {
+    let j = i;
+    while (j < len && (trimmed.charCodeAt(j) === 32 || trimmed.charCodeAt(j) === 9)) j++;
+    if (j < len && trimmed.charCodeAt(j) === 58) {
+      j++;
+      while (j < len && (trimmed.charCodeAt(j) === 32 || trimmed.charCodeAt(j) === 9)) j++;
+    }
+    return { verbLower: tokenLower, rawArgs: trimmed.slice(j) };
+  }
+
+  // Spaceless 1-token harmonic verb + numeric coordinate fast path (e.g. `r420,180`, `m-12,8`)
+  let k = 0;
+  while (k < i) {
+    const ch = tokenLower.charCodeAt(k);
+    if ((ch >= 97 && ch <= 122) || ch === 95) k++;
+    else break;
+  }
+  if (k > 0 && k < i) {
+    const nextCode = trimmed.charCodeAt(k);
+    if ((nextCode >= 48 && nextCode <= 57) || nextCode === 43 || nextCode === 45) {
+      const alphaVerb = tokenLower.slice(0, k);
+      if (verbs.has(alphaVerb)) {
+        return { verbLower: alphaVerb, rawArgs: trimmed.slice(k) };
+      }
+    }
+  }
+
   let j = i;
   while (j < len && (trimmed.charCodeAt(j) === 32 || trimmed.charCodeAt(j) === 9)) j++;
   if (j < len && trimmed.charCodeAt(j) === 58) {
     j++;
     while (j < len && (trimmed.charCodeAt(j) === 32 || trimmed.charCodeAt(j) === 9)) j++;
   }
-  return { verbLower, rawArgs: trimmed.slice(j) };
+  return { verbLower: tokenLower, rawArgs: trimmed.slice(j) };
 }
 
 /** O(1) max-6-char tail check for partial `<think>` prefix across chunk boundaries (zero allocation when no `<` in tail). */
@@ -426,7 +456,7 @@ export class PrefixVerbStreamParser<TAction, TPreview = unknown> {
   } | null {
     const trimmed = rawLine.trim();
     if (!trimmed || trimmed.charCodeAt(0) === 35) return null; // '#' comment
-    const { verbLower, rawArgs } = splitVerbHead(trimmed);
+    const { verbLower, rawArgs } = splitVerbHead(trimmed, this.verbs);
     const spec = this.verbs.get(verbLower);
     if (!spec) return null;
     const parsed = spec.parse(rawArgs, rawLine);
@@ -443,7 +473,7 @@ export class PrefixVerbStreamParser<TAction, TPreview = unknown> {
     params?: unknown;
   }> {
     const out: Array<{
-      update: StreamActionUpdate<TAction, TPreview>;
+      update: StreamActionUpdate<TAction, any>;
       spec?: CoreVerbSpec<TAction, any, TPreview, any>;
       params?: unknown;
     }> = [];
@@ -465,21 +495,23 @@ export class PrefixVerbStreamParser<TAction, TPreview = unknown> {
         rem = combined.slice(closeIdx + 8);
         continue;
       }
-      const openIdx = rem.indexOf("<think>");
-      if (openIdx !== -1) {
-        if (openIdx > 0) {
-          out.push(...this.consumeClean(rem.slice(0, openIdx), epoch));
+      if (rem.includes("<")) {
+        const openIdx = rem.indexOf("<think>");
+        if (openIdx !== -1) {
+          if (openIdx > 0) {
+            out.push(...this.consumeClean(rem.slice(0, openIdx), epoch));
+          }
+          this.insideThink = true;
+          this.thinkBuf = "";
+          rem = rem.slice(openIdx + 7);
+          continue;
         }
-        this.insideThink = true;
-        this.thinkBuf = "";
-        rem = rem.slice(openIdx + 7);
-        continue;
-      }
-      const holdLen = trailingThinkPrefixLen(rem, "<think>");
-      if (holdLen > 0) {
-        this.openTagHoldBuf = rem.slice(rem.length - holdLen);
-        rem = rem.slice(0, rem.length - holdLen);
-        if (!rem) break;
+        const holdLen = trailingThinkPrefixLen(rem, "<think>");
+        if (holdLen > 0) {
+          this.openTagHoldBuf = rem.slice(rem.length - holdLen);
+          rem = rem.slice(0, rem.length - holdLen);
+          if (!rem) break;
+        }
       }
       out.push(...this.consumeClean(rem, epoch));
       rem = "";
@@ -501,52 +533,59 @@ export class PrefixVerbStreamParser<TAction, TPreview = unknown> {
       params?: unknown;
     }> = [];
 
-    for (let i = 0; i < text.length; i++) {
-      const ch = text[i];
-      if (ch === "\n") {
-        const pre = this.trySpeculative(epoch);
-        if (pre) out.push(...pre);
-        const raw = this.lineBuf.endsWith("\r") ? this.lineBuf.slice(0, -1) : this.lineBuf;
-        const trimmed = raw.trim();
-        const id = this.activeId ?? `${this.idPrefix}_${++this.seq}`;
-        const parsed = trimmed ? this.parseLine(raw) : null;
-        if (parsed) {
-          if (!this.activeId) {
-            out.push({
-              update: { id, op: "begin", epoch, rawLine: trimmed, preview: parsed.preview },
-              spec: parsed.spec,
-            });
-          }
+    let cursor = 0;
+    while (cursor < text.length) {
+      const nlIdx = text.indexOf("\n", cursor);
+      if (nlIdx === -1) {
+        this.lineBuf += cursor === 0 ? text : text.slice(cursor);
+        break;
+      }
+      if (nlIdx > cursor) {
+        this.lineBuf += text.slice(cursor, nlIdx);
+      }
+      const pre = this.trySpeculative(epoch);
+      if (pre) out.push(...pre);
+      const raw =
+        this.lineBuf.length > 0 && this.lineBuf.charCodeAt(this.lineBuf.length - 1) === 13
+          ? this.lineBuf.slice(0, -1)
+          : this.lineBuf;
+      const trimmed = raw.trim();
+      const id = this.activeId ?? `${this.idPrefix}_${++this.seq}`;
+      const parsed = trimmed ? this.parseLine(raw) : null;
+      if (parsed) {
+        if (!this.activeId) {
           out.push({
-            update: {
-              id,
-              op: "ready",
-              epoch,
-              rawLine: trimmed,
-              preview: parsed.preview,
-              action: parsed.action,
-            },
+            update: { id, op: "begin", epoch, rawLine: trimmed, preview: parsed.preview },
             spec: parsed.spec,
-            params: parsed.params,
-          });
-        } else if (this.activeId) {
-          out.push({
-            update: {
-              id: this.activeId,
-              op: "cancelled",
-              epoch,
-              rawLine: trimmed,
-              reason: "Unrecognized DSL line",
-            },
           });
         }
-        this.lineBuf = "";
-        this.activeId = null;
-        this.emittedDeltaLen = 0;
-        continue;
+        out.push({
+          update: {
+            id,
+            op: "ready",
+            epoch,
+            rawLine: trimmed,
+            preview: parsed.preview,
+            action: parsed.action,
+          },
+          spec: parsed.spec,
+          params: parsed.params,
+        });
+      } else if (this.activeId) {
+        out.push({
+          update: {
+            id: this.activeId,
+            op: "cancelled",
+            epoch,
+            rawLine: trimmed,
+            reason: "Unrecognized DSL line",
+          },
+        });
       }
-
-      this.lineBuf += ch;
+      this.lineBuf = "";
+      this.activeId = null;
+      this.emittedDeltaLen = 0;
+      cursor = nlIdx + 1;
     }
 
     if (this.lineBuf.length > 0) {
@@ -564,7 +603,7 @@ export class PrefixVerbStreamParser<TAction, TPreview = unknown> {
   }> | null {
     const leading = this.lineBuf.trimStart();
     if (leading.length < 2) return null;
-    const { verbLower, rawArgs } = splitVerbHead(leading);
+    const { verbLower, rawArgs } = splitVerbHead(leading, this.verbs);
     if (!rawArgs && !leading.endsWith(" ")) return null;
     const spec = this.verbs.get(verbLower);
     if (!spec) return null;

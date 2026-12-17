@@ -74,7 +74,7 @@ Two classic `pi` extensions illustrate continuous-time control in Full-Duplex:
 
 ### Law 4: Dual Monotonic Fencing Replaces Discrete Turn IDs (`turn_id` $\to$ `epoch++` & `generation++`)
 
-Every voice barge-in (`"不对，停一下"`), physical mouse `NACK`, or cross-origin navigation calls `preempt()`, atomically advancing `epoch++` and `DisplayFrameFence`. Meanwhile, hot-reloading extensions (`/reload`) preserves `epoch` without dropping the live session while advancing `generation++` (`pi` `ExtensionRunner.invalidate` counterpart), fencing any pending async `execute()`, `injectPercept()`, or `emitDsl()` from unloaded extensions and isolating synchronous hook exceptions (`extensionErrors`) so user extensions can never crash the real-time media stream.
+Every voice barge-in (`"不对，停一下"`), physical mouse `NACK`, or cross-origin navigation calls `preempt()`, atomically advancing `epoch++`, `DisplayFrameFence`, and `0 ms`-interruptible physical CDP timers (`move` / `sleep` / `wait`). Meanwhile, hot-reloading extensions (`/reload`) preserves `epoch` without dropping the live session while advancing `generation++` (`pi` `ExtensionRunner.invalidate` counterpart), fencing any pending async `execute()`, `injectPercept()`, or `emitDsl()` from unloaded extensions, enforcing deterministic `SDK > CLI -e > project > global` load precedence, and isolating both broken discovered modules (`loadErrors`) and runtime hook exceptions (`extensionErrors`) so user extensions can never crash the real-time media stream.
 
 ---
 

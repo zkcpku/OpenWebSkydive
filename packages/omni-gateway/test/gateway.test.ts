@@ -1427,4 +1427,115 @@ test("OmniGateway stages ui/appendEntry/getEntries in async extensions, preserve
   }
 });
 
+test("loadDuplexExtensions & OmniGateway enforce pi precedence (SDK > CLI -e > project > global) and fault-isolate broken auto-discovered extensions across /reload", async () => {
+  const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), "openskydive-precedence-"));
+  const globalDir = path.join(tmpRoot, "global-ext");
+  const projRoot = path.join(tmpRoot, "proj");
+  const localDir = path.join(projRoot, ".openskydive", "extensions");
+  const cliFile = path.join(tmpRoot, "cli-override.ts");
+  fs.mkdirSync(globalDir, { recursive: true });
+  fs.mkdirSync(localDir, { recursive: true });
+
+  // Global defines `mark` + alias `mk` (lowest precedence)
+  fs.writeFileSync(
+    path.join(globalDir, "global-mark.ts"),
+    `import { defineDuplexExtension } from "@openskydive/protocol";
+     export default defineDuplexExtension((bus) => {
+       bus.name("global:mark");
+       bus.registerVerb({
+         verb: "mark",
+         aliases: ["mk"],
+         syntax: "mark <note>",
+         parse: (rawArgs) => ({ params: { from: "global", note: rawArgs } }),
+         execute: (p) => "global:" + p.note,
+       });
+     });\n`
+  );
+
+  // Project local defines `mark` + `local_only`, PLUS a broken syntax/factory file that must NOT crash startup!
+  fs.writeFileSync(
+    path.join(localDir, "local-mark.ts"),
+    `import { defineDuplexExtension } from "@openskydive/protocol";
+     export default defineDuplexExtension((bus) => {
+       bus.name("project:mark");
+       bus.registerVerb({
+         verb: "mark",
+         syntax: "mark <note>",
+         parse: (rawArgs) => ({ params: { from: "project", note: rawArgs } }),
+         execute: (p) => "project:" + p.note,
+       });
+       bus.registerCommand("where_from", { handler: () => "project-ok" });
+     });\n`
+  );
+  const brokenPath = path.join(localDir, "zzz-broken.ts");
+  fs.writeFileSync(
+    brokenPath,
+    `export default async function brokenExt() { throw new Error("Simulated broken auto-discovered extension"); }\n`
+  );
+
+  // Explicit CLI `-e` defines `mark` + alias `mk` -> must beat BOTH project and global!
+  fs.writeFileSync(
+    cliFile,
+    `import { defineDuplexExtension } from "@openskydive/protocol";
+     export default defineDuplexExtension((bus) => {
+       bus.name("cli:mark");
+       bus.registerVerb({
+         verb: "mark",
+         aliases: ["mk"],
+         syntax: "mark <note>",
+         parse: (rawArgs) => ({ params: { from: "cli", note: rawArgs } }),
+         execute: (p) => "cli:" + p.note,
+       });
+     });\n`
+  );
+
+  const directLoaded = await loadDuplexExtensions([cliFile], {
+    cwd: projRoot,
+    autoDiscover: true,
+    includeGlobal: true,
+    globalDir,
+  });
+  assert.equal(directLoaded.extensions.length, 3, "CLI + healthy project + healthy global loaded");
+  assert.equal(directLoaded.loadErrors.length, 1, "Broken auto-discovered extension isolated into loadErrors");
+  assert.match(directLoaded.loadErrors[0].error, /Simulated broken auto-discovered extension/);
+
+  const kernel = new DuplexAgent({ extensions: directLoaded.extensions });
+  const diag = kernel.diagnostics();
+  assert.deepEqual(diag.verbConflicts, [
+    { verb: "mark", winner: "cli:mark", ignored: "project:mark" },
+    { verb: "mark", winner: "cli:mark", ignored: "global:mark" },
+  ]);
+  kernel.dispose();
+
+  // Verify live OmniGateway survives broken `.openskydive/extensions/zzz-broken.ts` and recovers cleanly on `/reload` once fixed!
+  const gateway = await startOmniGatewayServer(0, "127.0.0.1", {
+    cwd: projRoot,
+    extensionPaths: [cliFile],
+    autoDiscoverExtensions: true,
+  });
+  try {
+    assert.equal(gateway.extensionLoadErrors().length, 1);
+    const cmdBefore = await gateway.executeCommand("/where_from");
+    assert.equal(cmdBefore.output, "project-ok");
+
+    // Fix the broken extension on disk and hot-reload -> `loadErrors` drops to 0 and new `/repaired` command goes live!
+    fs.writeFileSync(
+      brokenPath,
+      `import { defineDuplexExtension } from "@openskydive/protocol";
+       export default defineDuplexExtension((bus) => {
+         bus.name("project:repaired");
+         bus.registerCommand("repaired", { handler: () => "repaired-after-reload" });
+       });\n`
+    );
+    const reloadOut = await gateway.reloadExtensions();
+    assert.equal(reloadOut.loadErrors.length, 0, "Fixing disk extension cleared loadErrors on /reload");
+    const cmdAfter = await gateway.executeCommand("/repaired");
+    assert.equal(cmdAfter.output, "repaired-after-reload");
+  } finally {
+    await gateway.close();
+    fs.rmSync(tmpRoot, { recursive: true, force: true });
+  }
+});
+
+
 

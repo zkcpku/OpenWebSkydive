@@ -217,7 +217,6 @@ export class BrowserOmniRuntime {
    */
   setActiveVerbs(verbs: readonly string[] | null): DuplexDiagnostics {
     this.kernel.setActiveVerbs(verbs);
-    this.syncDirectUpstreamPrompt();
     return this.kernel.diagnostics();
   }
 
@@ -226,8 +225,8 @@ export class BrowserOmniRuntime {
   }
 
   private syncDirectUpstreamPrompt(): void {
+    const updatedPrompt = this.kernel.buildSystemPrompt();
     if (this.directVllmWs && this.directVllmWs.readyState === WebSocket.OPEN) {
-      const updatedPrompt = this.kernel.buildSystemPrompt();
       const updatedEbnf = this.kernel.buildEbnfGrammar();
       this.directVllmWs.send(
         JSON.stringify({
@@ -235,6 +234,25 @@ export class BrowserOmniRuntime {
           session: {
             instructions: updatedPrompt,
             ...(this.opts.strictGrammar ? { guided_grammar: updatedEbnf } : {}),
+          },
+        })
+      );
+    }
+    if (
+      this.directGeminiWs &&
+      this.directGeminiWs.readyState === WebSocket.OPEN &&
+      this.geminiSetupDone
+    ) {
+      this.directGeminiWs.send(
+        JSON.stringify({
+          clientContent: {
+            turns: [
+              {
+                role: "user",
+                parts: [{ text: `[Runtime Verb & Policy Update]\n${updatedPrompt}` }],
+              },
+            ],
+            turnComplete: false,
           },
         })
       );

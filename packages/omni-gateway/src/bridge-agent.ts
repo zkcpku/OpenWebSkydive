@@ -114,11 +114,18 @@ export class AgentOverChromeBridge {
   }
 
   /**
+   * Lists any fault-isolated extension discovery errors recorded during startup or `/reload`.
+   */
+  extensionLoadErrors() {
+    return this.server?.extensionLoadErrors() ?? [];
+  }
+
+  /**
    * Hot-reloads disk and in-memory `DuplexExtension` modules across all active sessions.
    */
   async reloadExtensions(
     extraExtensions?: DuplexExtension[]
-  ): Promise<{ loadedPaths: string[]; updatedSessions: number }> {
+  ) {
     if (extraExtensions) {
       this.opts.extensions = extraExtensions;
     }

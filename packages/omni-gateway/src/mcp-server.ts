@@ -248,6 +248,7 @@ export async function handleMcpJsonRpcRequest(
               textResult = JSON.stringify({
                 ok: true,
                 loadedPaths: agent.loadedExtensionPaths(),
+                loadErrors: agent.extensionLoadErrors(),
                 duplexKernel: agent.getDuplexDiagnostics(),
               });
             }

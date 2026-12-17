@@ -5,6 +5,11 @@ import path from "node:path";
 import { pathToFileURL } from "node:url";
 import type { AsyncDuplexExtension, DuplexExtension } from "@openskydive/protocol";
 
+export interface ExtensionLoadError {
+  path: string;
+  error: string;
+}
+
 export interface LoadExtensionsOptions {
   cwd?: string;
   /** Auto-discover `.openskydive/extensions/*.{ts,mjs,js}` (and `<subdir>/index.*`) in `cwd` (default: `true`). */
@@ -15,6 +20,8 @@ export interface LoadExtensionsOptions {
   globalDir?: string;
   /** Bust ESM module cache on reload so live file edits take effect immediately (`pi /reload` style). */
   cacheBust?: boolean;
+  /** When `true`, also isolate import/factory errors in explicit `-e` paths into `loadErrors` instead of throwing. */
+  isolateExplicitErrors?: boolean;
 }
 
 const EXT_FILE_RE = /\.(?:m?ts|m?js)$/i;
@@ -161,31 +168,83 @@ async function compileTypeScriptExtensionToDataUrl(
     return resolveBareSpecifierToUrl(spec, realPath);
   };
 
-  // Collect all module specifiers in static import/export declarations & dynamic import() calls
-  const specPattern =
-    /((?:from|import)\s*["'])([^"'\r\n]+)(["'])|(import\s*\(\s*["'])([^"'\r\n]+)(["']\s*\))/g;
-  const matches = Array.from(jsBody.matchAll(specPattern));
+  // Rewrite ESM module specifiers via TypeScript AST (zero false positives on strings/identifiers like `"where_from"`),
+  // with statement-anchored fallback when `typescript` is unavailable.
   let rewritten = jsBody;
-
-  if (matches.length > 0) {
-    let cursor = 0;
-    const chunks: string[] = [];
-    for (const m of matches) {
-      const idx = m.index ?? 0;
-      chunks.push(jsBody.slice(cursor, idx));
-      if (m[2] !== undefined) {
-        const resolved = await resolveSpec(m[2]);
-        chunks.push(`${m[1]}${resolved}${m[3]}`);
-      } else if (m[5] !== undefined) {
-        const resolved = await resolveSpec(m[5]);
-        chunks.push(`${m[4]}${resolved}${m[6]}`);
-      } else {
-        chunks.push(m[0]);
+  let astHandled = false;
+  try {
+    const tsMod: any = await import("typescript");
+    const ts = tsMod.default ?? tsMod;
+    const sf = ts.createSourceFile(realPath, jsBody, ts.ScriptTarget.ES2022, false, ts.ScriptKind.JS);
+    const spans: Array<{ start: number; end: number; spec: string }> = [];
+    const visit = (node: any) => {
+      if (
+        (ts.isImportDeclaration(node) || ts.isExportDeclaration(node)) &&
+        node.moduleSpecifier &&
+        ts.isStringLiteral(node.moduleSpecifier)
+      ) {
+        spans.push({
+          start: node.moduleSpecifier.getStart(sf),
+          end: node.moduleSpecifier.getEnd(),
+          spec: node.moduleSpecifier.text,
+        });
+      } else if (
+        ts.isCallExpression(node) &&
+        node.expression?.kind === ts.SyntaxKind.ImportKeyword &&
+        node.arguments?.length >= 1 &&
+        ts.isStringLiteral(node.arguments[0])
+      ) {
+        spans.push({
+          start: node.arguments[0].getStart(sf),
+          end: node.arguments[0].getEnd(),
+          spec: node.arguments[0].text,
+        });
       }
-      cursor = idx + m[0].length;
+      ts.forEachChild(node, visit);
+    };
+    visit(sf);
+    spans.sort((a, b) => a.start - b.start);
+    if (spans.length > 0) {
+      let cursor = 0;
+      const chunks: string[] = [];
+      for (const s of spans) {
+        chunks.push(jsBody.slice(cursor, s.start));
+        const resolved = await resolveSpec(s.spec);
+        chunks.push(JSON.stringify(resolved));
+        cursor = s.end;
+      }
+      chunks.push(jsBody.slice(cursor));
+      rewritten = chunks.join("");
     }
-    chunks.push(jsBody.slice(cursor));
-    rewritten = chunks.join("");
+    astHandled = true;
+  } catch {
+    // Fallback below when `typescript` package is not installed
+  }
+
+  if (!astHandled) {
+    const specPattern =
+      /((?:^|[;\r\n])\s*(?:import|export)\b[^;\r\n]*?\bfrom\s*["'])([^"'\r\n]+)(["'])|((?:^|[;\r\n])\s*import\s*["'])([^"'\r\n]+)(["'])|(\bimport\s*\(\s*["'])([^"'\r\n]+)(["']\s*\))/g;
+    const matches = Array.from(jsBody.matchAll(specPattern));
+    if (matches.length > 0) {
+      let cursor = 0;
+      const chunks: string[] = [];
+      for (const m of matches) {
+        const idx = m.index ?? 0;
+        chunks.push(jsBody.slice(cursor, idx));
+        if (m[2] !== undefined) {
+          chunks.push(`${m[1]}${await resolveSpec(m[2])}${m[3]}`);
+        } else if (m[5] !== undefined) {
+          chunks.push(`${m[4]}${await resolveSpec(m[5])}${m[6]}`);
+        } else if (m[8] !== undefined) {
+          chunks.push(`${m[7]}${await resolveSpec(m[8])}${m[9]}`);
+        } else {
+          chunks.push(m[0]);
+        }
+        cursor = idx + m[0].length;
+      }
+      chunks.push(jsBody.slice(cursor));
+      rewritten = chunks.join("");
+    }
   }
 
   const withSourceUrl = `${rewritten}\n//# sourceURL=${pathToFileURL(realPath).href}${stamp}\n`;
@@ -369,49 +428,68 @@ async function extractExtensionsFromModule(mod: any, sourcePath: string): Promis
 
 /**
  * Discovers and dynamically imports single-file TypeScript & JavaScript `DuplexExtension`
- * modules (`.ts`, `.mts`, `.mjs`, `.js` + `<subdir>/index.*`) from `~/.openskydive/extensions/`,
- * `.openskydive/extensions/`, and explicit `-e / --extension` paths (`pi` parity).
+ * modules (`.ts`, `.mts`, `.mjs`, `.js` + `<subdir>/index.*`) in deterministic `pi`-parity precedence order:
+ *   1. Explicit CLI `-e / --extension` paths (highest precedence — wins first-mounted verb & valve order)
+ *   2. Project `.openskydive/extensions/`
+ *   3. User global `~/.openskydive/extensions/`
+ *
+ * Auto-discovered modules are fault-isolated (`pi` loader parity): a syntax or factory error in one
+ * discovered file is recorded in `loadErrors` without crashing healthy extensions or `/reload`.
  */
 export async function loadDuplexExtensions(
   explicitPaths: string[] = [],
   opts: LoadExtensionsOptions = {}
-): Promise<{ extensions: DuplexExtension[]; loadedPaths: string[] }> {
+): Promise<{
+  extensions: DuplexExtension[];
+  loadedPaths: string[];
+  loadErrors: ExtensionLoadError[];
+}> {
   const cwd = opts.cwd ?? process.cwd();
   const autoDiscover = opts.autoDiscover !== false;
   const includeGlobal = opts.includeGlobal ?? (opts.globalDir !== undefined || opts.cwd === undefined);
-  const candidateFiles: string[] = [];
+  const candidateEntries: Array<{ filePath: string; explicit: boolean }> = [];
+  const seenPaths = new Set<string>();
+  const loadErrors: ExtensionLoadError[] = [];
 
-  const pushUnique = (filePath: string) => {
+  const pushUnique = (filePath: string, explicit: boolean) => {
     const normalized = path.resolve(filePath);
-    if (!candidateFiles.includes(normalized)) {
-      candidateFiles.push(normalized);
+    if (!seenPaths.has(normalized)) {
+      seenPaths.add(normalized);
+      candidateEntries.push({ filePath: normalized, explicit });
     }
   };
 
-  if (autoDiscover) {
-    if (includeGlobal) {
-      const globalDir = opts.globalDir ?? path.join(os.homedir(), ".openskydive", "extensions");
-      for (const f of discoverExtensionFilesInDir(globalDir)) {
-        pushUnique(f);
-      }
-    }
-    const localDir = path.join(cwd, ".openskydive", "extensions");
-    for (const f of discoverExtensionFilesInDir(localDir)) {
-      pushUnique(f);
-    }
-  }
-
+  // 1. Explicit CLI `-e / --extension` paths take highest precedence (`pi` Section 4.3 parity)
   for (const raw of explicitPaths) {
     if (!raw?.trim()) continue;
     const resolved = path.resolve(cwd, raw.trim());
     if (!fs.existsSync(resolved)) {
-      throw new Error(`DuplexExtension file not found: ${resolved}`);
+      const msg = `DuplexExtension file not found: ${resolved}`;
+      if (opts.isolateExplicitErrors) {
+        loadErrors.push({ path: resolved, error: msg });
+        continue;
+      }
+      throw new Error(msg);
     }
     if (fs.statSync(resolved).isDirectory()) {
       const subFiles = discoverExtensionFilesInDir(resolved);
-      for (const f of subFiles) pushUnique(f);
+      for (const f of subFiles) pushUnique(f, true);
     } else {
-      pushUnique(resolved);
+      pushUnique(resolved, true);
+    }
+  }
+
+  // 2. Project `.openskydive/extensions` -> 3. Global `~/.openskydive/extensions`
+  if (autoDiscover) {
+    const localDir = path.join(cwd, ".openskydive", "extensions");
+    for (const f of discoverExtensionFilesInDir(localDir)) {
+      pushUnique(f, false);
+    }
+    if (includeGlobal) {
+      const globalDir = opts.globalDir ?? path.join(os.homedir(), ".openskydive", "extensions");
+      for (const f of discoverExtensionFilesInDir(globalDir)) {
+        pushUnique(f, false);
+      }
     }
   }
 
@@ -420,16 +498,26 @@ export async function loadDuplexExtensions(
   const stamp = opts.cacheBust ? `?reload=${Date.now()}_${Math.random().toString(36).slice(2, 7)}` : "";
   const compiledTsCache = new Map<string, string>();
 
-  for (const filePath of candidateFiles) {
-    const importTarget =
-      TS_FILE_RE.test(filePath) && !DTS_FILE_RE.test(filePath)
-        ? await compileTypeScriptExtensionToDataUrl(filePath, stamp, compiledTsCache)
-        : `${pathToFileURL(filePath).href}${stamp}`;
-    const mod = await import(importTarget);
-    const extracted = await extractExtensionsFromModule(mod, filePath);
-    extensions.push(...extracted);
-    loadedPaths.push(filePath);
+  for (const { filePath, explicit } of candidateEntries) {
+    try {
+      const importTarget =
+        TS_FILE_RE.test(filePath) && !DTS_FILE_RE.test(filePath)
+          ? await compileTypeScriptExtensionToDataUrl(filePath, stamp, compiledTsCache)
+          : `${pathToFileURL(filePath).href}${stamp}`;
+      const mod = await import(importTarget);
+      const extracted = await extractExtensionsFromModule(mod, filePath);
+      extensions.push(...extracted);
+      loadedPaths.push(filePath);
+    } catch (err) {
+      if (explicit && !opts.isolateExplicitErrors) {
+        throw err;
+      }
+      loadErrors.push({
+        path: filePath,
+        error: err instanceof Error ? err.message : String(err),
+      });
+    }
   }
 
-  return { extensions, loadedPaths };
+  return { extensions, loadedPaths, loadErrors };
 }
