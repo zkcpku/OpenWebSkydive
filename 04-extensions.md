@@ -36,7 +36,7 @@
 | `bus.on("action", fn)` | 解析器产出一行动作（尤其是 `op: "ready"`）、还没落到浏览器前 | 拦截危险跳转（`block`）或把高危点击改写成倒计时确认（`rewrite`） | **绝对禁止**（返回 `Promise` 直接抛 `TypeError`） |
 | `bus.on("verb_result", fn)` | 异步动词 `execute` 跑完、结果准备注回输入流之前 | 脱敏长文本、截断大输出、整理报错文案，或返回 `null` 静默不回注 | **不允许**（同步整理字符串） |
 | `bus.on("compact", fn)` | 滚动窗口压缩切换时 | 把扩展内存里的关键摘要带进新窗口 | **不允许**（同步返回摘要） |
-| `bus.on("preempt", fn)` | 纪元号 `epoch` 递增抢占时 | 清理扩展自己维护的临时高亮或状态 | **不允许**（同步通知） |
+| `bus.on("preempt", fn)` | `epoch` 递增抢占时 | 清理扩展自己维护的临时高亮或状态 | **不允许**（同步通知） |
 | `bus.on("dispose", fn)` | 扩展卸载或执行 `/reload` 热重载时（按后进先出逆序调用） | 关闭文件句柄、清理定时器与外部连接 | **不允许**（幂等清理） |
 
 为什么 `bus.on("action")` 和 `bus.on("payload")` 连 `Promise` 都不许返回，甚至在代码里写了硬检查（返回 `Promise` 当场抛出 `TypeError` 并只拦截当前动作）？
@@ -124,7 +124,7 @@ bus.registerVerb({
     return { params: { x: pt.x, y: pt.y, note: m[3].trim() }, previewTarget: pt };
   },
 
-  // 3. 异步执行：可调外部服务、写 VFS、反向触发画圈标注，并受纪元与 AbortSignal 保护
+  // 3. 异步执行：可调外部服务、写 VFS、反向触发画圈标注，并受 epoch 与 AbortSignal 保护
   async execute(params, ctx) {
     if (ctx.isStale()) return; // 如果等待期间用户已经喊停换了意图，直接退出
     ctx.emitDsl(
@@ -168,12 +168,12 @@ bus.registerVerb({
 
 你写的单文件 `.ts` 或 `.mjs` 扩展不需要事先配 `tsconfig.json` 或跑打包器，甚至把文件放在仓库目录外面也能直接 `import { defineDuplexExtension } from "@openskydive/protocol"`——加载器用 TypeScript 编译器在内存里剥离类型、把 `@openskydive/*` 映射成虚拟模块，并且完整保留你文件真实的 `import.meta.url` 与 `import.meta.dirname` 以便读取同目录配置。单个自动发现的扩展如果语法写坏了，错误会被隔离进 `loadErrors`，不会拖垮整个网关启动。
 
-### `/reload` 时的代数围栏 `generation++`
+### `/reload` 时的 `generation++` 旧回调隔离
 
 在侧边栏输入 `/reload`（或请求 `POST /api/extensions/reload`）时，内核会做两件事：
 
 1. 按挂载的**逆序（LIFO）**调用旧扩展的 `bus.on("dispose")` 钩子，并中断旧扩展所有未完成的 `ctx.signal`；
-2. 把内核的**热重载代数 `generation` 加 `1`**。就算某个旧扩展漏写了清理逻辑、有一个 `setTimeout` 在 3 秒后醒来试图调 `ctx.emitDsl` 或改状态栏，内核对比发现它绑定的旧 `generation` 已经过期，也会静默拦截。
+2. 把内核的扩展重载序号 **`generation` 加 `1`**。就算某个旧扩展漏写了清理逻辑、有一个 `setTimeout` 在 3 秒后醒来试图调 `ctx.emitDsl` 或改状态栏，内核对比发现它绑定的旧 `generation` 已经过期，也会静默丢弃。
 
 ---
 

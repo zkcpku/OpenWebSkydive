@@ -6,8 +6,8 @@
 
 本仓库参照 `pi-mono` 把通用微内核与浏览器业务层拆成四个包：
 
-1. **`packages/duplex-core/`**：零第三方依赖的通用双工微内核。不知道浏览器、DOM 或具体模型协议，只管纪元号 `epoch`、三种投递方式、逐字符行解析器、扩展插座 `bus.on(...)` 与因果追踪 Span。
-2. **`packages/protocol/`**：浏览器领域的 `DuplexAgent`、34 个内置动作指令定义、`norm1000` 坐标换算、画面过期围栏 `DisplayFrameFence`、虚拟文件系统 `VFS`、滑动上下文账本以及默认安全扩展。
+1. **`packages/duplex-core/`**：零第三方依赖的通用双工微内核。不知道浏览器、DOM 或具体模型协议，只管 `epoch`、三种投递方式、逐字符行解析器、扩展插座 `bus.on(...)` 与追踪 Span。
+2. **`packages/protocol/`**：浏览器领域的 `DuplexAgent`、同构会话协调器 `HostSessionCoordinator`、34 个内置动作指令定义、`norm1000` 坐标换算、画面过期拦截 `DisplayFrameFence`、虚拟文件系统 `VFS`、滑动上下文账本以及默认扩展组合。
 3. **`packages/omni-gateway/`**：WebSocket / HTTP 双工网关、`.ts` / `.mjs` 扩展自动发现与零临时文件加载器、多模型后端适配器（本地 MLX、vLLM-Omni、Gemini Live、百炼 Qwen-Omni）、TypeScript SDK、YAML 工作流与 MCP 服务。
 4. **`packages/chrome-extension/`**：Chrome Manifest V3 侧边栏与内容脚本，负责 CDP 截屏、9 步无障碍树提取、双光标移动、逐字输入、Shadow DOM 视觉标注与倒计时确认环。
 
@@ -15,7 +15,7 @@
 
 | 你想核验的机制 | 核心实现入口 | 对应测试文件 | 手册章节 |
 | :--- | :--- | :--- | :--- |
-| **纪元号 `epoch`、`generation` 与三种输入（`coSpeak` / `steer` / `followUp`）** | [`packages/duplex-core/src/kernel.ts`](../packages/duplex-core/src/kernel.ts)（`advanceEpoch`、`deliverIntent`、`drainFollowUps`） | [`packages/duplex-core/test/duplex-core.test.ts`](../packages/duplex-core/test/duplex-core.test.ts) | [第一章](./01-from-turns-to-streams.md) |
+| **`epoch`、`generation` 与三种输入（`coSpeak` / `steer` / `followUp`）** | [`packages/duplex-core/src/kernel.ts`](../packages/duplex-core/src/kernel.ts)（`advanceEpoch`、`deliverIntent`、`drainFollowUps`） | [`packages/duplex-core/test/duplex-core.test.ts`](../packages/duplex-core/test/duplex-core.test.ts) | [第一章](./01-from-turns-to-streams.md) |
 | **双工事件总线 `DuplexBus` 与跨领域复用** | [`packages/duplex-core/src/bus.ts`](../packages/duplex-core/src/bus.ts) | [`packages/duplex-core/test/duplex-core.test.ts`](../packages/duplex-core/test/duplex-core.test.ts) | [第一章](./01-from-turns-to-streams.md)、[第五章](./05-observability-and-eval.md) |
 | **200ms 子句切分与“不对 / 停一下”语音急停检测** | [`packages/protocol/src/co-speech.ts`](../packages/protocol/src/co-speech.ts)（`CoSpeechClauseDetector`、`isSemanticAbortUtterance`） | [`packages/protocol/test/protocol.test.ts`](../packages/protocol/test/protocol.test.ts) | [第一章](./01-from-turns-to-streams.md) |
 | **静态帧 FNV-1a 指纹去重与画面过期围栏 `DisplayFrameFence`** | [`packages/protocol/src/timing.ts`](../packages/protocol/src/timing.ts)、[`packages/protocol/src/fence.ts`](../packages/protocol/src/fence.ts) | [`packages/protocol/test/protocol.test.ts`](../packages/protocol/test/protocol.test.ts) | [第二章](./02-observation-and-context.md) |
@@ -27,7 +27,7 @@
 | **统一扩展插座 `bus.on(...)`、动作改写与 `registerVerb`** | [`packages/duplex-core/src/types.ts`](../packages/duplex-core/src/types.ts)、[`packages/protocol/src/duplex-agent.ts`](../packages/protocol/src/duplex-agent.ts) | [`packages/duplex-core/test/duplex-core.test.ts`](../packages/duplex-core/test/duplex-core.test.ts) | [第四章](./04-extensions.md) |
 | **自动发现、AST 虚拟模块 `.ts`/`.mjs` 加载与 `/reload` 热重载** | [`packages/omni-gateway/src/extension-loader.ts`](../packages/omni-gateway/src/extension-loader.ts) | [`packages/omni-gateway/test/gateway.test.ts`](../packages/omni-gateway/test/gateway.test.ts) | [第四章](./04-extensions.md) |
 | **四个可直接运行的单文件扩展示例** | [`examples/extensions/pin-compare-extension.mjs`](../examples/extensions/pin-compare-extension.mjs)、[`deferred-verbs-extension.ts`](../examples/extensions/deferred-verbs-extension.ts)、[`guide-mode-extension.mjs`](../examples/extensions/guide-mode-extension.mjs)、[`flight-recorder-extension.mjs`](../examples/extensions/flight-recorder-extension.mjs) | [`packages/omni-gateway/test/gateway.test.ts`](../packages/omni-gateway/test/gateway.test.ts) | [第四章](./04-extensions.md) |
-| **纪元追踪 `DuplexSpanRecord` 与浏览器物理回执 `motor_ack`** | [`packages/duplex-core/src/spans.ts`](../packages/duplex-core/src/spans.ts)、[`packages/protocol/src/duplex-extensions.ts`](../packages/protocol/src/duplex-extensions.ts)（`causalSpanExtension`） | [`packages/duplex-core/test/duplex-core.test.ts`](../packages/duplex-core/test/duplex-core.test.ts) | [第五章](./05-observability-and-eval.md) |
+| **按 `epoch` 串联的 `DuplexSpanRecord` 与浏览器物理回执 `motor_ack`** | [`packages/duplex-core/src/spans.ts`](../packages/duplex-core/src/spans.ts)、[`packages/protocol/src/duplex-extensions.ts`](../packages/protocol/src/duplex-extensions.ts)（`causalSpanExtension`） | [`packages/duplex-core/test/duplex-core.test.ts`](../packages/duplex-core/test/duplex-core.test.ts) | [第五章](./05-observability-and-eval.md) |
 | **Chromium MV3 独立 DOM 验收与端到端评测** | [`benchmarks/run-eval.mjs`](../benchmarks/run-eval.mjs)、[`benchmarks/hupu-explore-eval.mjs`](../benchmarks/hupu-explore-eval.mjs)、[`benchmarks/duplex-extension-live-eval.mjs`](../benchmarks/duplex-extension-live-eval.mjs) | `pnpm eval:fast`、`pnpm eval` | [第五章](./05-observability-and-eval.md) |
 
 [返回目录](./README.md)

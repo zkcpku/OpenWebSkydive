@@ -76,7 +76,7 @@ sequenceDiagram
   Agent--xAgent: "围栏拦截! tabGen 3 !== 4 (拒绝派发给浏览器)"
 ```
 
-每一段喂给解析器的模型输出，都会绑定它推理时所看的那一帧 `inputFrameCaptureTs` 和标签页代数 `tabGeneration`。一旦期间发生了抢占、页面跨站跳转、或者新标签页切换，`DisplayFrameFence` 会立刻推进退休水位线。迟到的坐标动作在派发前核对不过，就会就地作废，宁可等模型看清下一帧重来，也不盲点。
+每一段喂给解析器的模型输出，都会绑定它推理时所看的那一帧 `inputFrameCaptureTs` 和标签页导航序号 `tabGeneration`。一旦期间发生了抢占、页面跨站跳转、或者新标签页切换，`DisplayFrameFence` 会立刻推进过期水位线。迟到的坐标动作在派发前核对不过，就会就地作废，宁可等模型看清下一帧重来，也不盲点。
 
 ---
 

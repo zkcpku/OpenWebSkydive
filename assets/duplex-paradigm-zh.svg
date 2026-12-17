@@ -124,10 +124,10 @@
   <rect x="882" y="350" width="174" height="76" rx="6" class="box-tap" />
   <text x="894" y="371" class="label">旁路观察 tap('*')</text>
   <text x="894" y="390" class="desc">记录 motor_ack 回执</text>
-  <text x="894" y="407" class="desc">与纪元 Span (不堵主干)</text>
+  <text x="894" y="407" class="desc">与 epoch Span (不堵主干)</text>
 
   <!-- Epoch & Generation Fence -->
   <rect x="538" y="438" width="518" height="44" rx="6" class="box-neutral" />
-  <text x="554" y="458" class="label">4. 两道过期围栏（epoch++ 抢占作废 × generation++ 热重载隔离）</text>
+  <text x="554" y="458" class="label">4. 两道过期拦截（epoch++ 抢占作废 × generation++ 热重载隔离）</text>
   <text x="554" y="474" class="desc">打断时立即取消在途动作并拦住旧帧点击；/reload 卸掉旧扩展且保留会话记录</text>
 </svg>

@@ -18,7 +18,7 @@
 | [第二章　观察空间与上下文：盯屏、坐标与窗口](./02-observation-and-context.md) | 屏幕一直在变，怎样既不漏关键变化又不重复编码静止画面？为什么坐标换算该交给程序？页面跳走后怎样拦住旧画面上的点击？密码页遮蔽、工作文件与不堵流的窗口压缩各管什么？ | [`packages/protocol/src/timing.ts`](../packages/protocol/src/timing.ts)、[`packages/protocol/src/context-window.ts`](../packages/protocol/src/context-window.ts) |
 | [第三章　动作空间：从 JSON 工具调用到流式行指令](./03-streaming-actions.md) | 为什么 JSON 工具调用会拖慢实时操作？单行指令怎样在换行符 `\n` 到达前提前移动光标、逐字打字？跨网络分块的 `<think>`、`CRLF` 与 Emoji 边界怎么处理？工具变多后怎样按需激活？ | [`packages/duplex-core/src/stream-parser.ts`](../packages/duplex-core/src/stream-parser.ts)、[`packages/protocol/src/dsl.ts`](../packages/protocol/src/dsl.ts) |
 | [第四章　扩展系统：把规则与新动词装进流里](./04-extensions.md) | 改提示词、写 YAML 工作流还是写扩展？统一的 `bus.on(event, handler)` 插座为什么禁止在动作检查里 `await`？不暂停流怎么让人确认高危点击？怎样注册新动词、保存恢复状态并热重载 `.ts` 扩展？ | [`packages/omni-gateway/src/extension-loader.ts`](../packages/omni-gateway/src/extension-loader.ts)、[`examples/extensions/`](../examples/extensions/) |
-| [第五章　可观测性与评估：查世界，不听汇报](./05-observability-and-eval.md) | 没有离散轮次号以后，怎样用纪元号 `epoch` 串起调用链与浏览器真实执行回执 `motor_ack`？旁路观察 `tap` 为什么不能反压主干？同一套微内核怎样复用到语音改代码和机械臂？怎样独立验收？ | [`packages/duplex-core/src/spans.ts`](../packages/duplex-core/src/spans.ts)、[`benchmarks/run-eval.mjs`](../benchmarks/run-eval.mjs) |
+| [第五章　可观测性与评估：查世界，不听汇报](./05-observability-and-eval.md) | 没有离散轮次号以后，怎样用 `epoch` 串起调用链与浏览器真实执行回执 `motor_ack`？旁路观察 `tap` 为什么不能反压主干？同一套微内核怎样复用到语音改代码和机械臂？怎样独立验收？ | [`packages/duplex-core/src/spans.ts`](../packages/duplex-core/src/spans.ts)、[`benchmarks/run-eval.mjs`](../benchmarks/run-eval.mjs) |
 
 遇到陌生词可随时翻阅 **[术语表](./GLOSSARY.md)**；想按具体机制直接跳进实现文件，可查 **[源码导读](./SOURCES.md)**；参与代码演进与代码审查时，请对照根目录的 **[设计准则 (`design.md`)](../design.md)**。
 
@@ -29,7 +29,7 @@
 要把这件事做好，Harness 需要配合模型解决一连串现场问题：
 
 1. 你边看边补一句“顺便看下重量”时，不能把正在滚动的页面打断重来（`coSpeak` 边听边做）；
-2. 你突然发现它点向广告位，喊出“不对，停一下”时，必须立刻撤掉还没落下的点击（`steer` 抢占与纪元递增 `epoch++`）；
+2. 你突然发现它点向广告位，喊出“不对，停一下”时，必须立刻撤掉还没落下的点击（`steer` 抢占，`epoch++`）；
 3. 列表滚走以后，模型根据 300 毫秒前旧截图算出的点击坐标已经失效，不能误点新位置上的按钮（画面过期围栏 `DisplayFrameFence`）；
 4. 记笔记需要一个轻量的 `pin X,Y : 备注` 动作，一边在网页上画圈标注，一边写进会话内的 `pins.md`；
 5. 进入结账页后，哪怕模型受网页文案诱导发出了 `click`“立即支付”，宿主也必须在点击真正落到页面前把它拦住，改成 4 秒倒计时确认环（`confirm 4000`），给你按 `Esc` 取消的时间。
@@ -54,7 +54,7 @@ pnpm eval:fast
 
 参照 `pi-agent-book` 的做法，正文明确区分三类内容，避免把“提示词愿望”说成“系统保证”：
 
-- **【内建】**：当前仓库源码已经默认实现并有自动化测试覆盖的行为（例如静态帧去重、纪元抢占、密码页屏蔽、`.ts` 扩展热重载）。
+- **【内建】**：当前仓库源码已经默认实现并有自动化测试覆盖的行为（例如静态帧去重、`epoch` 抢占作废、密码页遮蔽、`.ts` 扩展热重载）。
 - **【扩展】**：内核留出了接口，需要挂载扩展才会生效的策略（例如购物比价 `pin` 动词、科研域名按需解锁 `cite` 动词、自定义审计日志导出）。
 - **【边界】**：单靠 Agent 框架自身做不到、必须依赖浏览器内核、操作系统或远端服务端配合的真实限制（例如取消信号撤不回已经发出的网络支付请求；进程内扩展检查挡不住同进程恶意代码直接读写文件系统）。
 

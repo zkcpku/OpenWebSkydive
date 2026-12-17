@@ -12,17 +12,17 @@
 
 **【内建】** 为了让事故现场随时能还原，系统用两样东西替代传统的轮次日志：
 
-### 1. 以纪元号 `epoch` 为根的追踪记录 `DuplexSpanRecord`
+### 1. 以 `epoch` 分组的追踪记录 `DuplexSpanRecord`
 
-[`causalSpanExtension`](../packages/protocol/src/duplex-extensions.ts)（底层复用 [`createCoreSpanExtension`](../packages/duplex-core/src/spans.ts)）把同一个纪元 `epoch` 内发生的所有关键节点串在同一个 `traceId`（如 `skydive:epoch:3`）下面：
+[`causalSpanExtension`](../packages/protocol/src/duplex-extensions.ts)（底层复用 [`createCoreSpanExtension`](../packages/duplex-core/src/spans.ts)）把同一个 `epoch` 内发生的所有关键节点串在同一个 `traceId`（如 `skydive:epoch:3`）下面：
 
 | Span 名称 | 记录什么事实 | 关键诊断字段 |
 | :--- | :--- | :--- |
-| `duplex.percept` | 一条非静默输入进入当前纪元 | `kind`、`deliveryMode`（`co-speech` / `interrupt` / `follow-up`）、`quiescent` |
+| `duplex.percept` | 一条非静默输入进入当前 `epoch` | `kind`、`deliveryMode`（`co-speech` / `interrupt` / `follow-up`）、`quiescent` |
 | `duplex.impulse` | 一行动作从 `begin` 预移到 `ready` 或 `cancelled` 的全过程 | `preNewlineHeadStartMs`（换行前提前移动了多少毫秒）、`rewrittenFrom`（是否被护栏改写及原因） |
-| `duplex.verb.execute` | 自定义异步动词的实际运行耗时与结局 | `verb`、`durationMs`、`fenced`（结果回来时是否因跨纪元被丢弃）、`error` |
+| `duplex.verb.execute` | 自定义异步动词的实际运行耗时与结局 | `verb`、`durationMs`、`fenced`（结果回来时是否因 `epoch` 已变而被丢弃）、`error` |
 | `duplex.motor.ack` | 浏览器真正执行完一批物理动作后发回的回执 | `batchSeq`、`completedCount`、`executionMs`、`sleepCreditSavedMs` |
-| `duplex.epoch.preempt` | 为什么终结上一个纪元并开启新纪元 | `previousEpoch`、`nextEpoch`、`reason`、`cancelledCount`（当场作废了几条半行指令） |
+| `duplex.epoch.preempt` | 为什么发生抢占并把 `epoch` 加 `1` | `previousEpoch`、`nextEpoch`、`reason`、`cancelledCount`（当场作废了几条半行指令） |
 
 排查“为什么刚才那一下没点上去？”时，不再靠猜：翻开 `skydive:epoch:3` 的几条 Span，一眼就能看清它是在解析阶段 `cancelled` 了、在护栏里 `rewrittenFrom: "click"` 改成了确认环、还是根本没收到浏览器的 `duplex.motor.ack` 回执。
 
@@ -76,7 +76,7 @@ emitTap(channel, payload, ctxFactory) {
 | **2. 语音辅助改代码（秒级）** | 口述需求 + 测试输出 | `edit src/a.ts`、`run rm -rf ...` | 把危险 `run rm -rf` 改写成待确认命令并自动跳过 `run.execute` | 通过 `ctx.signal` 终止正在跑的长耗时单测 |
 | **3. 机械臂高频控制（十毫秒级）** | 关节位置与力矩读数 | `joint 120,-40,85 speed=900` | 在 `< 0.05 ms` 内把超速 `speed=900` 钳位回安全上限 `speed=200` | 急停按钮触发 `epoch++`，半途轨迹点立即全部丢弃 |
 
-三个场景拼装的代码不同，但底层的纪元围栏、逐字符解析、不阻塞改写和旁路追踪完全是同一份几百行的内核代码。这也反过来帮我们清除了早期塞进协议层的多余耦合。
+三个场景拼装的代码不同，但底层的 `epoch` 过期丢弃、逐字符解析、不阻塞改写和旁路追踪完全是同一份几百行的内核代码。这也反过来帮我们清除了早期塞进协议层的多余耦合。
 
 ---
 
@@ -119,8 +119,8 @@ flowchart TB
 <summary><b>查看参考答案</b></summary>
 
 1. 模型原本想直接点击某个位置（`click`），在换行符到达前 `38 ms` 光标已经提前移了过去；换行后被护栏插件在流上改写成了倒计时确认环（`confirm`）。
-2. 在倒计时还没走完时，用户开口说了“算了先不买”，语音急停快路径当场把纪元从 `5` 推到了 `6`，撤掉了确认环，因此最终没有发生真实点击。
-3. 与此同时，纪元 `5` 里启动过一个耗时 `120 ms` 的 `pin` 异步动词，等它跑完准备回注结果时当前已经是纪元 `6` 了，所以被标记为 `status="fenced"` 丢弃，它的返回文字**没有**混进新纪元的模型上下文里。
+2. 在倒计时还没走完时，用户开口说了“算了先不买”，语音急停快路径当场把 `epoch` 从 `5` 推到了 `6`，撤掉了确认环，因此最终没有发生真实点击。
+3. 与此同时，`epoch = 5` 时启动过一个耗时 `120 ms` 的 `pin` 异步动词，等它跑完准备回注结果时当前已经是 `epoch = 6` 了，所以被标记为 `status="fenced"` 丢弃，它的返回文字**没有**混进新的模型上下文里。
 
 </details>
 
@@ -140,7 +140,7 @@ flowchart TB
 
 ## 带走几句话
 
-1. 全双工流里没有轮次号，靠纪元号 `epoch` 把输入、换行前预移、护栏改写、异步动词和浏览器物理回执 `motor_ack` 串成完整证据链。
+1. 全双工流里没有轮次号，靠 `epoch` 把输入、换行前预移、护栏改写、异步动词和浏览器物理回执 `motor_ack` 串成完整证据链。
 2. 只读观察一律走 `bus.tap` 微任务旁路：慢日志、写磁盘或远端上报就算挂了，也不能给实时动作流增加一毫秒背压。
 3. 同一个 `@openskydive/duplex-core` 微内核能原样跑通网页共览、语音改代码和机械臂限速，说明五个控制原语不依赖特定业务外壳。
 4. 验收永远查真实世界状态（DOM 值、页面跳转、标注几何位置），不听模型口头汇报，并同时盯住任务完成率与流式延迟两根标尺。
