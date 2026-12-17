@@ -969,4 +969,69 @@ test("PrefixVerbStreamParser supports spaceless 1-token harmonic verb+coordinate
   bus.dispose();
 });
 
+test("Domain 10 (pi Extension Flag Registry Parity): registerFlag, getFlag, boolean coercion, flagConflicts, and /reload retention", () => {
+  type FlagPercept = { text: string };
+  type FlagAction = { kind: string };
+  let mountReadGuide: unknown;
+  let mountReadProfile: unknown;
+  let valveReadProfile: unknown;
+
+  const firstExt = defineCoreExtension<FlagPercept, FlagAction>((bus) => {
+    bus.name("ext:flag-first");
+    bus.registerFlag("guide", {
+      description: "Enable guide mode",
+      type: "boolean",
+      default: false,
+    });
+    bus.registerFlag("profile", {
+      description: "Execution profile",
+      type: "string",
+      default: "balanced",
+    });
+    bus.registerVerb({
+      verb: "ping",
+      syntax: "ping",
+      parse: () => ({ action: { kind: "ping" } }),
+    });
+    mountReadGuide = bus.getFlag("guide");
+    mountReadProfile = bus.getFlag("profile");
+    bus.onImpulse((_imp, ctx) => {
+      valveReadProfile = ctx.getFlag("profile");
+    });
+  });
+
+  const secondExt = defineCoreExtension<FlagPercept, FlagAction>((bus) => {
+    bus.name("ext:flag-second");
+    bus.registerFlag("guide", {
+      description: "Conflicting duplicate --guide registration",
+      type: "string",
+      default: "hijack",
+    });
+  });
+
+  const bus = new DuplexBus<FlagPercept, FlagAction>({
+    flags: { guide: "true" },
+    extensions: [firstExt, secondExt],
+  });
+
+  assert.equal(mountReadGuide, true, "String 'true' coerced to boolean true for boolean flag");
+  assert.equal(mountReadProfile, "balanced", "Unset flag resolves to spec.default");
+  assert.deepEqual(bus.diagnostics().flagConflicts, [
+    { flag: "guide", winner: "ext:flag-first", ignored: "ext:flag-second" },
+  ]);
+
+  bus.setFlag("--profile", "ultra-low-latency");
+  bus.feed("ping\n");
+  assert.equal(valveReadProfile, "ultra-low-latency");
+
+  // Reloading only `firstExt` clears `flagConflicts` while retaining CLI/runtime `flagValues`
+  bus.reloadExtensions([firstExt]);
+  assert.equal(bus.getFlag("guide"), true);
+  assert.equal(bus.getFlag("profile"), "ultra-low-latency");
+  assert.deepEqual(bus.diagnostics().flagConflicts, []);
+
+  bus.dispose();
+});
+
+
 

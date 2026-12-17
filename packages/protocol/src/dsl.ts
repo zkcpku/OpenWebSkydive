@@ -341,59 +341,112 @@ function splitWhitespaceTokens(str: string): string[] {
   return out;
 }
 
+const BUILTIN_EXACT_VERBS = new Set<string>([
+  "idle",
+  "<idle>",
+  ".",
+  "inspect",
+  "clear",
+  "annotations.clear",
+  "back",
+  "confirm.cancel",
+  "hangup",
+  "stop",
+  "release",
+  "hold",
+  "move",
+  "m",
+  "angle",
+  "click",
+  "c",
+  "tap",
+  "double_click",
+  "dc",
+  "triple_click",
+  "drag",
+  "scroll",
+  "s",
+  "text",
+  "t",
+  "press",
+  "k",
+  "hotkey",
+  "select",
+  "goto",
+  "peek",
+  "confirm",
+  "sleep",
+  "wait",
+  "platter",
+  "box",
+  "rect",
+  "fill",
+  "circle",
+  "arc",
+  "line",
+  "polyline",
+  "label",
+  "text1",
+  "ink",
+  "pen",
+  "pen2",
+  "pen3",
+  "pen4",
+  "pen5",
+  "pen6",
+  "pen7",
+  "bg",
+  "eraser",
+  "task",
+  "task.request",
+  "task.title",
+  "task.activate",
+  "task.queue",
+  "task.finish",
+  "task.dismiss",
+  "vfs.search",
+  "vfs.write",
+  "vfs.append",
+  "vfs.read",
+  "vfs.list",
+  "context.remaining",
+  "context.new",
+  "newcontext",
+  "history.windows",
+  "history.items",
+  "say",
+]);
+
+const SPACELESS_COORD_BUILTIN_VERBS = new Set<string>([
+  "m",
+  "move",
+  "c",
+  "click",
+  "tap",
+  "dc",
+  "double_click",
+  "triple_click",
+  "s",
+  "scroll",
+  "angle",
+  "sleep",
+  "wait",
+  "peek",
+]);
+
+const INK_NON_COLOR_KEYWORDS = new Set<string>(["on", "off", "move", "down", "up", "color"]);
+
 /**
  * Extracts the leading DSL verb keyword in O(verb_length) character scan
  * without running full-line regular expressions, handling compact fused forms
- * (`move512,384`, `m512,384`, `c420,310`, `scroll-240`, `s-240`, `say:hello`).
+ * (`move512,384`, `m512,384`, `c420,310`, `tap420,310`, `dc300,200`, `s-240`,
+ * `pin320,480 : note`, `say:hello`) while preserving digit-suffixed verbs (`pen2`..`pen7`, `text1`).
  */
 export function extractVerbAndArgs(
   trimmed: string,
   customVerbs?: ReadonlyMap<string, CustomVerbDefinition<any>>
 ): { verbLower: string; rawArgs: string } {
   const len = trimmed.length;
-  const c0Lower = len > 0 ? trimmed.charCodeAt(0) | 32 : 0;
-  // 1-char harmonic fused short-verbs: `m512,384`, `c420,310`, `s-240`, or registered 1-char custom alias
-  if (len >= 2 && c0Lower >= 97 && c0Lower <= 122 && isSignOrDigit(trimmed.charCodeAt(1))) {
-    const ch =
-      c0Lower === 109
-        ? "m"
-        : c0Lower === 99
-        ? "c"
-        : c0Lower === 115
-        ? "s"
-        : String.fromCharCode(c0Lower);
-    if (c0Lower === 109 || c0Lower === 99 || c0Lower === 115 || customVerbs?.has(ch)) {
-      return {
-        verbLower: ch,
-        rawArgs: trimmed.slice(1),
-      };
-    }
-  }
-  // Compact fused `move512,384` / `move+40,-10`
-  if (
-    len > 4 &&
-    c0Lower === 109 &&
-    isSignOrDigit(trimmed.charCodeAt(4)) &&
-    (trimmed.charCodeAt(1) | 32) === 111 &&
-    (trimmed.charCodeAt(2) | 32) === 118 &&
-    (trimmed.charCodeAt(3) | 32) === 101
-  ) {
-    return { verbLower: "move", rawArgs: trimmed.slice(4) };
-  }
-  // Compact fused `scroll-240` / `scroll520`
-  if (
-    len > 6 &&
-    c0Lower === 115 &&
-    isSignOrDigit(trimmed.charCodeAt(6)) &&
-    (trimmed.charCodeAt(1) | 32) === 99 &&
-    (trimmed.charCodeAt(2) | 32) === 114 &&
-    (trimmed.charCodeAt(3) | 32) === 111 &&
-    (trimmed.charCodeAt(4) | 32) === 108 &&
-    (trimmed.charCodeAt(5) | 32) === 108
-  ) {
-    return { verbLower: "scroll", rawArgs: trimmed.slice(6) };
-  }
-
   let end = 0;
   let hasUpper = false;
   while (end < len) {
@@ -406,6 +459,25 @@ export function extractVerbAndArgs(
 
   const verbRaw = end === len ? trimmed : trimmed.slice(0, end);
   const verbLower = hasUpper ? verbRaw.toLowerCase() : verbRaw;
+
+  if (!customVerbs?.has(verbLower) && !BUILTIN_EXACT_VERBS.has(verbLower)) {
+    let k = 0;
+    while (k < end) {
+      const ch = verbLower.charCodeAt(k);
+      if ((ch >= 97 && ch <= 122) || ch === 95) k++;
+      else break;
+    }
+    if (k > 0 && k < end && isSignOrDigit(trimmed.charCodeAt(k))) {
+      const alphaVerb = verbLower.slice(0, k);
+      if (customVerbs?.has(alphaVerb) || SPACELESS_COORD_BUILTIN_VERBS.has(alphaVerb)) {
+        return {
+          verbLower: alphaVerb,
+          rawArgs: trimmed.slice(k),
+        };
+      }
+    }
+  }
+
   if (end === len) {
     return { verbLower, rawArgs: "" };
   }
@@ -425,25 +497,31 @@ function parseInkCommand(rawTool: string, tail: string, ctx: DslParseContext): D
   const penVariant = rawTool.startsWith("pen") ? Number(rawTool.slice(3) || "1") : 1;
   const penWidth = tool === "bg" ? 18 : PEN_WIDTH_MAP[penVariant] ?? 3.2;
 
-  const normalizedTail = tail.replace(
-    /^(-?\d+(?:\.\d+)?\s*,\s*-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?\s*,\s*-?\d+(?:\.\d+)?)/,
-    "$1 $2"
-  );
-  const tokens = normalizedTail.trim().split(/\s+/);
   const points: Point2D[] = [];
+  let restTail = tail;
+  const quad = scanFastQuadCoords(tail, 0);
+  if (quad) {
+    let commas = 0;
+    for (let i = 0; i < quad.endIdx; i++) {
+      if (tail.charCodeAt(i) === 44) commas++;
+    }
+    if (commas === 3) {
+      points.push(mapDslCoord(quad.x1, quad.y1, ctx), mapDslCoord(quad.x2, quad.y2, ctx));
+      restTail = tail.slice(quad.endIdx);
+    }
+  }
+
+  const tokens = splitWhitespaceTokens(restTail);
   let color = tool === "bg" ? "#facc15" : "#f43f5e";
   let speedMultiplier = 4;
   for (const tok of tokens) {
-    if (tok.startsWith("@")) {
+    if (tok.charCodeAt(0) === 64) {
       speedMultiplier = Math.max(1, Math.min(10000, Number(tok.slice(1)) || 4));
     } else {
       const pt = parseDslCoordPair(tok, ctx);
       if (pt) {
         points.push(pt);
-      } else if (
-        /^(#[0-9a-fA-F]{3,8}|[a-zA-Z]+)$/.test(tok) &&
-        !["on", "off", "move", "down", "up", "color"].includes(tok.toLowerCase())
-      ) {
+      } else if (isColorToken(tok) && !INK_NON_COLOR_KEYWORDS.has(tok.toLowerCase())) {
         color = tok;
       }
     }
@@ -524,12 +602,13 @@ export function parseDslLine(rawLine: string, ctx: DslParseContext = {}): DslCom
 
     case "release":
       if (!rawArgs) return { kind: "release", scope: "passive" };
-      if (!/\s/.test(rawArgs)) return { kind: "release", target: rawArgs, scope: "passive" };
+      if (!hasAsciiWhitespace(rawArgs)) return { kind: "release", target: rawArgs, scope: "passive" };
       return null;
 
     case "hold": {
-      if (!rawArgs || /\s/.test(rawArgs)) return null;
-      const isMouse = /^(left|right|middle)$/i.test(rawArgs);
+      if (!rawArgs || hasAsciiWhitespace(rawArgs)) return null;
+      const lower = rawArgs.toLowerCase();
+      const isMouse = lower === "left" || lower === "right" || lower === "middle";
       return { kind: "hold", target: rawArgs, scope: isMouse ? "mouseButton" : "keyboard" };
     }
 
@@ -582,42 +661,61 @@ export function parseDslLine(rawLine: string, ctx: DslParseContext = {}): DslCom
       }
       if (isSignOrDigit(rawArgs.charCodeAt(0))) {
         const pair = scanFastCoordPair(rawArgs, 0);
-        if (pair && pair.endIdx === rawArgs.length) {
+        if (pair && !pair.hasPlus && pair.endIdx === rawArgs.length) {
           const pt = mapDslCoord(pair.x, pair.y, ctx);
           return { kind: "click", button: "left", count, x: pt.x, y: pt.y, scope: "mouseButton" };
         }
+        return null;
       }
-      const m = rawArgs.match(
-        /^(?:(left|right|middle)(?:\s+|$))?(?:(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?))?$/i
-      );
-      if (!m) return null;
-      const button = (m[1]?.toLowerCase() as "left" | "right" | "middle") ?? "left";
-      if (m[2] !== undefined && m[3] !== undefined) {
-        const pt = mapDslCoord(Number(m[2]), Number(m[3]), ctx);
-        return { kind: "click", button, count, x: pt.x, y: pt.y, scope: "mouseButton" };
+      const lowerHead = rawArgs.slice(0, 7).toLowerCase();
+      let button: "left" | "right" | "middle" | null = null;
+      if (lowerHead === "left" || lowerHead.startsWith("left ") || lowerHead.startsWith("left\t")) {
+        button = "left";
+      } else if (lowerHead === "right" || lowerHead.startsWith("right ") || lowerHead.startsWith("right\t")) {
+        button = "right";
+      } else if (lowerHead === "middle" || lowerHead.startsWith("middle ") || lowerHead.startsWith("middle\t")) {
+        button = "middle";
       }
-      if (m[1]) {
+      if (!button) return null;
+      if (rawArgs.length === button.length) {
         return { kind: "click", button, count, scope: "mouseButton" };
+      }
+      const pair = scanFastCoordPair(rawArgs, button.length);
+      if (pair && !pair.hasPlus && pair.endIdx === rawArgs.length) {
+        const pt = mapDslCoord(pair.x, pair.y, ctx);
+        return { kind: "click", button, count, x: pt.x, y: pt.y, scope: "mouseButton" };
       }
       return null;
     }
 
     case "drag": {
       if (!rawArgs) return null;
-      const drag4 = rawArgs.match(
-        /^(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)(?:\s+@(\d+(?:\.\d+)?))?$/
-      );
-      if (drag4) {
-        const p1 = mapDslCoord(Number(drag4[1]), Number(drag4[2]), ctx);
-        const p2 = mapDslCoord(Number(drag4[3]), Number(drag4[4]), ctx);
-        const speed = drag4[5] ? Number(drag4[5]) : undefined;
-        return { kind: "drag", waypoints: [p1, p2], speed, scope: "mouseButton" };
+      const quad = scanFastQuadCoords(rawArgs, 0);
+      if (quad) {
+        let commas = 0;
+        for (let i = 0; i < quad.endIdx; i++) {
+          if (rawArgs.charCodeAt(i) === 44) commas++;
+        }
+        if (commas === 3) {
+          let speed: number | undefined;
+          let i = quad.endIdx;
+          while (i < rawArgs.length && (rawArgs.charCodeAt(i) === 32 || rawArgs.charCodeAt(i) === 9)) i++;
+          if (i < rawArgs.length) {
+            if (rawArgs.charCodeAt(i) !== 64) return null;
+            const sp = scanFastNumber(rawArgs, i + 1);
+            if (!sp || sp.hasSign || sp.endIdx !== rawArgs.length) return null;
+            speed = sp.value;
+          }
+          const p1 = mapDslCoord(quad.x1, quad.y1, ctx);
+          const p2 = mapDslCoord(quad.x2, quad.y2, ctx);
+          return { kind: "drag", waypoints: [p1, p2], speed, scope: "mouseButton" };
+        }
       }
-      const tokens = rawArgs.split(/\s+/);
+      const tokens = splitWhitespaceTokens(rawArgs);
       const waypoints: Point2D[] = [];
       let speed: number | undefined;
       for (const tok of tokens) {
-        if (tok.startsWith("@")) {
+        if (tok.charCodeAt(0) === 64) {
           speed = Number(tok.slice(1)) || undefined;
         } else {
           const pt = parseDslCoordPair(tok, ctx);
@@ -1138,13 +1236,44 @@ export function parseDslLine(rawLine: string, ctx: DslParseContext = {}): DslCom
     }
 
     case "text1": {
-      const m = rawArgs.match(
-        /^(?:(#[0-9a-fA-F]{3,8}|[a-zA-Z]+)\s+)?(?:(\d+)\s+)?(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)\s*:\s*(.+)$/i
-      );
-      if (!m) return null;
-      const color = m[1] ?? "#facc15";
-      const size = Number(m[2] ?? 15);
-      const pt = mapDslCoord(Number(m[3]), Number(m[4]), ctx);
+      const colonIdx = rawArgs.indexOf(":");
+      if (colonIdx <= 0) return null;
+      const text = rawArgs.slice(colonIdx + 1).trim();
+      if (!text) return null;
+      const head = rawArgs.slice(0, colonIdx).trim();
+      let cursor = 0;
+      let color = "#facc15";
+      if (head.length > 0 && !isSignOrDigit(head.charCodeAt(0))) {
+        let sp = 0;
+        while (sp < head.length && head.charCodeAt(sp) !== 32 && head.charCodeAt(sp) !== 9) sp++;
+        const cand = head.slice(0, sp);
+        if (!isColorToken(cand) || sp >= head.length) return null;
+        color = cand;
+        cursor = sp;
+        while (cursor < head.length && (head.charCodeAt(cursor) === 32 || head.charCodeAt(cursor) === 9)) {
+          cursor++;
+        }
+      }
+      let pair = scanFastCoordPair(head, cursor);
+      let size = 15;
+      if (!pair || pair.endIdx !== head.length) {
+        const sizeNum = scanFastNumber(head, cursor);
+        if (
+          !sizeNum ||
+          sizeNum.hasSign ||
+          !sizeNum.isInt ||
+          sizeNum.endIdx >= head.length ||
+          (head.charCodeAt(sizeNum.endIdx) !== 32 && head.charCodeAt(sizeNum.endIdx) !== 9)
+        ) {
+          return null;
+        }
+        size = sizeNum.value;
+        pair = scanFastCoordPair(head, sizeNum.endIdx + 1);
+        if (!pair || pair.hasPlus || pair.endIdx !== head.length) return null;
+      } else if (pair.hasPlus) {
+        return null;
+      }
+      const pt = mapDslCoord(pair.x, pair.y, ctx);
       const style: TypographyStyle = size >= 22 ? "title2" : size >= 17 ? "headline" : "callout";
       return {
         kind: "label",
@@ -1153,7 +1282,7 @@ export function parseDslLine(rawLine: string, ctx: DslParseContext = {}): DslCom
         color,
         style,
         emphasized: true,
-        text: m[5].trim(),
+        text,
         scope: "drawing",
       };
     }
@@ -1683,42 +1812,48 @@ export class StreamingDslParser {
     }
 
     // 2. Streaming Ink (`ink` / `pen` / `bg` ending with whitespace)
-    if (
-      (c0 === 105 || c0 === 112 || c0 === 98) &&
-      leading.endsWith(" ") &&
-      /^(?:ink|pen[2-7]?|bg)\s+/i.test(leading)
-    ) {
-      const { rawArgs } = extractVerbAndArgs(leading);
-      const tokens = rawArgs.trim().split(/\s+/);
-      const pts: Point2D[] = [];
-      for (const tok of tokens) {
-        const p = parseDslCoordPair(tok, this.opts);
-        if (p) pts.push(p);
+    if ((c0 === 105 || c0 === 112 || c0 === 98) && leading.charCodeAt(leading.length - 1) === 32) {
+      const { verbLower, rawArgs } = extractVerbAndArgs(leading);
+      const isInkVerb =
+        verbLower === "ink" ||
+        verbLower === "bg" ||
+        verbLower === "pen" ||
+        (verbLower.length === 4 &&
+          verbLower.startsWith("pen") &&
+          verbLower.charCodeAt(3) >= 50 &&
+          verbLower.charCodeAt(3) <= 55);
+      if (isInkVerb && rawArgs) {
+        const tokens = splitWhitespaceTokens(rawArgs);
+        const pts: Point2D[] = [];
+        for (const tok of tokens) {
+          const p = parseDslCoordPair(tok, this.opts);
+          if (p) pts.push(p);
+        }
+        const out: CommandStreamUpdate[] = [];
+        if (pts.length > 0 && !this.activeLineId) {
+          this.activeLineId = this.allocateId();
+          this.streamedInkCount = 0;
+          out.push({
+            id: this.activeLineId,
+            op: "begin",
+            previewTarget: pts[0],
+            inputFrameCaptureTs,
+            tabGeneration,
+          });
+        }
+        if (this.activeLineId && pts.length > this.streamedInkCount) {
+          const deltaPts = pts.slice(this.streamedInkCount);
+          this.streamedInkCount = pts.length;
+          out.push({
+            id: this.activeLineId,
+            op: "delta",
+            inkPointsDelta: deltaPts,
+            inputFrameCaptureTs,
+            tabGeneration,
+          });
+        }
+        return out.length > 0 ? out : null;
       }
-      const out: CommandStreamUpdate[] = [];
-      if (pts.length > 0 && !this.activeLineId) {
-        this.activeLineId = this.allocateId();
-        this.streamedInkCount = 0;
-        out.push({
-          id: this.activeLineId,
-          op: "begin",
-          previewTarget: pts[0],
-          inputFrameCaptureTs,
-          tabGeneration,
-        });
-      }
-      if (this.activeLineId && pts.length > this.streamedInkCount) {
-        const deltaPts = pts.slice(this.streamedInkCount);
-        this.streamedInkCount = pts.length;
-        out.push({
-          id: this.activeLineId,
-          op: "delta",
-          inkPointsDelta: deltaPts,
-          inputFrameCaptureTs,
-          tabGeneration,
-        });
-      }
-      return out.length > 0 ? out : null;
     }
 
     // 3. Zero-regex pre-newline cursor flight (`move`/`m`, `click`/`c`/`tap`, `double_click`/`dc`, `triple_click`, `confirm`)

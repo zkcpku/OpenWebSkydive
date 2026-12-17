@@ -79,7 +79,7 @@ async function handlePanelMessage(msg: PanelToBgMessage): Promise<any> {
       return { ok: true };
     }
     case "bg.executeUpdates": {
-      cdp.enqueueBatch(msg.batchSeq, msg.updates);
+      cdp.enqueueBatch(msg.batchSeq, msg.updates, msg.preemptSequence);
       return { ok: true };
     }
     case "bg.preemptAll": {

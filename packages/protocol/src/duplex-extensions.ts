@@ -52,16 +52,17 @@ export function frameDedupeExtension(): DuplexExtension {
 
     bus.onPercept((percept, ctx) => {
       if (percept.kind !== "frame") return percept;
-      const fp = computeFastFrameFingerprint(percept.jpegBase64);
+      const fp = percept.fingerprint ?? computeFastFrameFingerprint(percept.jpegBase64);
       const deduped =
-        fp !== 0 &&
-        fp === lastFingerprint &&
-        percept.url === lastUrl &&
-        percept.uiGrounding === lastUiGrounding;
+        Boolean(percept.deduped) ||
+        (fp !== 0 &&
+          fp === lastFingerprint &&
+          percept.url === lastUrl &&
+          percept.uiGrounding === lastUiGrounding);
       lastFingerprint = fp;
       lastUrl = percept.url;
       lastUiGrounding = percept.uiGrounding;
-      ctx.timing.onFrameCaptured(deduped);
+      ctx.timing.onFrameCaptured(deduped, Math.max(0, Date.now() - percept.captureTs));
       return {
         ...percept,
         fingerprint: fp,
@@ -299,17 +300,31 @@ export function coPilotGuideExtension(opts: CoPilotGuideOptions = {}): DuplexExt
     bus.name(extName);
     let currentMode: "off" | "on" | "strict" = "off";
 
+    bus.registerFlag("guide", {
+      description: "Start in Co-Pilot Guide Mode (--guide, --guide=strict, or --guide=off)",
+      type: "boolean",
+      default: false,
+    });
+
+    const flagVal = bus.getFlag("guide");
+    if (flagVal === "strict") {
+      currentMode = "strict";
+    } else if (flagVal === true || flagVal === "on") {
+      currentMode = "on";
+    }
+
     // Event-sourced replay (`pi` `plan-mode` `getEntries()` counterpart):
     // Reconstruct active guide mode & status pill across `/reload` or journal import without polluting LLM context!
     const history = bus.getEntries<{ mode: "off" | "on" | "strict" }>("guide-mode");
     if (history.length > 0) {
       currentMode = history[history.length - 1].data.mode;
-      if (currentMode === "strict") {
-        bus.setActiveVerbs(strictVerbs);
-        bus.ui.setStatus("guide", "Guide: STRICT");
-      } else if (currentMode === "on") {
-        bus.ui.setStatus("guide", "Guide: ON");
-      }
+    }
+
+    if (currentMode === "strict") {
+      bus.setActiveVerbs(strictVerbs);
+      bus.ui.setStatus("guide", "Guide: STRICT");
+    } else if (currentMode === "on") {
+      bus.ui.setStatus("guide", "Guide: ON");
     }
 
     bus.registerCommand("guide", {

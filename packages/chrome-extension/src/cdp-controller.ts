@@ -138,6 +138,7 @@ export class CdpTabController {
   private cachedDpr = 1;
   private cachedDomViewport: { width: number; height: number } | null = null;
   private activeTaskBadgeText: string | null = null;
+  private lastPreemptSequence = 0;
   private emitToPanel: (evt: BgToPanelEvent) => void;
 
   constructor(emitToPanel: (evt: BgToPanelEvent) => void) {
@@ -336,6 +337,7 @@ export class CdpTabController {
   }
 
   private async attachToTabInternal(explicitTabId?: number): Promise<number> {
+    this.lastPreemptSequence = 0;
     let targetTabId = explicitTabId;
     const isAttachableUrl = (u?: string) =>
       Boolean(u && !u.startsWith("chrome://") && !u.startsWith("chrome-extension://"));
@@ -1061,8 +1063,21 @@ export class CdpTabController {
    * with immediate 0ms speculative `begin` cursor dispatch (`Pipeline Overlapping`) and
    * micro-batched `LiveTyping` coalescing (`<0.25 ms/char`).
    */
-  enqueueBatch(batchSeq: number, updates: CommandStreamUpdate[]): void {
+  enqueueBatch(batchSeq: number, updates: CommandStreamUpdate[], preemptSequence?: number): void {
     const enqueuedAt = Date.now();
+    if (preemptSequence !== undefined && preemptSequence > this.lastPreemptSequence) {
+      this.lastPreemptSequence = preemptSequence;
+      this.executionEpoch += 1;
+      this.pendingTypingBuf = "";
+      void this.releaseAllHeldInputs();
+      this.cancelPendingConfirms();
+      this.cancelPendingSleeps();
+      for (const upd of updates) {
+        if (upd.inputFrameCaptureTs > 0) {
+          this.fence.retireUpTo(upd.inputFrameCaptureTs);
+        }
+      }
+    }
     const epochAtEnqueue = this.executionEpoch;
 
     // Out-of-band 0ms preemption: unblock any awaiting `confirm` ClickPausePill countdown immediately!

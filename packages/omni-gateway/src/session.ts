@@ -2,11 +2,13 @@ import { randomUUID } from "node:crypto";
 import type WebSocket from "ws";
 import {
   DuplexAgent,
+  bargeInReflexExtension,
   coPilotGuideExtension,
   defineDuplexExtension,
   formatPromptMetadata,
   frameDedupeExtension,
   guardianValveExtension,
+  isSemanticAbortUtterance,
   scaleUiGroundingCoords,
   vaultShieldExtension,
   workspaceStateExtension,
@@ -14,9 +16,11 @@ import {
   type CommandStreamUpdate,
   type DuplexDiagnostics,
   type DuplexExtension,
+  type DuplexFlagValue,
   type DuplexFramePercept,
   type GatewayToClientEvent,
   type OmniSessionConfig,
+  type PreemptEvent,
 } from "@openskydive/protocol";
 import type {
   OmniProviderFactory,
@@ -34,6 +38,7 @@ const HIGH_RISK_KEYWORDS = /(delete|remove|pay|transfer|purchase|checkout|wipe|è
 export interface GatewaySessionHostOptions {
   resolveProvider?: (kind: string) => OmniProviderFactory | undefined;
   extensionHostBindings?: Record<string, unknown>;
+  flags?: Record<string, DuplexFlagValue>;
 }
 
 /**
@@ -54,6 +59,8 @@ export class SkydiveGatewaySession {
   private sessionStartWallMs = Date.now();
   private batchSeq = 0;
   private preemptSequence = 0;
+  private inHostPreempt = false;
+  private flagOverrides: Record<string, DuplexFlagValue> = {};
   private tokenOffset = 0;
   private recentConfirmedLines: string[] = [];
   private heldModifiers: string[] = [];
@@ -85,12 +92,16 @@ export class SkydiveGatewaySession {
         }
         return percept;
       });
+      bus.onPreempt((evt) => {
+        if (!this.inHostPreempt) {
+          this.syncKernelPreemptToTransport(evt);
+        }
+      });
     });
 
     return [
       vaultShieldExtension({
         onShielded: (reason) => {
-          this.preemptInFlight("forbidden_target_shield");
           this.send({
             type: "error",
             code: "forbidden_target_shielded",
@@ -99,6 +110,7 @@ export class SkydiveGatewaySession {
         },
       }),
       frameDedupeExtension(),
+      bargeInReflexExtension(),
       guardianValveExtension({
         enforceHighRiskConfirm: false,
         preemptOnBlock: false,
@@ -158,6 +170,10 @@ export class SkydiveGatewaySession {
       cursorPreset: this.config?.cursorPreset,
       reasoningEffort: this.config?.reasoningEffort,
       customInstructions: this.config?.customInstructions,
+      flags: {
+        ...(this.hostOpts.flags ?? {}),
+        ...this.flagOverrides,
+      },
       initialEntriesJsonl,
       extensions: this.buildCoreExtensions(),
       extensionHostBindings: this.hostOpts.extensionHostBindings,
@@ -195,6 +211,15 @@ export class SkydiveGatewaySession {
 
   setActiveVerbs(verbs: readonly string[] | null): DuplexDiagnostics {
     this.kernel.setActiveVerbs(verbs);
+    return this.kernel.diagnostics();
+  }
+
+  setFlag(name: string, value: DuplexFlagValue): DuplexDiagnostics {
+    const clean = name.trim().replace(/^--+/, "").toLowerCase();
+    if (clean) {
+      this.flagOverrides[clean] = value;
+      this.kernel.setFlag(clean, value);
+    }
     return this.kernel.diagnostics();
   }
 
@@ -447,7 +472,10 @@ export class SkydiveGatewaySession {
       }
 
       case "input.text.steering": {
-        this.preemptInFlight("user_steering");
+        const semanticAbort = isSemanticAbortUtterance(evt.text);
+        if (!semanticAbort) {
+          this.preemptInFlight("user_steering");
+        }
         this.turnStartWallMs = Date.now();
         this.reportedTurnTtft = false;
         this.kernel.timing.onUserSubmit(this.turnStartWallMs);
@@ -596,6 +624,33 @@ export class SkydiveGatewaySession {
     });
   }
 
+  private syncKernelPreemptToTransport(evt: PreemptEvent): void {
+    this.preemptSequence += 1;
+    this.adapter?.interrupt(evt.reason);
+    this.send({ type: "audio.output.clear" });
+    const frameTs = evt.retiredFrameTs || (this.latestFrame?.captureTs ?? Date.now());
+    this.emitCommandUpdates([
+      {
+        id: `preempt_confirm_${this.preemptSequence}`,
+        op: "ready",
+        rawLine: "confirm.cancel",
+        command: { kind: "confirm_cancel", scope: "passive" },
+        inputFrameCaptureTs: frameTs,
+        tabGeneration: evt.tabGeneration,
+      },
+    ]);
+    this.send({
+      type: "frame.telemetry",
+      captureTs: frameTs,
+      preemptSequence: this.preemptSequence,
+      tokenOffset: this.tokenOffset,
+      windowId: this.kernel.ledger.windowId,
+      windowUsedPercent: this.kernel.ledger.usedPercent,
+      providerMode: this.config?.provider ?? "mock",
+      timing: this.kernel.timing.snapshot(),
+    });
+  }
+
   private preemptInFlight(
     reason: string,
     opts?: {
@@ -610,13 +665,19 @@ export class SkydiveGatewaySession {
     this.send({ type: "audio.output.clear" });
     const frameTs = opts?.retiredFrameTs ?? this.latestFrame?.captureTs ?? Date.now();
     const tabGen = opts?.tabGeneration ?? this.latestFrame?.tabGeneration ?? 1;
-    const preemptEvt = this.kernel.preempt(reason, {
-      scope: opts?.scope ?? "system",
-      retiredFrameTs: frameTs,
-      tabGeneration: tabGen,
-      confirmedCommandLines: opts?.confirmedCommandLines,
-      invokeOnMotorUpdates: false,
-    });
+    this.inHostPreempt = true;
+    let preemptEvt: PreemptEvent;
+    try {
+      preemptEvt = this.kernel.preempt(reason, {
+        scope: opts?.scope ?? "system",
+        retiredFrameTs: frameTs,
+        tabGeneration: tabGen,
+        confirmedCommandLines: opts?.confirmedCommandLines,
+        invokeOnMotorUpdates: false,
+      });
+    } finally {
+      this.inHostPreempt = false;
+    }
     const cancelled = [...preemptEvt.cancelledUpdates];
     cancelled.push({
       id: `preempt_confirm_${this.preemptSequence}`,

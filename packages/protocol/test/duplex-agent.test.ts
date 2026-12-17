@@ -1190,4 +1190,109 @@ test("DuplexAgent supports event-sourced coPilotGuideExtension replay across /re
   restored.dispose();
 });
 
+test("DuplexAgent --guide CLI flag parity & 100% zero-regex spaceless multi-char harmonic verbs", async () => {
+  const agent = new DuplexAgent({
+    coordSpace: "pixel",
+    viewportWidth: 1280,
+    viewportHeight: 800,
+    flags: { guide: "strict" },
+    extensions: [
+      coPilotGuideExtension(),
+      defineDuplexExtension((bus) => {
+        bus.name("ext:pin");
+        bus.registerVerb({
+          verb: "pin",
+          syntax: "pin <X>,<Y> : <note>",
+          parse: (rawArgs, helpers) => {
+            const colon = rawArgs.indexOf(":");
+            if (colon <= 0) return null;
+            const pt = helpers.parsePair(rawArgs.slice(0, colon).trim());
+            if (!pt) return null;
+            return {
+              params: { x: pt.x, y: pt.y, note: rawArgs.slice(colon + 1).trim() },
+              previewTarget: pt,
+            };
+          },
+        });
+      }),
+    ],
+  });
+
+  // 1. `--guide=strict` boots straight into strict Co-Pilot Guide Mode (`pi --plan` parity)
+  assert.equal(agent.diagnostics().statuses.guide, "Guide: STRICT");
+  assert.deepEqual(agent.getActiveVerbs(), ["move", "scroll", "draw", "say", "idle", "pin"]);
+
+  // 2. `/guide off` appends a journal entry that overrides `--guide=strict` across `/reload`!
+  await agent.executeCommand("/guide off");
+  assert.equal(agent.getActiveVerbs(), null);
+  agent.reloadExtensions([
+    coPilotGuideExtension(),
+    defineDuplexExtension((bus) => {
+      bus.name("ext:pin");
+      bus.registerVerb({
+        verb: "pin",
+        syntax: "pin <X>,<Y> : <note>",
+        parse: (rawArgs, helpers) => {
+          const colon = rawArgs.indexOf(":");
+          if (colon <= 0) return null;
+          const pt = helpers.parsePair(rawArgs.slice(0, colon).trim());
+          if (!pt) return null;
+          return {
+            params: { x: pt.x, y: pt.y, note: rawArgs.slice(colon + 1).trim() },
+            previewTarget: pt,
+          };
+        },
+      });
+    }),
+  ]);
+  assert.equal(agent.getActiveVerbs(), null, "Event-sourced `/guide off` persists over initial `--guide=strict` flag on `/reload`");
+
+  // 3. Multi-char spaceless harmonic coordinates + zero-regex built-in verbs (`tap420,310`, `dc300,200`, `pin320,480:note`, `click right`, `drag`, `text1`, `pen2`)
+  assert.equal(
+    agent.feedTokens("tap420,31").updates.length,
+    0,
+    "Undelimited trailing digit does not prematurely fly cursor to y=31"
+  );
+  const pre = agent.feedTokens("0 ");
+  assert.equal(pre.updates.length, 1);
+  assert.equal(pre.updates[0].op, "begin");
+  assert.deepEqual(pre.updates[0].previewTarget, { x: 420, y: 310 });
+
+  const batch = agent.feedTokens(
+    "\ndc300,200\npin320,480:check invoice\nclick right 500,260\ndrag 100,120,340,260 @650\ntext1 #22c55e 24 120,80 : Verified\npen2 #38bdf8 : 10,20 30,40\n"
+  );
+  const cmds = batch.updates.filter((u) => u.op === "ready").map((u) => u.command!);
+  assert.equal(cmds.length, 7);
+  assert.deepEqual(cmds[0], { kind: "click", button: "left", count: 1, x: 420, y: 310, scope: "mouseButton" });
+  assert.deepEqual(cmds[1], { kind: "click", button: "left", count: 2, x: 300, y: 200, scope: "mouseButton" });
+  assert.equal(cmds[2].kind, "custom");
+  if (cmds[2].kind === "custom") {
+    assert.equal(cmds[2].verb, "pin");
+    assert.deepEqual(cmds[2].params, { x: 320, y: 480, note: "check invoice" });
+  }
+  assert.deepEqual(cmds[3], { kind: "click", button: "right", count: 1, x: 500, y: 260, scope: "mouseButton" });
+  assert.deepEqual(cmds[4], {
+    kind: "drag",
+    waypoints: [
+      { x: 100, y: 120 },
+      { x: 340, y: 260 },
+    ],
+    speed: 650,
+    scope: "mouseButton",
+  });
+  assert.equal(cmds[5].kind, "label");
+  if (cmds[5].kind === "label") {
+    assert.equal(cmds[5].style, "title2");
+    assert.equal(cmds[5].text, "Verified");
+  }
+  assert.equal(cmds[6].kind, "ink");
+  if (cmds[6].kind === "ink") {
+    assert.equal(cmds[6].penWidth, 2);
+    assert.equal(cmds[6].points.length, 2);
+  }
+
+  agent.dispose();
+});
+
+
 

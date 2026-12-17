@@ -3,7 +3,12 @@ import * as nodeModule from "node:module";
 import os from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
-import type { AsyncDuplexExtension, DuplexExtension } from "@openskydive/protocol";
+import type {
+  AsyncDuplexExtension,
+  DuplexExtension,
+  DuplexFlagSpec,
+  DuplexFlagValue,
+} from "@openskydive/protocol";
 
 export interface ExtensionLoadError {
   path: string;
@@ -22,6 +27,8 @@ export interface LoadExtensionsOptions {
   cacheBust?: boolean;
   /** When `true`, also isolate import/factory errors in explicit `-e` paths into `loadErrors` instead of throwing. */
   isolateExplicitErrors?: boolean;
+  /** Initial CLI / SDK extension flag values (`--guide`, `--custom-flag=value`) visible during async extension staging. */
+  flags?: Record<string, DuplexFlagValue>;
 }
 
 const EXT_FILE_RE = /\.(?:m?ts|m?js)$/i;
@@ -258,7 +265,10 @@ async function compileTypeScriptExtensionToDataUrl(
  * by executing one-time async startup work against a staging recorder at load / `/reload` time,
  * returning a pure synchronous `DuplexExtension` that mounts in `< 0.05 ms` on every live session.
  */
-export async function resolveAsyncExtension(ext: AsyncDuplexExtension): Promise<DuplexExtension> {
+export async function resolveAsyncExtension(
+  ext: AsyncDuplexExtension,
+  initialFlags?: Record<string, DuplexFlagValue>
+): Promise<DuplexExtension> {
   if (ext.constructor?.name !== "AsyncFunction") {
     return ext as DuplexExtension;
   }
@@ -266,6 +276,16 @@ export async function resolveAsyncExtension(ext: AsyncDuplexExtension): Promise<
   let stagedName = ext.name || "async-ext";
   let activeVerbsSnapshot: string[] | null = null;
   const stagedStatuses = new Map<string, string>();
+  const stagedFlagSpecs = new Map<string, DuplexFlagSpec>();
+  const stagedFlagValues = new Map<string, DuplexFlagValue>();
+  if (initialFlags) {
+    for (const [rawKey, val] of Object.entries(initialFlags)) {
+      const cleanKey = rawKey.trim().replace(/^--+/, "").toLowerCase();
+      if (cleanKey && (typeof val === "boolean" || typeof val === "string")) {
+        stagedFlagValues.set(cleanKey, val);
+      }
+    }
+  }
   const stagedEntries: Array<{
     id: string;
     customType: string;
@@ -368,6 +388,28 @@ export async function resolveAsyncExtension(ext: AsyncDuplexExtension): Promise<
     registerCommand: (cmdName: string, spec: any) => {
       steps.push((b) => b.registerCommand(cmdName, spec));
     },
+    registerFlag: (flagName: string, spec: DuplexFlagSpec) => {
+      const cleanFlag = flagName.trim().replace(/^--+/, "").toLowerCase();
+      if (cleanFlag && !stagedFlagSpecs.has(cleanFlag)) {
+        stagedFlagSpecs.set(cleanFlag, spec);
+      }
+      steps.push((b) => b.registerFlag?.(flagName, spec));
+    },
+    getFlag: (flagName: string): DuplexFlagValue | undefined => {
+      const cleanFlag = flagName.trim().replace(/^--+/, "").toLowerCase();
+      if (!cleanFlag) return undefined;
+      if (stagedFlagValues.has(cleanFlag)) {
+        const rawVal = stagedFlagValues.get(cleanFlag)!;
+        const spec = stagedFlagSpecs.get(cleanFlag);
+        if (spec?.type === "boolean" && typeof rawVal === "string") {
+          const lower = rawVal.trim().toLowerCase();
+          if (lower === "true" || lower === "1") return true;
+          if (lower === "false" || lower === "0") return false;
+        }
+        return rawVal;
+      }
+      return stagedFlagSpecs.get(cleanFlag)?.default;
+    },
     setActiveVerbs: (verbs: readonly string[] | null) => {
       activeVerbsSnapshot = verbs ? [...verbs] : null;
       steps.push((b) => b.setActiveVerbs(verbs));
@@ -409,15 +451,19 @@ export async function resolveAsyncExtension(ext: AsyncDuplexExtension): Promise<
   return replayExt;
 }
 
-async function extractExtensionsFromModule(mod: any, sourcePath: string): Promise<DuplexExtension[]> {
+async function extractExtensionsFromModule(
+  mod: any,
+  sourcePath: string,
+  initialFlags?: Record<string, DuplexFlagValue>
+): Promise<DuplexExtension[]> {
   const candidate = mod?.default ?? mod?.extension ?? mod?.extensions ?? mod;
   if (typeof candidate === "function") {
-    return [await resolveAsyncExtension(candidate as AsyncDuplexExtension)];
+    return [await resolveAsyncExtension(candidate as AsyncDuplexExtension, initialFlags)];
   }
   if (Array.isArray(candidate) && candidate.every((fn) => typeof fn === "function")) {
     const resolved: DuplexExtension[] = [];
     for (const fn of candidate) {
-      resolved.push(await resolveAsyncExtension(fn as AsyncDuplexExtension));
+      resolved.push(await resolveAsyncExtension(fn as AsyncDuplexExtension, initialFlags));
     }
     return resolved;
   }
@@ -556,7 +602,7 @@ export async function loadDuplexExtensions(
           ? await compileTypeScriptExtensionToDataUrl(filePath, stamp, compiledTsCache)
           : `${pathToFileURL(filePath).href}${stamp}`;
       const mod = await import(importTarget);
-      const extracted = await extractExtensionsFromModule(mod, filePath);
+      const extracted = await extractExtensionsFromModule(mod, filePath, opts.flags);
       extensions.push(...extracted);
       loadedPaths.push(filePath);
     } catch (err) {
@@ -571,4 +617,61 @@ export async function loadDuplexExtensions(
   }
 
   return { extensions, loadedPaths, loadErrors };
+}
+
+/**
+ * Extracts custom extension CLI flags (`--guide`, `--guide=strict`, `--no-guide`, `--custom-flag value`)
+ * alongside built-in OpenSkydive CLI options (`pi` `registerFlag` / `getFlag` CLI parity).
+ */
+export function extractExtensionCliFlags(rawArgs: readonly string[]): Record<string, DuplexFlagValue> {
+  const BUILTIN_VALUE_FLAGS = new Set([
+    "-e",
+    "--extension",
+    "--port",
+    "--host",
+    "--connect-timeout",
+    "--output",
+  ]);
+  const BUILTIN_BOOL_FLAGS = new Set(["--no-extensions", "-ne", "--help", "-h"]);
+  const out: Record<string, DuplexFlagValue> = {};
+  const hasSubcmd = Boolean(rawArgs[0] && !rawArgs[0].startsWith("-"));
+  const sub = hasSubcmd ? rawArgs[0] : "serve";
+
+  for (let i = 0; i < rawArgs.length; i++) {
+    const tok = rawArgs[i];
+    if (i === 0 && hasSubcmd) continue;
+    if (i === 1 && sub === "run" && !tok.startsWith("-")) continue;
+
+    if (BUILTIN_VALUE_FLAGS.has(tok)) {
+      i += 1;
+      continue;
+    }
+    if (BUILTIN_BOOL_FLAGS.has(tok)) {
+      continue;
+    }
+    if (!tok.startsWith("--") || tok === "--") {
+      continue;
+    }
+    const eqIdx = tok.indexOf("=");
+    if (eqIdx > 2) {
+      const name = tok.slice(2, eqIdx).trim().toLowerCase();
+      const val = tok.slice(eqIdx + 1);
+      if (!BUILTIN_VALUE_FLAGS.has(`--${name}`) && !BUILTIN_BOOL_FLAGS.has(`--${name}`)) {
+        out[name] = val;
+      }
+      continue;
+    }
+    const body = tok.slice(2).trim().toLowerCase();
+    if (!body) continue;
+    if (body.startsWith("no-") && body.length > 3) {
+      out[body.slice(3)] = false;
+      continue;
+    }
+    if (i + 1 < rawArgs.length && !rawArgs[i + 1].startsWith("-")) {
+      out[body] = rawArgs[++i];
+    } else {
+      out[body] = true;
+    }
+  }
+  return out;
 }

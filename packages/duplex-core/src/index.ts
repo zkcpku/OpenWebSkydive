@@ -195,6 +195,29 @@ export interface DuplexVerbConflict {
   ignored: string;
 }
 
+export type DuplexFlagValue = boolean | string;
+
+export interface DuplexFlagSpec {
+  description?: string;
+  type: "boolean" | "string";
+  default?: DuplexFlagValue;
+}
+
+export interface DuplexFlagInfo {
+  name: string;
+  type: "boolean" | "string";
+  description?: string;
+  default?: DuplexFlagValue;
+  value: DuplexFlagValue | undefined;
+  extension: string;
+}
+
+export interface DuplexFlagConflict {
+  flag: string;
+  winner: string;
+  ignored: string;
+}
+
 export interface CoreBusContext<TPercept, TAction, TPreview = unknown> {
   readonly epoch: number;
   readonly generation: number;
@@ -214,6 +237,8 @@ export interface CoreBusContext<TPercept, TAction, TPreview = unknown> {
   appendEntry: <TData = unknown>(customType: string, data: TData) => DuplexJournalEntry<TData>;
   /** Reads persisted event-sourced entries for replay across `/reload` or session restore (`pi` `sessionManager.getEntries` counterpart). */
   getEntries: <TData = unknown>(customType?: string) => DuplexJournalEntry<TData>[];
+  /** Reads a CLI or runtime extension flag value (`pi.getFlag` counterpart). */
+  getFlag: (name: string) => DuplexFlagValue | undefined;
   /** Restricts active verb vocabulary across EBNF logit grammar, prompt, & stream (`null` restores all). */
   setActiveVerbs: (verbs: readonly string[] | null) => void;
   getActiveVerbs: () => string[] | null;
@@ -297,6 +322,10 @@ export interface CoreExtensionAPI<TPercept, TAction, TPreview = unknown> {
     name: string,
     spec: DuplexCommandSpec<CoreBusContext<TPercept, TAction, TPreview>>
   ) => void;
+  /** Register a CLI / runtime configuration flag (`pi.registerFlag` counterpart; first-mounted wins on conflict). */
+  registerFlag: (name: string, spec: DuplexFlagSpec) => void;
+  /** Read the effective value of a CLI / runtime flag (`pi.getFlag` counterpart). */
+  getFlag: (name: string) => DuplexFlagValue | undefined;
   /** Restricts active verb vocabulary across EBNF logit grammar, prompt, & stream (`pi.setActiveTools` counterpart). */
   setActiveVerbs: (verbs: readonly string[] | null) => void;
   getActiveVerbs: () => string[] | null;
@@ -677,6 +706,8 @@ export class PrefixVerbStreamParser<TAction, TPreview = unknown> {
 
 export interface DuplexKernelEngineOptions {
   ui?: DuplexUIBindings;
+  /** Optional CLI / runtime extension flags (`pi` `--flag` / `registerFlag` counterpart). */
+  flags?: Record<string, DuplexFlagValue>;
   /** Optional JSONL-serialized event-sourced journal entries loaded before extensions mount (`pi --continue` counterpart). */
   initialEntriesJsonl?: string;
   onTapError?: (channel: string, error: unknown, extensionName: string) => void;
@@ -688,6 +719,8 @@ export interface DuplexKernelStats {
   generation: number;
   extensions: string[];
   commands: string[];
+  flags: Record<string, DuplexFlagValue | undefined>;
+  flagConflicts: DuplexFlagConflict[];
   activeVerbs: string[] | null;
   valveCalls: number;
   meanValveUs: number;
@@ -758,6 +791,16 @@ export class DuplexKernelEngine<
     description?: string;
     handler: (args: string, ctx: TContext) => string | void | Promise<string | void>;
   }> = [];
+  private flagSpecs = new Map<
+    string,
+    { meta: ExtensionSourceMeta; spec: DuplexFlagSpec }
+  >();
+  private flagValues = new Map<string, DuplexFlagValue>();
+  private flagConflictList: Array<{
+    flag: string;
+    winner: ExtensionSourceMeta;
+    ignored: ExtensionSourceMeta;
+  }> = [];
   private promptMutators: Array<{
     meta: ExtensionSourceMeta;
     fn: (prompt: string, ctx: TContext) => string;
@@ -792,6 +835,9 @@ export class DuplexKernelEngine<
   constructor(opts: DuplexKernelEngineOptions = {}) {
     this.opts = opts;
     this.uiBindings = opts.ui ?? {};
+    if (opts.flags) {
+      this.setFlags(opts.flags);
+    }
     this.events = {
       on: (event, handler) => this.subscribeEvent(event, handler),
       emit: (event, payload) => {
@@ -836,6 +882,62 @@ export class DuplexKernelEngine<
 
   setUIBindings(ui: DuplexUIBindings): void {
     this.uiBindings = ui;
+  }
+
+  private normalizeFlagName(name: string): string {
+    return name.trim().replace(/^-+/, "").toLowerCase();
+  }
+
+  setFlag(name: string, value: DuplexFlagValue | undefined): void {
+    const clean = this.normalizeFlagName(name);
+    if (!clean || /\s/.test(clean)) {
+      throw new Error(`Invalid Duplex flag "${name}": flag name must be a single token.`);
+    }
+    if (value === undefined) {
+      this.flagValues.delete(clean);
+    } else {
+      this.flagValues.set(clean, value);
+    }
+  }
+
+  setFlags(flags: Record<string, DuplexFlagValue>): void {
+    for (const [k, v] of Object.entries(flags)) {
+      const clean = this.normalizeFlagName(k);
+      if (clean && !/\s/.test(clean) && (typeof v === "boolean" || typeof v === "string")) {
+        this.flagValues.set(clean, v);
+      }
+    }
+  }
+
+  getFlag(name: string): DuplexFlagValue | undefined {
+    const clean = this.normalizeFlagName(name);
+    if (!clean) return undefined;
+    const registered = this.flagSpecs.get(clean);
+    if (this.flagValues.has(clean)) {
+      const raw = this.flagValues.get(clean)!;
+      if (registered?.spec.type === "boolean" && typeof raw === "string") {
+        const lower = raw.trim().toLowerCase();
+        if (lower === "true" || lower === "1") return true;
+        if (lower === "false" || lower === "0") return false;
+      }
+      return raw;
+    }
+    return registered?.spec.default;
+  }
+
+  getFlags(): DuplexFlagInfo[] {
+    const out: DuplexFlagInfo[] = [];
+    for (const [name, entry] of this.flagSpecs.entries()) {
+      out.push({
+        name,
+        type: entry.spec.type,
+        description: entry.spec.description,
+        default: entry.spec.default,
+        value: this.getFlag(name),
+        extension: entry.meta.name,
+      });
+    }
+    return out;
   }
 
   get hasUI(): boolean {
@@ -1015,6 +1117,8 @@ export class DuplexKernelEngine<
       addVerbResultMutator: (fn: (event: any, ctx: TContext) => any) => void;
       addTap: (channel: string, fn: (payload: any, ctx: TContext) => void | Promise<void>) => void;
       addCommand: (name: string, spec: DuplexCommandSpec<TContext>) => void;
+      addFlag: (name: string, spec: DuplexFlagSpec) => void;
+      getFlag: (name: string) => DuplexFlagValue | undefined;
       addPromptMutator: (fn: (prompt: string, ctx: TContext) => string) => void;
       addCompactMutator: (fn: (info: any, ctx: TContext) => string | void | undefined) => void;
       addPreemptListener: (fn: (evt: TPreempt, ctx: TContext) => void) => void;
@@ -1069,6 +1173,20 @@ export class DuplexKernelEngine<
           handler: spec.handler,
         });
       },
+      addFlag: (name, spec) => {
+        const clean = this.normalizeFlagName(name);
+        if (!clean || /\s/.test(clean)) {
+          throw new Error(`Invalid Duplex flag "${name}": flag name must be a single token.`);
+        }
+        const existing = this.flagSpecs.get(clean);
+        if (existing && existing.meta !== meta) {
+          // `pi` ExtensionRunner flag registry rule: when multiple extensions register the same flag, first-loaded wins!
+          this.flagConflictList.push({ flag: clean, winner: existing.meta, ignored: meta });
+          return;
+        }
+        this.flagSpecs.set(clean, { meta, spec: { ...spec } });
+      },
+      getFlag: (name) => this.getFlag(name),
       addPromptMutator: (fn) => this.promptMutators.push({ meta, fn }),
       addCompactMutator: (fn) => this.compactMutators.push({ meta, fn }),
       addPreemptListener: (fn) => this.preemptListeners.push({ meta, fn }),
@@ -1103,6 +1221,8 @@ export class DuplexKernelEngine<
     this.verbResultMutators = [];
     this.taps = [];
     this.commandList = [];
+    this.flagSpecs.clear();
+    this.flagConflictList = [];
     this.promptMutators = [];
     this.compactMutators = [];
     this.preemptListeners = [];
@@ -1343,11 +1463,24 @@ export class DuplexKernelEngine<
     for (const [k, v] of this.errorsByExt.entries()) {
       errorsByExtension[k] = v;
     }
+    const flags: Record<string, DuplexFlagValue | undefined> = {};
+    for (const k of this.flagSpecs.keys()) {
+      flags[k] = this.getFlag(k);
+    }
+    for (const [k, v] of this.flagValues.entries()) {
+      if (!(k in flags)) flags[k] = v;
+    }
     return {
       epoch: this.currentEpoch,
       generation: this.currentGeneration,
       extensions: this.extensionMetas.map((m) => m.name),
       commands: this.resolveRegisteredCommands().map((c) => c.name),
+      flags,
+      flagConflicts: this.flagConflictList.map((c) => ({
+        flag: c.flag,
+        winner: c.winner.name,
+        ignored: c.ignored.name,
+      })),
       activeVerbs: this.getActiveVerbs(),
       valveCalls: this.valveCalls,
       meanValveUs:
@@ -1367,6 +1500,8 @@ export interface DuplexBusOptions<TPercept, TAction, TPreview = unknown> {
   basePrompt?: string;
   baseEbnf?: string;
   ui?: DuplexUIBindings;
+  /** Optional CLI / runtime extension flags (`pi` `--flag` / `registerFlag` counterpart). */
+  flags?: Record<string, DuplexFlagValue>;
   /** Optional JSONL-serialized event-sourced journal entries loaded before extensions mount (`pi --continue` counterpart). */
   initialEntriesJsonl?: string;
   extensions?: CoreExtension<TPercept, TAction, TPreview>[];
@@ -1414,6 +1549,7 @@ export class DuplexBus<TPercept, TAction, TPreview = unknown> {
     this.opts = opts;
     this.kernel = new DuplexKernelEngine({
       ui: opts.ui,
+      flags: opts.flags,
       initialEntriesJsonl: opts.initialEntriesJsonl,
       onTapError: (ch, err, ext) => opts.onTapError?.(ch as CoreTapChannel, err, ext),
       onExtensionError: opts.onExtensionError,
@@ -1437,6 +1573,19 @@ export class DuplexBus<TPercept, TAction, TPreview = unknown> {
   setUIBindings(ui: DuplexUIBindings): this {
     this.kernel.setUIBindings(ui);
     return this;
+  }
+
+  setFlag(name: string, value: DuplexFlagValue | undefined): this {
+    this.kernel.setFlag(name, value);
+    return this;
+  }
+
+  getFlag(name: string): DuplexFlagValue | undefined {
+    return this.kernel.getFlag(name);
+  }
+
+  getFlags(): DuplexFlagInfo[] {
+    return this.kernel.getFlags();
   }
 
   setActiveVerbs(verbs: readonly string[] | null): this {
@@ -1518,6 +1667,8 @@ export class DuplexBus<TPercept, TAction, TPreview = unknown> {
         tap: reg.addTap as CoreTapObserverFn<TPercept, TAction, TPreview>,
         registerVerb: (spec) => this.mountVerbSpec(spec, reg.meta, false),
         registerCommand: reg.addCommand,
+        registerFlag: reg.addFlag,
+        getFlag: reg.getFlag,
         setActiveVerbs: (verbs) => this.setActiveVerbs(verbs),
         getActiveVerbs: () => this.getActiveVerbs(),
         onPrompt: reg.addPromptMutator,
@@ -1614,6 +1765,7 @@ export class DuplexBus<TPercept, TAction, TPreview = unknown> {
       },
       appendEntry: (customType, data) => this.kernel.appendEntry(customType, data, sourceName),
       getEntries: (customType) => this.kernel.getEntries(customType),
+      getFlag: (name) => this.kernel.getFlag(name),
       setActiveVerbs: (verbs) => {
         if (!isGenerationStale()) this.kernel.setActiveVerbs(verbs);
       },

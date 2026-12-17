@@ -2,11 +2,13 @@ import http from "node:http";
 import { WebSocketServer } from "ws";
 import {
   DuplexAgent,
+  coPilotGuideExtension,
   type AVASTimingSnapshot,
   type ClientToGatewayEvent,
   type DuplexDiagnostics,
   type DuplexExtension,
   type DuplexExtensionAPI,
+  type DuplexFlagValue,
 } from "@openskydive/protocol";
 import { loadDuplexExtensions, type ExtensionLoadError } from "./extension-loader.js";
 import type { OmniProviderFactory } from "./providers/types.js";
@@ -57,6 +59,8 @@ export interface StartOmniGatewayOptions {
   autoDiscoverExtensions?: boolean;
   /** Custom full-duplex `OmniRealtimeAdapter` provider factories (`pi` custom provider counterpart). */
   providers?: Record<string, OmniProviderFactory>;
+  /** Initial CLI / SDK extension flag values (`--guide`, `--custom-flag=value`). */
+  flags?: Record<string, DuplexFlagValue>;
   cwd?: string;
 }
 
@@ -78,6 +82,7 @@ export interface GatewayServerHandle {
     updatedSessions: number;
   }>;
   setActiveVerbs: (verbs: readonly string[] | null, sessionId?: string) => DuplexDiagnostics;
+  setFlag: (name: string, value: DuplexFlagValue, sessionId?: string) => DuplexDiagnostics;
   listSessions: () => BridgeSessionSummary[];
   dispatchDsl: (dslScript: string, sessionId?: string) => { sessionId: string; readyCount: number };
   dispatchDslAndWait: (
@@ -161,10 +166,21 @@ export async function startOmniGatewayServer(
     listProviders,
   };
 
+  const activeFlags: Record<string, DuplexFlagValue> = {};
+  if (options.flags) {
+    for (const [rawKey, val] of Object.entries(options.flags)) {
+      const clean = rawKey.trim().replace(/^--+/, "").toLowerCase();
+      if (clean && (typeof val === "boolean" || typeof val === "string")) {
+        activeFlags[clean] = val;
+      }
+    }
+  }
+
   const initialLoaded = await loadDuplexExtensions(options.extensionPaths ?? [], {
     cwd: options.cwd,
     autoDiscover: options.autoDiscoverExtensions,
     cacheBust: false,
+    flags: activeFlags,
   });
   let activeLoadedPaths = initialLoaded.loadedPaths;
   let activeLoadErrors = initialLoaded.loadErrors;
@@ -174,7 +190,8 @@ export async function startOmniGatewayServer(
     ...initialLoaded.extensions,
   ];
   const headlessKernel = new DuplexAgent({
-    extensions: activeExtensions,
+    flags: activeFlags,
+    extensions: [coPilotGuideExtension(), ...activeExtensions],
     extensionHostBindings,
   });
 
@@ -183,6 +200,7 @@ export async function startOmniGatewayServer(
       cwd: options.cwd,
       autoDiscover: options.autoDiscoverExtensions,
       cacheBust: true,
+      flags: activeFlags,
     });
     activeLoadedPaths = reloaded.loadedPaths;
     activeLoadErrors = reloaded.loadErrors;
@@ -191,7 +209,7 @@ export async function startOmniGatewayServer(
       ...reloaded.extensions,
     ];
     extensionProviders.clear();
-    headlessKernel.reloadExtensions(activeExtensions);
+    headlessKernel.reloadExtensions([coPilotGuideExtension(), ...activeExtensions]);
     for (const session of sessions.values()) {
       session.reloadExtensions(activeExtensions);
     }
@@ -295,6 +313,8 @@ export async function startOmniGatewayServer(
             loadErrors: [...activeLoadErrors],
             loadedExtensions: activeDiag.extensions,
             commands: activeDiag.commands,
+            flags: activeDiag.flags,
+            flagConflicts: activeDiag.flagConflicts,
             customVerbs: activeDiag.customVerbs,
             verbConflicts: activeDiag.verbConflicts,
             activeVerbs: activeDiag.activeVerbs,
@@ -417,6 +437,7 @@ export async function startOmniGatewayServer(
     const session = new SkydiveGatewaySession(ws, activeExtensions, {
       resolveProvider,
       extensionHostBindings,
+      flags: activeFlags,
     });
     sessions.set(session.id, session);
 
@@ -470,6 +491,23 @@ export async function startOmniGatewayServer(
       }
       if (sessionId || sessions.size > 0) {
         return resolveSession(sessionId).setActiveVerbs(verbs);
+      }
+      return headlessKernel.diagnostics();
+    },
+    setFlag: (name: string, value: DuplexFlagValue, sessionId?: string) => {
+      const clean = name.trim().replace(/^--+/, "").toLowerCase();
+      if (!sessionId && clean) {
+        activeFlags[clean] = value;
+        headlessKernel.setFlag(clean, value);
+        for (const s of sessions.values()) {
+          s.setFlag(clean, value);
+        }
+      }
+      if (sessionId) {
+        return resolveSession(sessionId).setFlag(name, value);
+      }
+      if (sessions.size > 0) {
+        return resolveSession(undefined).getDiagnostics();
       }
       return headlessKernel.diagnostics();
     },

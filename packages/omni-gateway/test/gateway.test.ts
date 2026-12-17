@@ -1555,5 +1555,162 @@ test("loadDuplexExtensions & OmniGateway enforce pi precedence (SDK > CLI -e > p
   }
 });
 
+test("OmniGateway unified onPreempt transport bridge (spoken semantic barge-in + valve preempt) & CLI --flag parity", async () => {
+  const { extractExtensionCliFlags } = await import("../src/extension-loader.js");
+  const parsedFlags = extractExtensionCliFlags([
+    "run",
+    "examples/expense-workflow.yaml",
+    "--port",
+    "8787",
+    "-e",
+    "./ext.ts",
+    "--guide=strict",
+    "--profile",
+    "turbo",
+    "--no-telemetry",
+    "--audit",
+  ]);
+  assert.deepEqual(parsedFlags, {
+    guide: "strict",
+    profile: "turbo",
+    telemetry: false,
+    audit: true,
+  });
+
+  // Stage an async TypeScript extension that registers & reads `--profile` during async load
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "openskydive-flag-preempt-"));
+  const asyncFlagFile = path.join(tmpDir, "async-flag.ts");
+  fs.writeFileSync(
+    asyncFlagFile,
+    `export default async function (bus: any) {
+       bus.name("ext:async-flag");
+       bus.registerFlag("profile", { type: "string", default: "standard" });
+       const bootProfile = String(bus.getFlag("profile"));
+       await new Promise((r) => setTimeout(r, 5));
+       bus.ui.setStatus("profile", bootProfile);
+       bus.onImpulse((imp: any) => {
+         if (imp.update.op === "ready" && imp.update.rawLine?.includes("999,999")) {
+           return { action: "block", reason: "valve_emergency_halt", preempt: true };
+         }
+       });
+     }\n`
+  );
+
+  let interruptReasons: string[] = [];
+  let adapterCallbacks: any = null;
+
+  const gateway = await startOmniGatewayServer(0, "127.0.0.1", {
+    cwd: tmpDir,
+    extensionPaths: [asyncFlagFile],
+    autoDiscoverExtensions: false,
+    flags: { guide: true, profile: "turbo" },
+    providers: {
+      "test-duplex": () => ({
+        kind: "mock",
+        async connect(_cfg, _prompt, callbacks) {
+          adapterCallbacks = callbacks;
+          return {
+            provider: "mock",
+            model: "test-duplex-v1",
+            nativeFullDuplex: true,
+            videoInterleaved: true,
+          };
+        },
+        pushVideoFrame() {},
+        pushAudioChunk() {},
+        commitAudio() {},
+        pushTextTurn() {},
+        interrupt(reason: string) {
+          interruptReasons.push(reason);
+        },
+        async close() {},
+      }),
+    },
+  });
+
+  try {
+    // 1. Headless `/api/extensions` exposes `--guide=true`, `--profile=turbo`, and staged async status
+    const extResp = await fetch(`http://127.0.0.1:${gateway.port}/api/extensions`).then((r) => r.json()) as any;
+    assert.equal(extResp.flags.guide, true);
+    assert.equal(extResp.flags.profile, "turbo");
+    assert.equal(extResp.statuses.guide, "Guide: ON");
+    assert.equal(extResp.statuses.profile, "turbo");
+
+    // 2. Connect live WebSocket client & verify spoken semantic barge-in (`onUserTranscriptDelta`)
+    //    routes through `core:barge-in-reflex` -> `onPreempt` -> `adapter.interrupt` + `audio.output.clear` ONCE!
+    const waitUntil = async (pred: () => boolean, timeoutMs = 2000) => {
+      const deadline = Date.now() + timeoutMs;
+      while (Date.now() < deadline) {
+        if (pred()) return;
+        await new Promise((r) => setTimeout(r, 15));
+      }
+      throw new Error("Timed out waiting for predicate in gateway test");
+    };
+
+    const clientEvents: any[] = [];
+    const ws = new WebSocket(gateway.url);
+    await new Promise<void>((resolve, reject) => {
+      ws.once("open", () => resolve());
+      ws.once("error", reject);
+    });
+    ws.on("message", (raw) => {
+      clientEvents.push(JSON.parse(raw.toString()));
+    });
+
+    ws.send(
+      JSON.stringify({
+        type: "session.bootstrap",
+        config: {
+          provider: "test-duplex" as any,
+          model: "test-duplex-v1",
+          viewportWidth: 1280,
+          viewportHeight: 800,
+          coordSpace: "pixel",
+          cursorPreset: "fast",
+          instantTyping: true,
+          strictGrammar: false,
+        },
+      })
+    );
+    await waitUntil(() => clientEvents.some((e) => e.type === "session.created"));
+
+    // Switch `/guide off` so clicks can flow, then simulate spoken semantic abort `"不对，先停一下"`
+    await gateway.executeCommand("/guide off");
+    adapterCallbacks.onUserTranscriptDelta("不对，先停一下");
+    await waitUntil(
+      () =>
+        interruptReasons.length === 1 &&
+        clientEvents.filter((e) => e.type === "audio.output.clear").length >= 1
+    );
+    await new Promise((r) => setTimeout(r, 15));
+    assert.match(interruptReasons[0], /^voice_barge_in:不对，先停一下/);
+    assert.equal(
+      clientEvents.filter((e) => e.type === "audio.output.clear").length,
+      1,
+      "Spoken semantic barge-in emitted audio.output.clear exactly once (zero double-preempt)"
+    );
+
+    // 3. Stream a command hitting `onImpulse({ action: "block", preempt: true })` -> upstream model interrupted automatically!
+    adapterCallbacks.onTokenDelta("click 999,999\n");
+    await waitUntil(
+      () =>
+        interruptReasons.length === 2 &&
+        clientEvents.filter((e) => e.type === "audio.output.clear").length >= 2
+    );
+    assert.equal(interruptReasons[1], "valve_emergency_halt");
+    assert.equal(
+      clientEvents.filter((e) => e.type === "audio.output.clear").length,
+      2,
+      "Extension valve `preempt: true` interrupted upstream transport & cleared downstream audio"
+    );
+
+    ws.close();
+  } finally {
+    await gateway.close();
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+
 
 

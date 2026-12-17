@@ -1,4 +1,8 @@
-import type { DuplexDiagnostics, DuplexExtension } from "@openskydive/protocol";
+import type {
+  DuplexDiagnostics,
+  DuplexExtension,
+  DuplexFlagValue,
+} from "@openskydive/protocol";
 import {
   startOmniGatewayServer,
   type BridgeSessionSummary,
@@ -20,6 +24,8 @@ export interface AgentOverChromeBridgeOptions {
   extensionPaths?: string[];
   /** Auto-discover `.openskydive/extensions/*.{mjs,js}` in `cwd` (default: true). */
   autoDiscoverExtensions?: boolean;
+  /** Initial CLI / SDK extension flag values (`--guide`, `--custom-flag=value`). */
+  flags?: Record<string, DuplexFlagValue>;
 }
 
 export interface LocatedAXTarget {
@@ -69,7 +75,7 @@ export class AgentOverChromeBridge {
   > &
     Pick<
       AgentOverChromeBridgeOptions,
-      "extensions" | "extensionPaths" | "autoDiscoverExtensions"
+      "extensions" | "extensionPaths" | "autoDiscoverExtensions" | "flags"
     >;
   private server: GatewayServerHandle | null = null;
   private boundSessionId: string | null = null;
@@ -84,6 +90,7 @@ export class AgentOverChromeBridge {
       extensions: options.extensions,
       extensionPaths: options.extensionPaths,
       autoDiscoverExtensions: options.autoDiscoverExtensions,
+      flags: options.flags,
     };
   }
 
@@ -101,6 +108,7 @@ export class AgentOverChromeBridge {
         extensions: this.opts.extensions,
         extensionPaths: this.opts.extensionPaths,
         autoDiscoverExtensions: this.opts.autoDiscoverExtensions,
+        flags: this.opts.flags,
       });
     }
     return this.server;

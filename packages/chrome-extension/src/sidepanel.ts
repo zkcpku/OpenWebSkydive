@@ -2,6 +2,7 @@ import {
   defineDuplexExtension,
   type AVASTimingSnapshot,
   type DuplexExtension,
+  type DuplexFlagValue,
   type GatewayToClientEvent,
 } from "@openskydive/protocol";
 import {
@@ -617,6 +618,7 @@ async function loadSettings(): Promise<void> {
 }
 
 let mountedUserExtensions: DuplexExtension[] = [];
+let mountedFlags: Record<string, DuplexFlagValue> = {};
 
 function renderTimingPane(t?: AVASTimingSnapshot | null): void {
   const snap = t ?? latestTiming ?? runtime?.getTimingSnapshot() ?? null;
@@ -886,6 +888,7 @@ async function connectSession(): Promise<void> {
     {
       ...opts,
       extensions: [...mountedUserExtensions],
+      flags: { ...mountedFlags },
       ui: {
         hasUI: true,
         notify: (message, level, extensionName) => {
@@ -1141,8 +1144,14 @@ async function handleSlashCommand(cmdLine: string): Promise<boolean> {
           .map(([k, v]) => `${k}=${v}`)
           .join(",")
       : "";
+    const flagSummary = localDiag
+      ? Object.entries(localDiag.flags)
+          .filter(([, v]) => v !== undefined)
+          .map(([k, v]) => `--${k}=${String(v)}`)
+          .join(",")
+      : "";
     let msg = localDiag
-      ? `[DuplexBus epoch=#${localDiag.epoch} gen=#${localDiag.generation}] extensions=[${localDiag.extensions.join(", ")}] verbs=[${localDiag.customVerbs.join(", ") || "core-33"}] activeVerbs=[${activeVerbsDesc}] commands=[${cmdList}] entries=${localDiag.entryCount} motorAcks=${localDiag.motorBatchesAcked}${statusSummary ? ` statuses=[${statusSummary}]` : ""} valves=${localDiag.valveCalls} (mean=${localDiag.meanValveUs}µs, max=${localDiag.maxValveUs}µs) tapErrors=${localDiag.tapErrors} extErrors=${localDiag.extensionErrors}`
+      ? `[DuplexBus epoch=#${localDiag.epoch} gen=#${localDiag.generation}] extensions=[${localDiag.extensions.join(", ")}] verbs=[${localDiag.customVerbs.join(", ") || "core-33"}] activeVerbs=[${activeVerbsDesc}] commands=[${cmdList}]${flagSummary ? ` flags=[${flagSummary}]` : ""} entries=${localDiag.entryCount} motorAcks=${localDiag.motorBatchesAcked}${statusSummary ? ` statuses=[${statusSummary}]` : ""} valves=${localDiag.valveCalls} (mean=${localDiag.meanValveUs}µs, max=${localDiag.maxValveUs}µs) tapErrors=${localDiag.tapErrors} extErrors=${localDiag.extensionErrors}`
       : "[DuplexBus] Session not connected yet.";
     if (modeSelect.value === "gateway-bridge") {
       const httpBase = deriveGatewayHttpBase(gatewayInput.value);
@@ -1313,6 +1322,14 @@ chrome.runtime.onMessage.addListener((msg) => {
   },
   setActiveVerbs: (verbs: readonly string[] | null) => runtime?.setActiveVerbs(verbs) ?? null,
   getActiveVerbs: () => runtime?.getActiveVerbs() ?? null,
+  setFlag: (name: string, value: DuplexFlagValue) => {
+    const clean = name.trim().replace(/^--+/, "").toLowerCase();
+    if (clean) mountedFlags[clean] = value;
+    const diag = runtime?.setFlag(name, value) ?? null;
+    renderTimingPane();
+    return diag;
+  },
+  getFlag: (name: string) => runtime?.getFlag(name),
   getDuplexDiagnostics: () => runtime?.getDuplexDiagnostics() ?? null,
   getTimingSnapshot: () => runtime?.getTimingSnapshot() ?? latestTiming,
   getSessionTrace: () => buildTraceReport(),

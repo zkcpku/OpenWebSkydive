@@ -5,6 +5,10 @@ import {
   type DuplexCommandResult,
   type DuplexCommandSpec,
   type DuplexEventBus,
+  type DuplexFlagConflict,
+  type DuplexFlagInfo,
+  type DuplexFlagSpec,
+  type DuplexFlagValue,
   type DuplexJournalEntry,
   type DuplexUIBindings,
   type DuplexUIFacade,
@@ -240,6 +244,8 @@ export interface DuplexHookContext {
   appendEntry: <TData = unknown>(customType: string, data: TData) => DuplexJournalEntry<TData>;
   /** Reads persisted event-sourced records across `/reload` or session restore (`pi` `sessionManager.getEntries` counterpart). */
   getEntries: <TData = unknown>(customType?: string) => DuplexJournalEntry<TData>[];
+  /** Reads a CLI / runtime extension flag value (`pi.getFlag` counterpart). */
+  getFlag: (name: string) => DuplexFlagValue | undefined;
   /** Dynamically restricts active DSL verbs across EBNF logit mask & motor stream (`pi.setActiveTools` counterpart). */
   setActiveVerbs: (verbs: readonly string[] | null) => void;
   getActiveVerbs: () => string[] | null;
@@ -378,6 +384,10 @@ export interface DuplexExtensionAPI {
   ) => void;
   /** Register an interactive `/command` (`pi.registerCommand` counterpart). */
   registerCommand: (name: string, spec: DuplexCommandSpec<DuplexHookContext>) => void;
+  /** Register a CLI / runtime configuration flag (`pi.registerFlag` counterpart; first-mounted wins on conflict). */
+  registerFlag: (name: string, spec: DuplexFlagSpec) => void;
+  /** Read the effective value of a CLI / runtime flag (`pi.getFlag` counterpart). */
+  getFlag: (name: string) => DuplexFlagValue | undefined;
   /** Dynamically restricts active DSL verbs across EBNF logit mask & motor stream (`pi.setActiveTools` counterpart). */
   setActiveVerbs: (verbs: readonly string[] | null) => void;
   getActiveVerbs: () => string[] | null;
@@ -417,6 +427,8 @@ export interface DuplexAgentOptions {
   customInstructions?: string;
   ledgerOptions?: { maxWindowTokens?: number; contextResetPercent?: number };
   extensions?: DuplexExtension[];
+  /** Optional CLI / runtime extension flags (`pi` `--flag` / `registerFlag` counterpart). */
+  flags?: Record<string, DuplexFlagValue>;
   /** Optional JSONL-serialized event-sourced journal entries loaded before extensions mount (`pi --continue` counterpart). */
   initialEntriesJsonl?: string;
   /** Optional mode-specific UI bindings (e.g. Chrome MV3 SidePanel notifications & status indicators). */
@@ -452,6 +464,8 @@ export interface DuplexDiagnostics {
   customVerbs: string[];
   verbConflicts: DuplexVerbConflict[];
   commands: string[];
+  flags: Record<string, DuplexFlagValue | undefined>;
+  flagConflicts: DuplexFlagConflict[];
   activeVerbs: string[] | null;
   valveCalls: number;
   maxValveUs: number;
@@ -522,6 +536,7 @@ export class DuplexAgent {
     };
     this.kernel = new DuplexKernelEngine({
       ui: this.opts.ui,
+      flags: this.opts.flags,
       initialEntriesJsonl: this.opts.initialEntriesJsonl,
       onTapError: (channel, err, extName) =>
         this.opts.onTapError?.(channel as TapChannel, err, extName),
@@ -582,6 +597,19 @@ export class DuplexAgent {
   setUIBindings(ui: DuplexUIBindings): this {
     this.kernel.setUIBindings(ui);
     return this;
+  }
+
+  setFlag(name: string, value: DuplexFlagValue | undefined): this {
+    this.kernel.setFlag(name, value);
+    return this;
+  }
+
+  getFlag(name: string): DuplexFlagValue | undefined {
+    return this.kernel.getFlag(name);
+  }
+
+  getFlags(): DuplexFlagInfo[] {
+    return this.kernel.getFlags();
   }
 
   appendEntry<TData = unknown>(
@@ -681,6 +709,8 @@ export class DuplexAgent {
             tap: reg.addTap as DuplexTapFn,
             registerVerb: (spec: DuplexVerbSpec<any>) => this.mountVerbSpec(spec, reg.meta, false),
             registerCommand: reg.addCommand,
+            registerFlag: reg.addFlag,
+            getFlag: reg.getFlag,
             setActiveVerbs: (verbs: readonly string[] | null) => this.setActiveVerbs(verbs),
             getActiveVerbs: () => this.getActiveVerbs(),
             onPrompt: reg.addPromptMutator,
@@ -832,6 +862,7 @@ export class DuplexAgent {
       },
       appendEntry: (customType, data) => this.kernel.appendEntry(customType, data, sourceName),
       getEntries: (customType) => this.kernel.getEntries(customType),
+      getFlag: (name) => this.kernel.getFlag(name),
       setActiveVerbs: (verbs) => {
         if (!isGenStale()) this.kernel.setActiveVerbs(verbs);
       },
@@ -1497,6 +1528,8 @@ export class DuplexAgent {
         ignored: c.ignored.name,
       })),
       commands: k.commands,
+      flags: k.flags,
+      flagConflicts: k.flagConflicts,
       activeVerbs: k.activeVerbs,
       valveCalls: k.valveCalls,
       maxValveUs: k.maxValveUs,

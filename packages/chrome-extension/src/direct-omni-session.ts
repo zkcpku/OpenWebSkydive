@@ -1,10 +1,12 @@
 import {
   CoSpeechClauseDetector,
   DuplexAgent,
+  bargeInReflexExtension,
   buildNackRecoveryPrompt,
   coPilotGuideExtension,
   defineDuplexExtension,
   formatPromptMetadata,
+  frameDedupeExtension,
   guardianValveExtension,
   isSemanticAbortUtterance,
   scaleUiGroundingCoords,
@@ -15,9 +17,11 @@ import {
   type CommandStreamUpdate,
   type DuplexDiagnostics,
   type DuplexExtension,
+  type DuplexFlagValue,
   type DuplexUIBindings,
   type GatewayToClientEvent,
   type OmniSessionConfig,
+  type PreemptEvent,
   type ReasoningEffort,
   type SpeechCommitStrategy,
   type SpokenTaskState,
@@ -50,6 +54,7 @@ export interface ExtensionSessionOptions {
   followActiveTab?: boolean;
   customInstructions: string;
   extensions?: DuplexExtension[];
+  flags?: Record<string, DuplexFlagValue>;
   ui?: DuplexUIBindings;
 }
 
@@ -129,6 +134,8 @@ export class BrowserOmniRuntime {
   private reportedTurnTtft = false;
   private batchSeq = 0;
   private preemptSeq = 0;
+  private inHostPreempt = false;
+  private flagOverrides: Record<string, DuplexFlagValue> = {};
   private tokenOffset = 0;
   private recentConfirmedLines: string[] = [];
   private heldModifiers: string[] = [];
@@ -224,6 +231,23 @@ export class BrowserOmniRuntime {
     return this.kernel.getActiveVerbs();
   }
 
+  setFlag(name: string, value: DuplexFlagValue): DuplexDiagnostics {
+    const clean = name.trim().replace(/^--+/, "").toLowerCase();
+    if (clean) {
+      this.flagOverrides[clean] = value;
+      this.kernel.setFlag(clean, value);
+    }
+    return this.kernel.diagnostics();
+  }
+
+  getFlag(name: string): DuplexFlagValue | undefined {
+    return this.kernel.getFlag(name);
+  }
+
+  getFlags() {
+    return this.kernel.getFlags();
+  }
+
   private syncDirectUpstreamPrompt(): void {
     const updatedPrompt = this.kernel.buildSystemPrompt();
     if (this.directVllmWs && this.directVllmWs.readyState === WebSocket.OPEN) {
@@ -268,12 +292,16 @@ export class BrowserOmniRuntime {
         }
         return percept;
       });
+      bus.onPreempt((evt) => {
+        if (!this.inHostPreempt) {
+          this.syncKernelPreemptToDirect(evt);
+        }
+      });
     });
 
     return [
       vaultShieldExtension({
         onShielded: (reason) => {
-          this.preemptDirect("forbidden_target_shield");
           this.onEvent({
             type: "error",
             code: "forbidden_target_shielded",
@@ -281,6 +309,8 @@ export class BrowserOmniRuntime {
           });
         },
       }),
+      frameDedupeExtension(),
+      bargeInReflexExtension(),
       guardianValveExtension({
         enforceHighRiskConfirm: false,
         preemptOnBlock: false,
@@ -333,6 +363,10 @@ export class BrowserOmniRuntime {
       cursorPreset: this.opts.cursorPreset,
       reasoningEffort: this.opts.reasoningEffort,
       customInstructions: this.opts.customInstructions,
+      flags: {
+        ...(this.opts.flags ?? {}),
+        ...this.flagOverrides,
+      },
       ui: this.opts.ui,
       initialEntriesJsonl,
       extensions: this.buildDirectExtensions(),
@@ -630,9 +664,6 @@ export class BrowserOmniRuntime {
             }
             const cleanTr = trRes.percept.text;
             this.onEvent({ type: "transcript.delta", role: "user", delta: cleanTr });
-            if (isSemanticAbortUtterance(cleanTr)) {
-              this.preemptDirect("semantic_abort_barge_in");
-            }
           }
         } else if (t === "input_audio_buffer.speech_started") {
           if (!msg.co_speech_continuation) {
@@ -807,9 +838,6 @@ export class BrowserOmniRuntime {
             if (trRes.accepted && trRes.percept?.kind === "speech_transcript") {
               const tr = trRes.percept.text;
               this.onEvent({ type: "transcript.delta", role: "user", delta: tr });
-              if (isSemanticAbortUtterance(tr)) {
-                this.preemptDirect("semantic_abort_barge_in");
-              }
             }
           }
           if (sc.outputTranscription?.text) {
@@ -871,9 +899,9 @@ export class BrowserOmniRuntime {
 
   onScreencastFrame(frame: FrameEvt): void {
     const deduped = Boolean(frame.unchanged);
-    this.timing.onFrameCaptured(deduped, Date.now() - frame.captureTs);
 
     if (this.opts.mode === "gateway-bridge") {
+      this.timing.onFrameCaptured(deduped, Math.max(0, Date.now() - frame.captureTs));
       this.latestFrame = frame;
       // Skip transmitting static duplicate JPEG frames over WS to save bandwidth & ViT prefill,
       // while always guaranteeing the initial frame reaches the Gateway after WS open.
@@ -1200,7 +1228,10 @@ export class BrowserOmniRuntime {
       return;
     }
 
-    this.preemptDirect("user_steering");
+    const semanticAbort = isSemanticAbortUtterance(text);
+    if (!semanticAbort) {
+      this.preemptDirect("user_steering");
+    }
     this.turnStartWallMs = Date.now();
     this.reportedTurnTtft = false;
     this.timing.onUserSubmit(this.turnStartWallMs);
@@ -1801,15 +1832,7 @@ export class BrowserOmniRuntime {
     }
   }
 
-  private preemptDirect(
-    reason: string,
-    opts?: {
-      scope?: "pointer" | "mouseButton" | "keyboard" | "navigation" | "drawing" | "passive" | "escape" | "system";
-      retiredFrameTs?: number;
-      tabGeneration?: number;
-    }
-  ): void {
-    this.preemptSeq += 1;
+  private abortDirectTransport(): void {
     this.pendingAudioClauses = [];
     this.clauseDetector.reset();
     this.onEvent({ type: "audio.output.clear" });
@@ -1823,15 +1846,65 @@ export class BrowserOmniRuntime {
       this.directVllmWs.send(JSON.stringify({ type: "response.cancel" }));
       this.directVllmWs.send(JSON.stringify({ type: "input_audio_buffer.clear" }));
     }
+  }
+
+  private syncKernelPreemptToDirect(evt: PreemptEvent): void {
+    this.preemptSeq += 1;
+    this.abortDirectTransport();
+    const frameTs = evt.retiredFrameTs || (this.latestFrame?.captureTs ?? Date.now());
+    this.batchSeq += 1;
+    this.onEvent({
+      type: "computer.commands",
+      batchSeq: this.batchSeq,
+      preemptSequence: this.preemptSeq,
+      updates: [
+        {
+          id: `preempt_confirm_${this.preemptSeq}`,
+          op: "ready",
+          rawLine: "confirm.cancel",
+          command: { kind: "confirm_cancel", scope: "passive" },
+          inputFrameCaptureTs: frameTs,
+          tabGeneration: evt.tabGeneration,
+        },
+      ],
+    });
+    this.onEvent({
+      type: "frame.telemetry",
+      captureTs: frameTs,
+      preemptSequence: this.preemptSeq,
+      tokenOffset: this.tokenOffset,
+      windowId: this.ledger.windowId,
+      windowUsedPercent: this.ledger.usedPercent,
+      providerMode: this.opts.mode,
+      timing: this.timing.snapshot(),
+    });
+  }
+
+  private preemptDirect(
+    reason: string,
+    opts?: {
+      scope?: "pointer" | "mouseButton" | "keyboard" | "navigation" | "drawing" | "passive" | "escape" | "system";
+      retiredFrameTs?: number;
+      tabGeneration?: number;
+    }
+  ): void {
+    this.preemptSeq += 1;
+    this.abortDirectTransport();
     const frameTs = opts?.retiredFrameTs ?? this.latestFrame?.captureTs ?? Date.now();
     const tabGen = opts?.tabGeneration ?? this.latestFrame?.tabGeneration ?? 1;
-    const preemptEvt = this.kernel.preempt(reason, {
-      scope: opts?.scope ?? "system",
-      retiredFrameTs: frameTs,
-      tabGeneration: tabGen,
-      confirmedCommandLines: this.recentConfirmedLines.slice(-4),
-      invokeOnMotorUpdates: false,
-    });
+    this.inHostPreempt = true;
+    let preemptEvt: PreemptEvent;
+    try {
+      preemptEvt = this.kernel.preempt(reason, {
+        scope: opts?.scope ?? "system",
+        retiredFrameTs: frameTs,
+        tabGeneration: tabGen,
+        confirmedCommandLines: this.recentConfirmedLines.slice(-4),
+        invokeOnMotorUpdates: false,
+      });
+    } finally {
+      this.inHostPreempt = false;
+    }
     const cancelled = [...preemptEvt.cancelledUpdates];
     // Immediately dismiss any active ClickPausePill `confirm` countdown ring on the webpage!
     cancelled.push({

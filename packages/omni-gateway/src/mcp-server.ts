@@ -1,4 +1,5 @@
 import readline from "node:readline";
+import type { DuplexFlagValue } from "@openskydive/protocol";
 import { AgentOverChromeBridge } from "./bridge-agent.js";
 
 export interface JsonRpcRequest {
@@ -298,13 +299,15 @@ export async function startOpenSkydiveMcpStdioServer(
   port = 8787,
   host = "127.0.0.1",
   extensionPaths?: string[],
-  autoDiscoverExtensions = true
+  autoDiscoverExtensions = true,
+  flags?: Record<string, DuplexFlagValue>
 ): Promise<void> {
   const agent = new AgentOverChromeBridge({
     port,
     host,
     extensionPaths,
     autoDiscoverExtensions,
+    flags,
   });
   const wsUrl = await agent.start();
   process.stderr.write(`[OpenSkydive MCP] Bridge listening on ${wsUrl} (stdio JSON-RPC 2.0 ready)\n`);

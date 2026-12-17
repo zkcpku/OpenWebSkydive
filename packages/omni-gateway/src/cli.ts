@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 import fs from "node:fs";
 import { AgentOverChromeBridge } from "./bridge-agent.js";
+import { extractExtensionCliFlags } from "./extension-loader.js";
 import { startOmniGatewayServer } from "./index.js";
 import { startOpenSkydiveMcpStdioServer } from "./mcp-server.js";
 import { loadMidsceneWorkflowFile, runWorkflowOnBridge } from "./workflow-runner.js";
@@ -26,16 +27,23 @@ function readSingleFlag(flag: string): string | undefined {
 
 const cliExtensionPaths = collectFlagValues(["-e", "--extension"]);
 const noAutoExtensions = args.includes("--no-extensions") || args.includes("-ne");
+const cliExtensionFlags = extractExtensionCliFlags(args);
 
 if (subcmd === "mcp") {
   const port = Number(readSingleFlag("--port") || process.env.PORT || 8787);
   const host = readSingleFlag("--host") || process.env.HOST || "127.0.0.1";
-  await startOpenSkydiveMcpStdioServer(port, host, cliExtensionPaths, !noAutoExtensions);
+  await startOpenSkydiveMcpStdioServer(
+    port,
+    host,
+    cliExtensionPaths,
+    !noAutoExtensions,
+    cliExtensionFlags
+  );
 } else if (subcmd === "run") {
   const workflowPath = args[1];
   if (!workflowPath) {
     console.error(
-      "Usage: openskydive-gateway run <workflow.yaml|json> [--port 8787] [--output report.json] [-e ext.ts|ext.mjs] [--no-extensions]"
+      "Usage: openskydive-gateway run <workflow.yaml|json> [--port 8787] [--output report.json] [-e ext.ts|ext.mjs] [--no-extensions] [--guide]"
     );
     process.exit(1);
   }
@@ -52,6 +60,7 @@ if (subcmd === "mcp") {
     serverListeningTimeout: connectTimeoutMs,
     extensionPaths: cliExtensionPaths,
     autoDiscoverExtensions: !noAutoExtensions,
+    flags: cliExtensionFlags,
   });
   const wsUrl = await agent.start();
   console.log(`[OpenSkydive CLI] Waiting for Chrome Extension Gateway Bridge on ${wsUrl} ...`);
@@ -84,6 +93,7 @@ if (subcmd === "mcp") {
   const handle = await startOmniGatewayServer(port, host, {
     extensionPaths,
     autoDiscoverExtensions: !noAutoExtensions,
+    flags: cliExtensionFlags,
   });
   console.log(`[OpenSkydive Gateway] Listening on ${handle.url}`);
   console.log(`[OpenSkydive Gateway] Health check: http://${host}:${handle.port}/health`);
