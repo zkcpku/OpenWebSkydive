@@ -36,10 +36,10 @@ $$
 
 其中各分量的数学语义为：
 
-- **传入感知事件流（Afferent Stream）** $\mathcal{S}_{\text{in}}(t) = \{(p_i, t_i)\}_{i \ge 1}$ ：承载视觉帧 `frame`、音频分片 `audio`、子句级语音转写 `speech_transcript`、物理抢占信号 `human_nack` 与异步回执 `feedback`；
-- **传出运动脉冲流（Efferent Stream）** $\mathcal{S}_{\text{out}}(t) = \{(\delta_j, t'_j)\}_{j \ge 1}$ ：承载模型实时解码的字符增量；
+- **传入感知事件流（Afferent Stream）** $`\mathcal{S}_{\text{in}}(t) = \{(p_i, t_i)\}_{i \ge 1}`$ ：承载视觉帧 `frame`、音频分片 `audio`、子句级语音转写 `speech_transcript`、物理抢占信号 `human_nack` 与异步回执 `feedback`；
+- **传出运动脉冲流（Efferent Stream）** $`\mathcal{S}_{\text{out}}(t) = \{(\delta_j, t'_j)\}_{j \ge 1}`$ ：承载模型实时解码的字符增量；
 - **双维单调栅栏状态** $\Lambda = (\varepsilon, g) \in \mathbb{N}^+ \times \mathbb{N}^+$ ：由因果纪元 $\varepsilon$ 与扩展挂载代数 $g$ 正交构成；
-- **非阻塞并发不变量** $\mathcal{S}_{\text{in}}(t) \parallel \mathcal{S}_{\text{out}}(t)$ ：任意时刻 $t$ 对 $\mathcal{S}_{\text{in}}(t)$ 的写入不获取 $\mathcal{S}_{\text{out}}(t)$ 的排他锁，反之亦然。
+- **非阻塞并发不变量** $`\mathcal{S}_{\text{in}}(t) \parallel \mathcal{S}_{\text{out}}(t)`$ ：任意时刻 $t$ 对 $`\mathcal{S}_{\text{in}}(t)`$ 的写入不获取 $`\mathcal{S}_{\text{out}}(t)`$ 的排他锁，反之亦然。
 
 ```mermaid
 flowchart LR
@@ -78,7 +78,7 @@ $$
 
 ### 定义 2.1（首物理动作触发时延与 $k$-前缀可判定文法）
 
-给定词表 $\mathcal{V}$ 上的动作语言 $\mathcal{L} \subseteq \mathcal{V}^*$ 及映射到物理动作空间 $\mathcal{A}$ 的语义解释函数 $I: \mathcal{L} \to \mathcal{A}$ 。对于流式生成的 Token 序列 $w = v_1 v_2 \dots v_N \in \mathcal{L}$ ，定义**首物理动作触发指数** $k^*(w) \in \{1, \dots, N\}$ 为无需观察后续后缀即可唯一确定首个合法物理子动作（如目标坐标或首键入字符）的最小前缀长度：
+给定词表 $\mathcal{V}$ 上的动作语言 $`\mathcal{L} \subseteq \mathcal{V}^*`$ 及映射到物理动作空间 $\mathcal{A}$ 的语义解释函数 $`I: \mathcal{L} \to \mathcal{A}`$ 。对于流式生成的 Token 序列 $`w = v_1 v_2 \dots v_N \in \mathcal{L}`$ ，定义**首物理动作触发指数** $`k^*(w) \in \{1, \dots, N\}`$ 为无需观察后续后缀即可唯一确定首个合法物理子动作（如目标坐标或首键入字符）的最小前缀长度：
 
 $$
 k^*(w) = \min \Bigl\{ k \le N \;\Big|\; \forall u, u' \in \mathcal{V}^*, \; w_{1..k}u \in \mathcal{L} \land w_{1..k}u' \in \mathcal{L} \implies \pi_1\bigl(I(w_{1..k}u)\bigr) = \pi_1\bigl(I(w_{1..k}u')\bigr) \Bigr\}
@@ -172,7 +172,7 @@ $$
 \rho = \lambda_{\text{in}} K \tau_{\text{in}} + \lambda_{\text{out}} K \tau_{\text{valve}} \ll 1
 $$
 
-当 $K = 7$ （全套内置扩展）且实测单次阀门均值 $\bar{\tau}_{\text{valve}} \approx 0.02\text{ ms}$ 时，传出主干占用率 $\rho_{\text{out}} < 0.05\%$ ，排队等待渐近于 $0$ 。反之，若允许任一传出钩子执行半双工风格的 `await confirm()`（人类确认典型耗时 $2000\text{–}5000\text{ ms}$ ），则 $\rho \gg 1$ ，造成后续流式 Token 严重背压堆积，且排空时刻页面坐标早已失效。
+当 $K = 7$ （全套内置扩展）且实测单次阀门均值 $`\bar{\tau}_{\text{valve}} \approx 0.02\text{ ms}`$ 时，传出主干占用率 $`\rho_{\text{out}} < 0.05\%`$ ，排队等待渐近于 $0$ 。反之，若允许任一传出钩子执行半双工风格的 `await confirm()`（人类确认典型耗时 $2000\text{–}5000\text{ ms}$ ），则 $\rho \gg 1$ ，造成后续流式 Token 严重背压堆积，且排空时刻页面坐标早已失效。
 
 ### 定理 4.1（动作嬗变与判别子改变副作用阻断安全性）
 
@@ -250,7 +250,7 @@ $$
 \frac{\Phi_{\text{in}}(p) = p' \neq \bot}{\langle \varepsilon, \sigma \rangle \xrightarrow{\text{deliver}(p, \text{co-speech})} \langle \varepsilon, \sigma[\text{emit}(p')] \rangle}
 $$
 
-   不递增 $\varepsilon$ ，不打断正在解码的 $\mathcal{S}_{\text{out}}(t)$ ，亦不清空 $Q_{\text{fu}}$ 。
+   不递增 $\varepsilon$ ，不打断正在解码的 $`\mathcal{S}_{\text{out}}(t)`$ ，亦不清空 $`Q_{\text{fu}}`$ 。
 
 2. **纠偏抢占态 `mode = "interrupt"`（`steer`）**：
    - **默认模式（替换目标）**：原子执行 $\varepsilon \mapsto \varepsilon + 1$ ，清空旧纪元队列 $Q_{\text{fu}}$ 并将被丢弃载荷作为 `discardedFollowUps` 原样返还调用方（对标 `pi` `harness-v2` 中止载荷回收语义），随后立即上送 $p$ 。
