@@ -127,17 +127,18 @@ vllm serve Qwen/Qwen3-VL-4B-Instruct --port 8099
 围绕这一思想，本项目参照 `pi-mono`（`pi-agent-core` 与 `pi-coding-agent` 解耦）的分层结构，将浏览器运行时 **`DuplexAgent`** 直接构筑于零依赖领域无关双工微内核 **`@openskydive/duplex-core`**（`DuplexKernelEngine` + `DuplexBus` + `PrefixVerbStreamParser` + `defineCoreExtension`）之上。完整设计理念、流程图与数学形式化证明见文档系列：
 
 - **[总纲：全双工神经总线设计哲学](./docs/DUPLEX_AGENT_PARADIGM.md)**（[English](./docs/DUPLEX_AGENT_PARADIGM.en.md)）
-- **[卷 01：形式化数学基础与不变量证明](./docs/01-FORMAL-FOUNDATIONS.md)**（流转导自动机坍缩、`TTFMA` 时延下界、换行前 Fitts 重叠定理、双维栅栏格 $(\varepsilon, g)$）
+- **[卷 01：形式化数学基础与不变量证明](./docs/01-FORMAL-FOUNDATIONS.md)**（流转导自动机坍缩、`TTFMA` 时延下界、换行前 Fitts 重叠定理、双维栅栏格 $(\varepsilon, g)$ ）
 - **[卷 02：谐波前缀流式 DSL 与零正则 O(1) 解析器](./docs/02-STREAMING-DSL-AND-PARSER.md)**（无空格谐波动词、分块同态不变性、动态 EBNF 掩码）
 - **[卷 03：全双工 Extension 宿主架构与时延契约](./docs/03-EXTENSION-ARCHITECTURE.md)**（对标 `pi` 原语映射、`.ts`/`.mjs` AST 虚拟模块、动作嬗变）
 - **[卷 04：因果纪元可观测性与跨领域全栈验证](./docs/04-OBSERVABILITY-AND-VERIFICATION.md)**（`DuplexSpanRecord`、机械臂/语音编程同构复用、四层验证金字塔）
 
 | 工程维度 | 半双工 ReAct 范式（如 `pi` Agent） | 全双工神经总线范式（`OpenWebSkydive DuplexAgent`） |
 | :--- | :--- | :--- |
-| **控制流模型** | 外层 `while (hasToolCalls)` 显式切回合（运行期调 `prompt` 需进回合队列） | 并发感知-运动双流 $S_{\text{in}}(t) \parallel S_{\text{out}}(t)$ + **三态意图投递（`coSpeak` 边说边做并发 / `steer` `0 ms` 纠偏抢占 / `followUp` 稳态续接）** |
-| **动作表达与解析** | JSON `Tool Call`（`Qwen3` 5 动作实测 `113 BPE tok`，需等 `}` 闭合） | 前缀动词与无空格谐波短动词（`m`/`c`/`tap`/`dc`/`t`/`s`/`.`，实测 **`28 BPE tok` · `-75.2%` · `4.0x` 解码提速**，首汉字上屏仅 `4 tok`）+ `O(1)` 34 动词全热路径零正则解析器（谐波短动词 **`0.22 µs/行` · `460万+ 行/秒`**，`\n` 前即触发光标预飞） |
-| **扩展与拦截机制** | `await on("tool_call")`（可挂起循环等待确认） | **时间分层非阻塞原语**：`onPercept` 传入滤镜（支持 `ctx.deliveryMode` / `ctx.isQuiescent` 流相位感知与 `0 ms` 感知域渐进激活）、`onModelPayload` 零 `await` 出站包瞬态投影（对标 `pi` `context` / `before_provider_payload`，不污染持久日志）、`onImpulse` 零 `await` 同步阀门（动作嬗变自动阻断原高危动词副作用 + 单指令 Fail-Closed 异常隔离）、`onVerbResult` 闭环反馈重写 + `ctx.emitProgress`、`tap('*' \| 'motor_ack')` + `core:causal-spans`（采集 `preNewlineHeadStartMs` 换行前预飞提前量与 `motor_ack` 本体感觉回执）、`registerVerb` / `ctx.registerVerb` 双向流式新动词（主名/短别名首挂载冲突保护 + `ctx.signal` `0 ms` 中止 + `executionMode`）、`registerCommand`（含 `/co`、`/followup`、`/guide`）+ `registerFlag`/`getFlag`、`appendEntry`/`getEntries`/`initialEntriesJsonl` 精确按扩展归属的零 Token 事件溯源恢复、模式自适应 `ctx.hasUI`/`ctx.ui`、`setActiveVerbs` 全后端动态 EBNF 掩码、`onCompact`（`/compact`）、`onDispose` 与 `registerProvider` |
-| **状态与热重载围栏** | 离散回合号 `turn_id` + `AbortController` | **双维单调围栏（`epoch` 因果纪元 × `generation` 挂载代数）** + `DisplayFrameFence` + `0 ms` 可中断物理执行队列，确定性 `SDK > CLI -e > 项目 > 全局` 挂载序与自动发现故障隔离（`loadErrors`） |
+| **控制流与投递** | 外层 `while (hasToolCalls)` 切回合；运行期调 `prompt` 进回合队列 | 并发双流 $S_{\text{in}}(t) \parallel S_{\text{out}}(t)$ + 三态意图投递（`coSpeak` 并发 / `steer` `0 ms` 抢占 / `followUp` 稳态续接） |
+| **动作表达与解析** | JSON `Tool Call`（5 动作 `113 BPE tok`，需等 `}` 闭合） | 谐波短动词（**`28 BPE tok` · `-75.2%`**，首汉字 `4 tok`）+ `O(1)` 零正则解析器（`460万+ 行/秒`，`\n` 前触发光标预飞） |
+| **感知与运动钩子** | `await on("tool_call")`（可挂起主循环等待人工确认） | `onPercept` 同步滤镜（`< 1 ms`）+ `onModelPayload` 瞬态投影 + **`onImpulse` 零 `await` 阀门**（动作嬗变自动阻断原副作用） |
+| **扩展能力与恢复** | `registerTool` / `registerCommand` / `appendEntry` | `registerVerb` 双向流式动词 + `setActiveVerbs` 动态 EBNF 掩码 + `appendEntry` 零 Token 事件溯源 + `tap` 因果纪元追踪 |
+| **状态与热重载围栏** | 离散回合号 `turn_id` + `AbortController` | **双维单调围栏（`epoch` × `generation`）** + `DisplayFrameFence` + `.ts`/`.mjs` 零停机 `/reload` 挂载隔离 |
 
 只需一个单文件 **TypeScript (`.ts`) 或 ESM (`.mjs`)** 模块即可扩展自定义流式 DSL 动词、感知滤镜、零等待运动阀门与自定义双工模型后端，支持全局 `~/.openskydive/extensions/`、项目 `.openskydive/extensions/` 自动发现，以及网关与 Chrome 侧边栏 `/extensions` · `/compact` · `/reload` 在线热重载（零临时文件，保留会话 VFS 记忆与因果纪元）：
 

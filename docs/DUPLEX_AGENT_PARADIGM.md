@@ -13,10 +13,10 @@
 | 篇章 | 文档入口 | 核心内容与配图 |
 | :--- | :--- | :--- |
 | **总纲** | **[DUPLEX_AGENT_PARADIGM.md](./DUPLEX_AGENT_PARADIGM.md)**（当前文档） | 从 `pi` 半双工 ReAct 到全双工感觉—运动总线的第一性原理演进与单文件扩展示例 |
-| **卷 01** | **[01-FORMAL-FOUNDATIONS.md](./01-FORMAL-FOUNDATIONS.md)** | 流转导自动机坍缩命题、`TTFMA` 首动作时延下界、换行前 Fitts 流水线重叠定理、动作嬗变代数与双维单调栅栏格 $(\varepsilon, g)$ 无僵尸副作用证明（含 `formal-stream-lattice-zh.svg`） |
-| **卷 02** | **[02-STREAMING-DSL-AND-PARSER.md](./02-STREAMING-DSL-AND-PARSER.md)** | 无空格谐波短动词、34 指令分类表、100% 零正则 `O(1)` 增量自动机、任意字节 / `CRLF` / UTF-16 代理对分块同态性与动态 EBNF 合成（含 `dsl-parser-pipeline-zh.svg`） |
-| **卷 03** | **[03-EXTENSION-ARCHITECTURE.md](./03-EXTENSION-ARCHITECTURE.md)** | 对标 `pi` Extension Architecture：包分层、20 项原语映射表、AST 虚拟模块 `.ts`/`.mjs` 加载器、异步预演录制器与 Fail-Closed 阀门隔离契约（含 `extension-hooks-lifecycle-zh.svg`） |
-| **卷 04** | **[04-OBSERVABILITY-AND-VERIFICATION.md](./04-OBSERVABILITY-AND-VERIFICATION.md)** | 厂商中立因果纪元 `DuplexSpanRecord`（`preNewlineHeadStartMs`）、机械臂 / 语音编程 / 浏览器三领域内核同构性与四层验证金字塔 |
+| **卷 01** | **[01-FORMAL-FOUNDATIONS.md](./01-FORMAL-FOUNDATIONS.md)** | 流转导自动机坍缩命题、`TTFMA` 首动作时延下界、换行前 Fitts 重叠定理、动作嬗变代数与双维单调栅栏格 $(\varepsilon, g)$ 证明 |
+| **卷 02** | **[02-STREAMING-DSL-AND-PARSER.md](./02-STREAMING-DSL-AND-PARSER.md)** | 无空格谐波短动词、34 指令分类表、零正则 `O(1)` 增量自动机、任意字节分块同态性与动态 EBNF 合成 |
+| **卷 03** | **[03-EXTENSION-ARCHITECTURE.md](./03-EXTENSION-ARCHITECTURE.md)** | 对标 `pi` 宿主架构、20 项原语映射表、AST 虚拟模块 `.ts`/`.mjs` 加载器、异步预演录制器与阀门隔离契约 |
+| **卷 04** | **[04-OBSERVABILITY-AND-VERIFICATION.md](./04-OBSERVABILITY-AND-VERIFICATION.md)** | 厂商中立因果纪元 `DuplexSpanRecord`、机械臂 / 语音编程 / 浏览器三领域内核同构性与四层验证金字塔 |
 
 ---
 
@@ -46,8 +46,8 @@ Mario Zechner 的 [`pi` (`badlogic/pi-mono`)](https://github.com/badlogic/pi-mon
 
 因此，`DuplexAgent` 彻底取消了外层回合循环，代之以两条持续并发的单向通道构成的**感知-运动神经总线（Sensory-Motor Bus）**：
 
-- **感知传入流 $S_{\text{in}}(t)$（Afferent Stream）**：持续汇入屏幕帧（`frame`）、音频流（`audio`）、实时语音转写（`speech_transcript`）、人类物理抢占信号（`human_nack`）以及异步动作的回流反馈（`feedback`）。
-- **动作传出流 $S_{\text{out}}(t)$（Efferent Stream）**：模型生成的每一个字符增量立即流入增量解析器与运动阀门，驱动光标预飞、逐字键入与图层渲染，两者互不阻塞：$S_{\text{in}}(t) \parallel S_{\text{out}}(t)$。
+- **感知传入流** $S_{\text{in}}(t)$ **（Afferent Stream）**：持续汇入屏幕帧（`frame`）、音频流（`audio`）、实时语音转写（`speech_transcript`）、人类物理抢占信号（`human_nack`）以及异步动作的回流反馈（`feedback`）。
+- **动作传出流** $S_{\text{out}}(t)$ **（Efferent Stream）**：模型生成的每一个字符增量立即流入增量解析器与运动阀门，驱动光标预飞、逐字键入与图层渲染，两者互不阻塞： $S_{\text{in}}(t) \parallel S_{\text{out}}(t)$ 。
 
 ### 2. 让输出尽可能快：`JSON Tool Call` $\to$ `前缀行式动词 DSL + O(1) 解析器`
 
@@ -62,7 +62,7 @@ JSON Tool Call 将模型视为“发 RPC 请求的客户端”，而全双工 Ag
 
 在全双工范式下，**语法必须服从水流的速度**：
 - **前缀动词行式 DSL 与单 Token 谐波短动词（Harmonic Short-Verbs）**：标准形式仅占 `6–9` 个 BPE Token（`click 420,310`、`pin 320,480 : MacBook Air`），高频运动热路径与自定义动词全面支持单字符/无空格谐波坐标——`m512,384`、`c420,310`、`tap420,310`、`dc300,200`、`pin320,480:note`、`t 算力租赁`、`s-320`、`k Enter`、`.`（单 Token 静默心跳），总解码体积压缩 **`75.2%`（`4.0x` 解码提速）**。
-- **$O(1)$ 动词索引 + 全动词零正则扫描增量解析器（[`dsl.ts`](../packages/protocol/src/dsl.ts)）**：首词字符扫描直接分发到动词表与扩展自定义动词 `Map`，34 个内置动词（含 `scroll`、`box`、`circle`、`label`、`confirm`、`task`、`vfs` 等）与坐标对全部采用纯 ASCII 算术扫描（零正则分配），并具备零分配 `<think>...</think>` 任意单字节分块前瞻剥离；34 动词混合流吞吐 **`840,000+ 行/秒`（`1.18 µs/行`）**，谐波短动词吞吐 **`2,500,000+ 行/秒`（`0.40 µs/行`）**。
+- **`O(1)` 动词索引 + 全动词零正则扫描增量解析器（[`dsl.ts`](../packages/protocol/src/dsl.ts)）**：首词字符扫描直接分发到动词表与扩展自定义动词 `Map`，34 个内置动词（含 `scroll`、`box`、`circle`、`label`、`confirm`、`task`、`vfs` 等）与坐标对全部采用纯 ASCII 算术扫描（零正则分配），并具备零分配 `<think>...</think>` 任意单字节分块前瞻剥离；34 动词混合流吞吐 **`840,000+ 行/秒`（`1.18 µs/行`）**，谐波短动词吞吐 **`2,500,000+ 行/秒`（`0.40 µs/行`）**。
 - **四阶段换行前流式触发（`begin -> delta -> ready -> cancelled`）**：当模型刚吐出 `c 420,310 `、`pin 320,480 :` 或 `confirm 3000 640,420 :`、**换行符 `\n` 尚未生成时**，解析器已发出 `op: "begin", previewTarget: {x, y}` 让浏览器光标提前飞向目标点；`text` / `t` 指令仅需吐出前缀即可通过 `op: "delta"` 边解码边打字（首个汉字落盘仅需 `4 tok`，比 JSON 整包闭合的 `22 tok` 提早 `5.5x` 触发物理动作）。
 
 ### 3. 插件与 Hook 的重构：`await Hook` $\to$ `Filter / Valve / Tap` 时间分层
@@ -75,22 +75,22 @@ JSON Tool Call 将模型视为“发 RPC 请求的客户端”，而全双工 Ag
 
 | 扩展原语 | 所在流向 | 耗时预算与执行契约 | 工程职责与典型场景 |
 | :--- | :--- | :--- | :--- |
-| **`bus.onPercept(filter)`** | 传入流 $S_{\text{in}}(t)$ | 同步 `< 1 ms`；返回 `null` 即刻丢弃 | **传入滤镜**：密码库/无痕页屏蔽（`vaultShield`）、FNV-1a 静态帧去重（`frameDedupe`）、同音词纠偏、「不对/停一下」`0 ms` 反射式打断（`bargeInReflex`） |
-| **`bus.onImpulse(valve)`** | 传出流 $S_{\text{out}}(t)$ | **严格同步 `< 0.1 ms`**（返回 `Promise` 抛 `TypeError`；运行时异常按 Fail-Closed 拦截单条指令且不断流） | **传出阀门**：安全拦截（`block`）或**动作嬗变（`rewrite`）**——例如结账页不挂起流等待确认，而是把瞬时 `click 820,740` 实时改写为时间态指令 `confirm 4000 820,740` |
-| **`bus.onVerbResult(mutator)` + `ctx.emitProgress`** | 反馈闭环 $S_{\text{out}} \to S_{\text{in}}$ | 链式同步脱敏/改写；返回 `null` 静默抑制回流 | **动作结果脱敏与流式进度回传**（对标 `pi` `afterToolCall` / `tool_result` + `onUpdate`）：多个插件顺序累积补丁、抹除敏感回执或异常兜底恢复；执行期 `ctx.emitProgress(...)` 严格受调用生命周期与 `(epoch, generation)` 围栏约束 |
-| **`bus.tap(channel \| "*", fn)` + `causalSpanExtension`** | 旁路隔离通道 / 因果追踪 | `queueMicrotask` 异步调度 + `try/catch` 异常隔离 | **全通道旁路探针与厂商中立因果纪元 Span**（对标 `pi` `hooks.observe()` + `observability.md`）：零依赖输出 `DuplexSpanRecord`（以 `epoch` 为 `traceId` 取代 `turn_id` 树，精确采集换行前抢跑提前量 `preNewlineHeadStartMs`、动作嬗变与 Chrome CDP `motor_ack` 本体感觉），对主干流延迟影响严格为 **`0 ms`** |
-| **`bus.registerVerb(spec)` / `ctx.registerVerb(spec)`** | 双向感觉—运动环 | 同步解析 `< 0.05 ms` + 主词/短别名先挂载者生效冲突规则（`verbConflicts`）+ `ctx.signal` 抢占中止 | **单行双向新动词、运行时动态挂载与串并控制**（对标 `pi.registerTool` 优先级冲突诊断、`dynamic-tools` 与 `executionMode`）：多扩展同名主词或短别名均按先加载者生效并记录 `verbConflicts`、扩展动词可覆写内置动词、运行时可按需挂载，且 `ctx.signal` 在 `preempt()` 或 `/reload` 瞬间 `0 ms` 中止在途异步 I/O |
-| **`bus.appendEntry` / `bus.getEntries` + `ctx.ui`** | 事件溯源账本 / 模式适配层 | `< 0.01 ms` 只追加不污染 LLM 上下文（支持 `initialEntriesJsonl` 构造期直读）+ 无界面模式安全空实现 | **事件溯源状态重放与多运行模式 UI 门面**（对标 `pi.appendEntry` + `sessionManager.getEntries` + `ctx.hasUI`/`ctx.ui`）：记录纯扩展事实（不进入 Prompt 消耗 Token），在 `/reload`、会话重举或 `initialEntriesJsonl` 恢复时零重载确定性重建状态（如 `coPilotGuideExtension` 恢复 `/guide strict`）；`ctx.ui.notify`/`setStatus` 在无头 CLI/MCP 及异步工厂预演期安全工作，在 Chrome MV3 侧边栏下实时渲染通知与状态徽章 |
-| **`bus.registerCommand(name, spec)` + `bus.registerFlag(name, spec)`** | 交互控制面 / CLI 标志 | 按需触发（同名命令保留 `name:1`/`name:2` 别名；同名标志按先加载者生效并记录 `flagConflicts`） | **扩展斜杠命令与启动标志**（对标 `pi.registerCommand` + `pi.registerFlag`）：支持 `/pins`、`/guide on` 实时切换，以及 `--guide` / `--guide=strict` / `--custom-flag` 启动期注入（跨 `/reload` 保留值且与 `appendEntry` 事件溯源日志无缝叠加） |
-| **`bus.onPrompt(mutator)` + `bus.onModelPayload(mutator)`** | 出站模型投影层 | `< 0.5 ms` 同步投影（禁 `Promise`，返回 `null` 仅丢弃出站包不污染本地日志） | **系统提示词拼装与瞬态出站包投影**（对标 `pi` `before_agent_start` + `context` + `before_provider_payload`）：如 `/guide` 激活时仅在出站 `text_turn` 上投影 `[CO-PILOT GUIDE MODE]`，`/guide off` 即刻消失且零历史污染 |
-| **`coSpeak` / `steer` / `followUp` + `ctx.deliveryMode` / `ctx.isQuiescent`** | 传入流 $S_{\text{in}}(t)$ 调度 | `0 ms` 并发或跨 TTFT 稳态排空（抢占自动清空陈旧 `followUp`） | **全双工三态意图投递与流相位感知**（对标 `pi` `steer()`/`followUp()` 与 `streamingBehavior`）：`coSpeak` 边听边做并发注入、`steer` `0 ms` `epoch++` 纠偏抢占（`onPercept` 可据此跳过重型富化）、`followUp` 等待流与异步动词归于稳态（`isQuiescent`）后逐轮排空 |
-| **`bus.setActiveVerbs(verbs)` / `ctx.setActiveVerbs(verbs)`** | 挂载期 + Logit + 传出流 | $O(1)$ 动态剪枝 EBNF `line ::=` + 流式门控 | **零回合渐进激活与词表收敛**（对标 `pi.setActiveTools` + `kimi-deferred-tools`）：支持挂载期掩码低频动词并由 `onPercept` 域名感知 `< 0.05 ms` 自动解掩码 |
-| **`bus.onCompact(mutator)` / `bus.onDispose(fn)`** | 窗口压缩 / 热重载生命周期 | `< 0.5 ms` 零阻塞摘要结转 + LIFO 确定性资源回收 | **无损状态结转、生命周期清理与异步启动工厂**（对标 `pi` `session_before_compact` + `session_shutdown` + `async function(pi)`）：`/compact` 跨窗口保留结构化记忆；`/reload` 按 LIFO 逆序释放句柄；加载器原生支持 `export default async function(bus)` 启动期异步探测并录制成 `0 ms` 同步会话挂载，网关端支持 `bus.registerProvider` 热插拔全双工模型后端 |
-| **`bus.events` (`DuplexEventBus`)** | 扩展间通信总线 | 同步内存发布订阅（`/reload` 自动退订防泄漏） | **跨插件解耦总线**（对标 `pi.events`）：如 `pin` 动词发出 `pin:added`，飞行记录仪或提示插件零耦合订阅 |
+| **`bus.onPercept(filter)`** | 传入流 $S_{\text{in}}(t)$ | 同步 `< 1 ms`；返回 `null` 即刻丢弃 | **传入滤镜**：密码库屏蔽、FNV-1a 帧去重、同音纠偏与 `0 ms` 语音打断反射 |
+| **`bus.onImpulse(valve)`** | 传出流 $S_{\text{out}}(t)$ | **严格同步 `< 0.1 ms`**（禁 `Promise`，单指令 Fail-Closed） | **传出阀门**：安全拦截或动作嬗变（如结账页 `click` 实时改写为 `confirm 4000`） |
+| **`bus.onVerbResult` + `emitProgress`** | 闭环 $S_{\text{out}} \to S_{\text{in}}$ | 链式同步改写；返回 `null` 抑制回流 | **回执脱敏与进度流**：多插件顺序打补丁、抹除敏感回执，受 `(epoch, generation)` 围栏约束 |
+| **`bus.tap("*" / channel, fn)`** | 旁路隔离通道 | `queueMicrotask` 异步调度 + 异常隔离 | **旁路探针与因果追踪**：输出 `DuplexSpanRecord` 与 `motor_ack`，主干延迟严格 `0 ms` |
+| **`bus.registerVerb` / `ctx.registerVerb`** | 双向感觉—运动环 | 同步解析 `< 0.05 ms` + 首挂载优先 + `ctx.signal` | **单行双向动词**：主名/短别名冲突诊断、运行时动态挂载、抢占或 `/reload` 时 `0 ms` 中止 |
+| **`bus.appendEntry` / `getEntries` + `ctx.ui`** | 溯源账本 / UI 门面 | `< 0.01 ms` 零 Token 追加 + 无头空实现 | **事件溯源与 UI 适配**：跨 `/reload` 与会话重举确定性恢复状态，适配无头 CLI 与 MV3 侧边栏 |
+| **`registerCommand` + `registerFlag`** | 控制面 / CLI 标志 | 按需触发（命令保留 `:1`/`:2` 别名） | **斜杠命令与启动标志**：支持 `/pins`、`/guide on` 实时切换及 `--guide=strict` 启动注入 |
+| **`bus.onPrompt` + `bus.onModelPayload`** | 出站模型投影层 | `< 0.5 ms` 同步投影（禁 `Promise`） | **提示词与瞬态投影**：仅在激活期向出站包投影 `[CO-PILOT GUIDE MODE]`，零历史污染 |
+| **`coSpeak` / `steer` / `followUp`** | 传入流 $S_{\text{in}}(t)$ 调度 | `0 ms` 并发或跨 TTFT 稳态排空 | **三态意图投递**：边说边做并发注入、`0 ms` 纠偏抢占、等待 `isQuiescent` 稳态逐轮续接 |
+| **`setActiveVerbs(verbs)`** | Logit + 传出流 | `O(1)` 动态剪枝 EBNF `line ::=` + 门控 | **零回合词表收敛**：挂载期掩码低频动词，由 `onPercept` 域名感知 `< 0.05 ms` 自动解掩码 |
+| **`onCompact` / `onDispose` / `registerProvider`** | 压缩 / 生命周期 | `< 0.5 ms` 摘要结转 + LIFO 逆序清理 | **窗口结转与热插拔**：`/compact` 保留结构化记忆，`/reload` 逆序释放句柄，网关可热插拔后端 |
+| **`bus.events` (`DuplexEventBus`)** | 扩展间通信总线 | 同步内存发布订阅（`/reload` 自动退订） | **跨插件解耦**：如 `pin` 发出 `pin:added`，记录仪或提示插件零耦合订阅 |
 
 其中最具哲学意味的演进体现在两个经典 `pi` 插件的全双工重写上：
 1. **`permission-gate.ts` + `timed-confirm.ts` $\to$ 动作嬗变（Action Transmutation）**：在半双工里，“向人类确认”是暂停控制流（`await ctx.ui.confirm()`）；而在全双工里时间永不停止，“确认”被表达为**具有时间宽度的运动指令**（`confirm 4000 X,Y : 原因`）——模型继续倾听，画面渲染 4 秒倒计时环，用户若说“算了”则由传入流反射弧 `0 ms` 取消，不说话则到期自然落盘。
-2. **`plan-mode`（`pi.setActiveTools(["read", "grep"])`）$\to$ 双层共览领航模式（[`guide-mode-extension.mjs`](../examples/extensions/guide-mode-extension.mjs)）**：在半双工里切换只读规划模式只能在回合边界重配工具集；而在全双工里同时提供两道控制层——`/guide on` 通过 `onImpulse` 阀门在 `< 0.05 ms` 内将自主 `click X,Y` **实时嬗变**为视觉光圈 `circle X,Y,26 #f59e0b`，而 `/guide strict` 则调用 `ctx.setActiveVerbs(...)` 直接在解码端剪枝 EBNF Logit 掩码，从源头令破坏性动词概率归零。
+2. **`plan-mode`（`pi.setActiveTools(["read", "grep"])`） $\to$ 双层共览领航模式（[`guide-mode-extension.mjs`](../examples/extensions/guide-mode-extension.mjs)）**：在半双工里切换只读规划模式只能在回合边界重配工具集；而在全双工里同时提供两道控制层——`/guide on` 通过 `onImpulse` 阀门在 `< 0.05 ms` 内将自主 `click X,Y` **实时嬗变**为视觉光圈 `circle X,Y,26 #f59e0b`，而 `/guide strict` 则调用 `ctx.setActiveVerbs(...)` 直接在解码端剪枝 EBNF Logit 掩码，从源头令破坏性动词概率归零。
 
 ### 4. 用双维单调围栏取代回合号：`Turn ID` $\to$ `Causal Epoch + Mount Generation`
 

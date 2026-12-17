@@ -1,4 +1,4 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1060 530" width="1060" height="530">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1160 544" width="1160" height="544">
   <defs>
     <style>
       .bg { fill: #0d1117; }
@@ -9,15 +9,15 @@
       .box-in { fill: #132620; stroke: #2ea043; stroke-width: 1.2; }
       .box-out { fill: #132238; stroke: #2f81f7; stroke-width: 1.2; }
       .box-tap { fill: #241d33; stroke: #8957e5; stroke-width: 1.1; stroke-dasharray: 4 3; }
-      .title { font: 600 18px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; fill: #e6edf3; }
-      .subtitle { font: 400 12.5px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; fill: #8b949e; }
-      .sec-title { font: 600 14.5px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; fill: #e6edf3; }
-      .label { font: 600 12px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; fill: #e6edf3; }
-      .desc { font: 400 11.2px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; fill: #9ca3af; }
-      .mono { font: 500 11px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; fill: #79c0ff; }
-      .mono-green { font: 500 11px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; fill: #56d364; }
-      .mono-warn { font: 500 11px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; fill: #ff7b72; }
-      .legend-text { font: 400 11.2px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; fill: #c9d1d9; }
+      .title { font: 600 17.5px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; fill: #e6edf3; }
+      .subtitle { font: 400 12px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; fill: #8b949e; }
+      .sec-title { font: 600 14px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; fill: #e6edf3; }
+      .label { font: 600 11.8px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; fill: #e6edf3; }
+      .desc { font: 400 11px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; fill: #9ca3af; }
+      .mono { font: 500 10.8px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; fill: #79c0ff; }
+      .mono-green { font: 500 10.8px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; fill: #56d364; }
+      .mono-warn { font: 500 10.8px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; fill: #ff7b72; }
+      .legend-text { font: 400 11px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; fill: #c9d1d9; }
     </style>
     <marker id="arrow-gray" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
       <path d="M 0 1.5 L 8.5 5 L 0 8.5 z" fill="#8b949e" />
@@ -33,93 +33,93 @@
     </marker>
   </defs>
 
-  <rect width="1060" height="530" rx="10" class="bg" />
+  <rect width="1160" height="544" rx="10" class="bg" />
 
   <!-- Header -->
-  <text x="28" y="36" class="title">Agent Paradigm Shift: Half-Duplex ReAct Loop vs. Full-Duplex Sensory-Motor Bus</text>
-  <text x="28" y="58" class="subtitle">Extending pi Agent's first-principles minimalism to continuous dual-stream Omni models</text>
+  <text x="26" y="35" class="title">Agent Paradigm Shift: Half-Duplex ReAct Loop vs. Full-Duplex Sensory-Motor Bus</text>
+  <text x="26" y="57" class="subtitle">Extending pi Agent's first-principles minimalism to continuous dual-stream Omni models</text>
 
   <!-- Legend -->
-  <rect x="612" y="16" width="420" height="52" rx="6" class="panel" />
-  <text x="626" y="36" class="label">Legend:</text>
-  <rect x="680" y="26" width="12" height="12" rx="2" fill="#132620" stroke="#2ea043" />
-  <text x="698" y="36" class="legend-text">Afferent Stream S_in(t)</text>
-  <rect x="832" y="26" width="12" height="12" rx="2" fill="#132238" stroke="#2f81f7" />
-  <text x="850" y="36" class="legend-text">Efferent Stream S_out(t)</text>
-  <rect x="680" y="46" width="12" height="12" rx="2" fill="#2a1d1f" stroke="#da3633" />
-  <text x="698" y="56" class="legend-text">Turn / Framing Stall</text>
-  <rect x="832" y="46" width="12" height="12" rx="2" fill="#241d33" stroke="#8957e5" stroke-dasharray="3 2" />
-  <text x="850" y="56" class="legend-text">Zero-Backpressure Tap</text>
+  <rect x="708" y="16" width="428" height="54" rx="6" class="panel" />
+  <text x="722" y="36" class="label">Legend:</text>
+  <rect x="778" y="26" width="12" height="12" rx="2" fill="#132620" stroke="#2ea043" />
+  <text x="796" y="36" class="legend-text">Afferent Stream S_in(t)</text>
+  <rect x="936" y="26" width="12" height="12" rx="2" fill="#132238" stroke="#2f81f7" />
+  <text x="954" y="36" class="legend-text">Efferent Stream S_out(t)</text>
+  <rect x="778" y="47" width="12" height="12" rx="2" fill="#2a1d1f" stroke="#da3633" />
+  <text x="796" y="57" class="legend-text">Turn / Framing Stall</text>
+  <rect x="936" y="47" width="12" height="12" rx="2" fill="#241d33" stroke="#8957e5" stroke-dasharray="3 2" />
+  <text x="954" y="57" class="legend-text">Zero-Backpressure Tap</text>
 
   <!-- LEFT PANEL: Half-Duplex ReAct Paradigm (pi) -->
-  <rect x="24" y="82" width="458" height="414" rx="8" class="panel" />
-  <text x="44" y="110" class="sec-title">A. Half-Duplex ReAct Loop (Exemplified by pi Agent)</text>
-  <text x="44" y="130" class="desc">Premise: Model is deaf/blind while generating; harness owns Input ⇄ Output turn switching</text>
+  <rect x="24" y="86" width="532" height="432" rx="8" class="panel" />
+  <text x="44" y="114" class="sec-title">A. Half-Duplex ReAct Loop (Exemplified by pi Agent)</text>
+  <text x="44" y="134" class="desc">Premise: Model is deaf/blind while generating; harness owns Input ⇄ Output turn switching</text>
 
-  <rect x="44" y="148" width="418" height="58" rx="6" class="box-neutral" />
-  <text x="60" y="170" class="label">1. Outer Turn-Switching Loop</text>
-  <text x="246" y="170" class="mono">while (hasToolCalls) { turn++ }</text>
-  <text x="60" y="191" class="desc">Waits for full utterance end (Turn-EOS) before invoking LLM; perception pauses mid-turn</text>
+  <rect x="44" y="152" width="492" height="60" rx="6" class="box-neutral" />
+  <text x="60" y="174" class="label">1. Outer Turn-Switching Loop</text>
+  <text x="522" y="174" text-anchor="end" class="mono">while (hasToolCalls) { turn++ }</text>
+  <text x="60" y="195" class="desc">Waits for utterance end (Turn-EOS) before invoking LLM; perception pauses mid-turn</text>
 
-  <line x1="253" y1="206" x2="253" y2="226" stroke="#8b949e" stroke-width="1.3" marker-end="url(#arrow-gray)" />
+  <line x1="290" y1="212" x2="290" y2="232" stroke="#8b949e" stroke-width="1.3" marker-end="url(#arrow-gray)" />
 
-  <rect x="44" y="228" width="418" height="66" rx="6" class="box-warn" />
-  <text x="60" y="250" class="label">2. JSON Tool-Call Framing Barrier</text>
-  <text x="60" y="270" class="mono-warn">{"name":"click","arguments":{"x":420,"y":310}}</text>
-  <text x="60" y="286" class="desc">4x BPE token tax (27 tok vs 8 tok); zero actuation possible until closing "}" arrives</text>
+  <rect x="44" y="234" width="492" height="68" rx="6" class="box-warn" />
+  <text x="60" y="256" class="label">2. JSON Tool-Call Framing Barrier</text>
+  <text x="60" y="276" class="mono-warn">{"name":"click","arguments":{"x":420,"y":310}}</text>
+  <text x="60" y="292" class="desc">4x BPE token tax (27 tok vs 8 tok); zero actuation possible until closing "}" arrives</text>
 
-  <line x1="253" y1="294" x2="253" y2="314" stroke="#8b949e" stroke-width="1.3" marker-end="url(#arrow-gray)" />
+  <line x1="290" y1="302" x2="290" y2="322" stroke="#8b949e" stroke-width="1.3" marker-end="url(#arrow-gray)" />
 
-  <rect x="44" y="316" width="418" height="66" rx="6" class="box-warn" />
-  <text x="60" y="338" class="label">3. Stop-the-World Async Hooks</text>
-  <text x="246" y="338" class="mono-warn">await on("tool_call")</text>
-  <text x="60" y="358" class="desc">Suspending the loop (await confirm()) is safe between discrete turns, but creates</text>
-  <text x="60" y="374" class="desc">fatal stream backpressure if applied to real-time duplex audio/motor decoding</text>
+  <rect x="44" y="324" width="492" height="68" rx="6" class="box-warn" />
+  <text x="60" y="346" class="label">3. Stop-the-World Async Hooks</text>
+  <text x="522" y="346" text-anchor="end" class="mono-warn">await on("tool_call")</text>
+  <text x="60" y="366" class="desc">Suspending the loop (await confirm()) is safe between discrete turns, but creates</text>
+  <text x="60" y="382" class="desc">fatal stream backpressure if applied to real-time duplex audio/motor decoding</text>
 
-  <line x1="253" y1="382" x2="253" y2="402" stroke="#8b949e" stroke-width="1.3" marker-end="url(#arrow-gray)" />
+  <line x1="290" y1="392" x2="290" y2="412" stroke="#8b949e" stroke-width="1.3" marker-end="url(#arrow-gray)" />
 
-  <rect x="44" y="404" width="418" height="72" rx="6" class="box-neutral" />
-  <text x="60" y="426" class="label">4. Tool-Result Re-Prefill &amp; Discrete Turn IDs</text>
-  <text x="60" y="446" class="desc">Appends JSON result to history and starts next turn; aborts via AbortController</text>
-  <text x="60" y="464" class="desc">Verdict: Optimal minimalism and extensibility for half-duplex coding agents</text>
+  <rect x="44" y="414" width="492" height="80" rx="6" class="box-neutral" />
+  <text x="60" y="436" class="label">4. Tool-Result Re-Prefill &amp; Discrete Turn IDs</text>
+  <text x="60" y="456" class="desc">Appends JSON result to history and starts next turn; aborts via AbortController</text>
+  <text x="60" y="476" class="desc">Verdict: Optimal minimalism and extensibility for half-duplex coding agents</text>
 
   <!-- RIGHT PANEL: Full-Duplex Sensory-Motor Bus -->
-  <rect x="502" y="82" width="534" height="414" rx="8" class="panel-accent" />
-  <text x="522" y="110" class="sec-title">B. Full-Duplex Sensory-Motor Bus (@openskydive/duplex-core + DuplexAgent)</text>
-  <text x="522" y="130" class="desc">Premise: Model internalizes listening &amp; silence (.); harness maximizes stream velocity</text>
+  <rect x="574" y="86" width="562" height="432" rx="8" class="panel-accent" />
+  <text x="594" y="114" class="sec-title">B. Full-Duplex Sensory-Motor Bus (@openskydive/duplex-core + DuplexAgent)</text>
+  <text x="594" y="134" class="desc">Premise: Model internalizes listening &amp; silence (.); harness maximizes stream velocity</text>
 
-  <rect x="522" y="148" width="494" height="74" rx="6" class="box-in" />
-  <text x="538" y="169" class="label">1. Afferent Stream S_in(t) + Delivery Triad</text>
-  <text x="794" y="169" class="mono-green">onPercept / onModelPayload (&lt;1ms)</text>
-  <text x="538" y="189" class="desc">• coSpeak (0ms concurrent) / steer (0ms preempt) / followUp (quiescent drain)</text>
-  <text x="538" y="207" class="desc">• Vault shield, FNV-1a dedupe, 0ms voice reflex &amp; ephemeral wire projection</text>
+  <rect x="594" y="152" width="522" height="76" rx="6" class="box-in" />
+  <text x="610" y="173" class="label">1. Afferent Stream S_in(t) + Triad</text>
+  <text x="1102" y="173" text-anchor="end" class="mono-green">onPercept / onModelPayload (&lt;1ms)</text>
+  <text x="610" y="193" class="desc">• coSpeak (0ms concurrent) / steer (0ms preempt) / followUp (quiescent drain)</text>
+  <text x="610" y="211" class="desc">• Vault shield, FNV-1a dedupe, 0ms voice reflex &amp; ephemeral wire projection</text>
 
-  <line x1="680" y1="222" x2="680" y2="244" stroke="#3fb950" stroke-width="1.4" marker-end="url(#arrow-green)" />
-  <text x="690" y="237" class="desc">Omni Duplex Model (co-speech pre-warm · 1-token "." learned silence)</text>
+  <line x1="650" y1="228" x2="650" y2="250" stroke="#3fb950" stroke-width="1.4" marker-end="url(#arrow-green)" />
+  <text x="662" y="243" class="desc">Omni Duplex Model (co-speech pre-warm · 1-token "." learned silence)</text>
 
-  <rect x="522" y="246" width="494" height="82" rx="6" class="box-out" />
-  <text x="538" y="267" class="label">2. Harmonic Prefix-Verb DSL + Zero-Regex O(1) Parser</text>
-  <text x="854" y="267" class="mono">0.22 µs/line (4.6M/s)</text>
-  <text x="538" y="287" class="mono">c420,310  |  tap320,240  |  t GPU Cluster  |  pin320,480:Air  |  .</text>
-  <text x="538" y="305" class="desc">• -75.2% BPE tokens (4.0x faster); cursor flight (begin) &amp; LiveTyping (delta) fire BEFORE "\n"</text>
-  <text x="538" y="320" class="desc">• bus.registerVerb adds parser + prompt + EBNF + bidirectional ctx.emitDsl in ~8 tokens</text>
+  <rect x="594" y="252" width="522" height="84" rx="6" class="box-out" />
+  <text x="610" y="273" class="label">2. Harmonic Prefix-Verb DSL + O(1) Parser</text>
+  <text x="1102" y="273" text-anchor="end" class="mono">0.22 µs/line (4.6M/s)</text>
+  <text x="610" y="293" class="mono">c420,310  |  tap320,240  |  t GPU Cluster  |  pin320,480:Air  |  .</text>
+  <text x="610" y="311" class="desc">• -75.2% BPE tokens (4.0x faster); cursor flight (begin) &amp; LiveTyping fire before "\n"</text>
+  <text x="610" y="326" class="desc">• bus.registerVerb adds parser + prompt + EBNF + bidirectional ctx.emitDsl (~8 tok)</text>
 
-  <line x1="759" y1="328" x2="759" y2="348" stroke="#58a6ff" stroke-width="1.4" marker-end="url(#arrow-blue)" />
+  <line x1="762" y1="336" x2="762" y2="356" stroke="#58a6ff" stroke-width="1.4" marker-end="url(#arrow-blue)" />
 
-  <rect x="522" y="350" width="308" height="76" rx="6" class="box-out" />
-  <text x="536" y="371" class="label">3. Zero-Await Efferent Valve</text>
-  <text x="706" y="371" class="mono">bus.onImpulse (&lt;0.1ms)</text>
-  <text x="536" y="390" class="desc">Rejects Promises; fail-closed per action; Action</text>
-  <text x="536" y="407" class="desc">Transmutation rewrites click → confirm 4000</text>
+  <rect x="594" y="358" width="334" height="78" rx="6" class="box-out" />
+  <text x="608" y="379" class="label">3. Zero-Await Valve</text>
+  <text x="914" y="379" text-anchor="end" class="mono">bus.onImpulse (&lt;0.1ms)</text>
+  <text x="608" y="398" class="desc">Rejects Promises; fail-closed per action; Action</text>
+  <text x="608" y="415" class="desc">Transmutation rewrites click → confirm 4000</text>
 
-  <line x1="830" y1="388" x2="850" y2="388" stroke="#a371f7" stroke-width="1.3" stroke-dasharray="3 2" marker-end="url(#arrow-purple)" />
+  <line x1="928" y1="397" x2="948" y2="397" stroke="#a371f7" stroke-width="1.3" stroke-dasharray="3 2" marker-end="url(#arrow-purple)" />
 
-  <rect x="852" y="350" width="164" height="76" rx="6" class="box-tap" />
-  <text x="866" y="371" class="label">Detached tap('*')</text>
-  <text x="866" y="390" class="desc">motor_ack &amp; Epoch</text>
-  <text x="866" y="407" class="desc">Spans (0ms stall)</text>
+  <rect x="950" y="358" width="166" height="78" rx="6" class="box-tap" />
+  <text x="964" y="379" class="label">Detached tap('*')</text>
+  <text x="964" y="398" class="desc">motor_ack &amp; Epoch</text>
+  <text x="964" y="415" class="desc">Spans (0ms stall)</text>
 
-  <rect x="522" y="438" width="494" height="44" rx="6" class="box-neutral" />
-  <text x="538" y="458" class="label">4. Dual Monotonic Fencing (epoch++ Barge-in × generation++ Live /reload)</text>
-  <text x="538" y="474" class="desc">0ms physical CDP abort + stale-frame fence; /reload fences unloaded extensions cleanly</text>
+  <rect x="594" y="448" width="522" height="50" rx="6" class="box-neutral" />
+  <text x="610" y="469" class="label">4. Dual Monotonic Fencing (epoch++ Barge-in × generation++ Live /reload)</text>
+  <text x="610" y="487" class="desc">0ms physical CDP abort + stale-frame fence; /reload fences unloaded extensions cleanly</text>
 </svg>
