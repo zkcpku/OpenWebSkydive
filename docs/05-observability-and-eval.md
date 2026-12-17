@@ -24,7 +24,11 @@
 | `duplex.motor.ack` | 浏览器真正执行完一批物理动作后发回的回执 | `batchSeq`、`completedCount`、`executionMs`、`sleepCreditSavedMs` |
 | `duplex.epoch.preempt` | 为什么发生抢占并把 `epoch` 加 `1` | `previousEpoch`、`nextEpoch`、`reason`、`cancelledCount`（当场作废了几条半行指令） |
 
-排查“为什么刚才那一下没点上去？”时，不再靠猜：翻开 `skydive:epoch:3` 的几条 Span，一眼就能看清它是在解析阶段 `cancelled` 了、在护栏里 `rewrittenFrom: "click"` 改成了确认环、还是根本没收到浏览器的 `duplex.motor.ack` 回执。需要看多流并发时间线时，直接调用内建的 `formatPerfettoTraceJson(spans)` 即可导出标准 Chrome Trace / [Perfetto (`ui.perfetto.dev`)](https://ui.perfetto.dev) JSON，把上行感知、换行前预移、后台慢动词、物理回执四条并发轨道与 `epoch++` 抢占竖线画在同一张火焰图上。
+排查“为什么刚才那一下没点上去？”时，不再靠猜：翻开 `skydive:epoch:3` 的几条 Span，一眼就能看清它是在解析阶段 `cancelled` 了、在护栏里 `rewrittenFrom: "click"` 改成了确认环、还是根本没收到浏览器的 `duplex.motor.ack` 回执。需要看多流并发时间线时，直接调用内建的 `formatPerfettoTraceJson(spans)` 即可导出标准 Chrome Trace / [Perfetto (`ui.perfetto.dev`)](https://ui.perfetto.dev) JSON，把上行感知、换行前预移、后台慢动词、物理回执四条并发轨道与 `epoch++` 抢占竖线画在同一张火焰图上：
+
+<div align="center">
+  <img src="./assets/ch4-observability-zh.svg" width="100%" alt="单轨串行瀑布图与四轨并发 Perfetto 火焰图对比" />
+</div>
 
 ### 2. 动作发出去不算完：物理回执 `motor_ack` 与等待时间折算
 

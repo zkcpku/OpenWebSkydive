@@ -1,0 +1,108 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 980 346" width="980" height="346">
+  <defs>
+    <style>
+      .bg { fill: #0d1117; }
+      .p-hd { fill: #131820; stroke: #30363d; stroke-width: 1.2; }
+      .p-fd { fill: #101823; stroke: #2f81f7; stroke-width: 1.3; }
+
+      .c-muted { fill: #1b222c; stroke: #484f58; stroke-width: 1.15; }
+      .c-slate { fill: #161f2b; stroke: #388bfd; stroke-width: 1.15; }
+      .c-blue  { fill: #13253e; stroke: #388bfd; stroke-width: 1.25; }
+      .c-purp  { fill: #211936; stroke: #a371f7; stroke-width: 1.25; }
+      .c-amb   { fill: #2b2013; stroke: #d29922; stroke-width: 1.25; }
+      .c-grn   { fill: #12281f; stroke: #2ea043; stroke-width: 1.25; }
+      .c-rose  { fill: #2b1820; stroke: #f85149; stroke-width: 1.25; }
+      .c-sky   { fill: #112834; stroke: #39c5cf; stroke-width: 1.25; }
+      .c-dash-a { fill: #221b13; stroke: #d29922; stroke-width: 1.25; stroke-dasharray: 5 3; }
+      .c-dash-b { fill: #111c2a; stroke: #58a6ff; stroke-width: 1.25; stroke-dasharray: 5 3; }
+      .c-dash-g { fill: #10231c; stroke: #3fb950; stroke-width: 1.25; stroke-dasharray: 5 3; }
+
+      .title { font: 600 15.5px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; fill: #e6edf3; }
+      .sub   { font: 400 11.2px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; fill: #8b949e; }
+      .h-hd  { font: 600 12px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; fill: #9ca3af; }
+      .h-fd  { font: 600 12px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; fill: #79c0ff; }
+
+      .bt    { font: 600 11.4px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; fill: #f0f6fc; text-anchor: middle; }
+      .bs    { font: 400 10px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; fill: #9ca3af; text-anchor: middle; }
+      .bm    { font: 500 9.8px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; fill: #a5d6ff; text-anchor: middle; }
+      .bmy   { font: 500 9.8px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; fill: #e3b341; text-anchor: middle; }
+      .bmg   { font: 500 9.8px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; fill: #56d364; text-anchor: middle; }
+      .bmr   { font: 600 9.8px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; fill: #ff7b72; text-anchor: middle; }
+
+      .tl    { font: 500 9.8px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; fill: #8b949e; }
+      .note  { font: 400 10.2px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; fill: #9ca3af; text-anchor: middle; }
+      .noteg { font: 500 10.2px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; fill: #56d364; text-anchor: middle; }
+    </style>
+    <marker id="ag" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="5.5" markerHeight="5.5" orient="auto-start-reverse">
+      <path d="M 0 1.5 L 8.5 5 L 0 8.5 z" fill="#8b949e" />
+    </marker>
+    <marker id="ab" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="5.5" markerHeight="5.5" orient="auto-start-reverse">
+      <path d="M 0 1.5 L 8.5 5 L 0 8.5 z" fill="#58a6ff" />
+    </marker>
+    <marker id="ay" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="5.5" markerHeight="5.5" orient="auto-start-reverse">
+      <path d="M 0 1.5 L 8.5 5 L 0 8.5 z" fill="#d29922" />
+    </marker>
+    <marker id="ar" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="5.5" markerHeight="5.5" orient="auto-start-reverse">
+      <path d="M 0 1.5 L 8.5 5 L 0 8.5 z" fill="#f85149" />
+    </marker>
+    <marker id="ak" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="5.5" markerHeight="5.5" orient="auto-start-reverse">
+      <path d="M 0 1.5 L 8.5 5 L 0 8.5 z" fill="#3fb950" />
+    </marker>
+  </defs>
+
+  <rect width="980" height="346" rx="12" class="bg" />
+  <text x="22" y="28" class="title">Chapter 4: Serial Turn Waterfall vs. 4-Track Concurrent Perfetto Timeline</text>
+  <text x="22" y="47" class="sub">Without discrete turn_ids, DuplexSpanRecord groups 4 concurrent tracks &amp; epoch++ preempts for Perfetto</text>
+
+  <rect x="18" y="60" width="462" height="270" rx="9" class="p-hd" />
+  <text x="34" y="82" class="h-hd">Half-Duplex Code Agent: Turn-Scoped Serial Spans</text>
+
+  <rect x="500" y="60" width="462" height="270" rx="9" class="p-fd" />
+  <text x="516" y="82" class="h-fd">Full-Duplex OpenWebSkydive: Overlapping Tracks &amp; epoch++ Fence</text>
+
+<text x="42" y="114" class="tl">Interaction</text>
+<rect x="130" y="101" width="322" height="18" rx="3" class="c-grn" />
+<text x="291" y="114" class="bm">turn_id = 4 (total 17.9s)</text>
+<text x="42" y="148" class="tl">First Token</text>
+<rect x="136" y="135" width="76" height="18" rx="3" class="c-purp" />
+<text x="174" y="148" class="bm">ttft_ms</text>
+<text x="42" y="182" class="tl">Sampling</text>
+<rect x="212" y="169" width="74" height="18" rx="3" class="c-blue" />
+<text x="249" y="182" class="bm">tool_use</text>
+<text x="42" y="216" class="tl">Permission</text>
+<rect x="286" y="203" width="92" height="18" rx="3" class="c-rose" />
+<text x="332" y="216" class="bmr">blocked_on_user</text>
+<text x="42" y="250" class="tl">Tool Run</text>
+<rect x="378" y="237" width="74" height="18" rx="3" class="c-sky" />
+<text x="415" y="250" class="bm">execution</text>
+  <rect x="38" y="272" width="422" height="40" rx="6" class="c-muted" />
+  <text x="249" y="289" class="bt">OTel + Langfuse + Perfetto Serial Turn Waterfall</text>
+  <text x="249" y="304.5" class="bs">Modal approval stretches blocked_on_user and stalls turn</text>
+<text x="522" y="114" class="tl">T1 Percept</text>
+<line x1="606" y1="110" x2="940" y2="110" stroke="#30363d" stroke-width="1" />
+<circle cx="622" cy="110" r="5" fill="#388bfd" />
+<text x="646" y="105" class="bm">coSpeak</text>
+<circle cx="720" cy="110" r="5" fill="#39c5cf" />
+<text x="742" y="105" class="bm">frame</text>
+<circle cx="842" cy="110" r="5.5" fill="#f85149" />
+<text x="522" y="150" class="tl">T2 Impulse</text>
+<rect x="634" y="137" width="118" height="18" rx="3" class="c-purp" />
+<text x="693" y="150" class="bm">begin-&gt;ready</text>
+<rect x="760" y="137" width="76" height="18" rx="3" class="c-amb" />
+<text x="798" y="150" class="bmy">rewrite</text>
+<text x="522" y="186" class="tl">T3 Verb</text>
+<rect x="678" y="173" width="110" height="18" rx="3" class="c-sky" />
+<text x="733" y="186" class="bm">verb:pin (ok)</text>
+<rect x="802" y="173" width="124" height="18" rx="3" class="c-rose" />
+<text x="888" y="186" class="bmr">fenced</text>
+<text x="522" y="222" class="tl">T4 Motor</text>
+<rect x="696" y="209" width="102" height="18" rx="3" class="c-grn" />
+<text x="747" y="222" class="bmg">motor_ack</text>
+<rect x="862" y="209" width="74" height="18" rx="3" class="c-grn" />
+<text x="899" y="222" class="bmg">epoch 2</text>
+<line x1="842" y1="94" x2="842" y2="254" stroke="#f85149" stroke-width="1.8" stroke-dasharray="4 3" />
+<text x="842" y="264" class="bmr">steer -> epoch++</text>
+  <rect x="520" y="272" width="422" height="40" rx="6" class="c-blue" />
+  <text x="731" y="289" class="bt">bus.tap(&quot;*&quot;) -&gt; formatPerfettoTraceJson 4-Track Timeline</text>
+  <text x="731" y="304.5" class="bs">Zero-backpressure export to ui.perfetto.dev with epoch++ line</text>
+</svg>

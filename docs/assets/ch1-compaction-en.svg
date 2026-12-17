@@ -1,0 +1,97 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 980 346" width="980" height="346">
+  <defs>
+    <style>
+      .bg { fill: #0d1117; }
+      .p-hd { fill: #131820; stroke: #30363d; stroke-width: 1.2; }
+      .p-fd { fill: #101823; stroke: #2f81f7; stroke-width: 1.3; }
+
+      .c-muted { fill: #1b222c; stroke: #484f58; stroke-width: 1.15; }
+      .c-slate { fill: #161f2b; stroke: #388bfd; stroke-width: 1.15; }
+      .c-blue  { fill: #13253e; stroke: #388bfd; stroke-width: 1.25; }
+      .c-purp  { fill: #211936; stroke: #a371f7; stroke-width: 1.25; }
+      .c-amb   { fill: #2b2013; stroke: #d29922; stroke-width: 1.25; }
+      .c-grn   { fill: #12281f; stroke: #2ea043; stroke-width: 1.25; }
+      .c-rose  { fill: #2b1820; stroke: #f85149; stroke-width: 1.25; }
+      .c-sky   { fill: #112834; stroke: #39c5cf; stroke-width: 1.25; }
+      .c-dash-a { fill: #221b13; stroke: #d29922; stroke-width: 1.25; stroke-dasharray: 5 3; }
+      .c-dash-b { fill: #111c2a; stroke: #58a6ff; stroke-width: 1.25; stroke-dasharray: 5 3; }
+      .c-dash-g { fill: #10231c; stroke: #3fb950; stroke-width: 1.25; stroke-dasharray: 5 3; }
+
+      .title { font: 600 15.5px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; fill: #e6edf3; }
+      .sub   { font: 400 11.2px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; fill: #8b949e; }
+      .h-hd  { font: 600 12px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; fill: #9ca3af; }
+      .h-fd  { font: 600 12px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; fill: #79c0ff; }
+
+      .bt    { font: 600 11.4px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; fill: #f0f6fc; text-anchor: middle; }
+      .bs    { font: 400 10px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; fill: #9ca3af; text-anchor: middle; }
+      .bm    { font: 500 9.8px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; fill: #a5d6ff; text-anchor: middle; }
+      .bmy   { font: 500 9.8px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; fill: #e3b341; text-anchor: middle; }
+      .bmg   { font: 500 9.8px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; fill: #56d364; text-anchor: middle; }
+      .bmr   { font: 600 9.8px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; fill: #ff7b72; text-anchor: middle; }
+
+      .tl    { font: 500 9.8px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; fill: #8b949e; }
+      .note  { font: 400 10.2px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; fill: #9ca3af; text-anchor: middle; }
+      .noteg { font: 500 10.2px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; fill: #56d364; text-anchor: middle; }
+    </style>
+    <marker id="ag" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="5.5" markerHeight="5.5" orient="auto-start-reverse">
+      <path d="M 0 1.5 L 8.5 5 L 0 8.5 z" fill="#8b949e" />
+    </marker>
+    <marker id="ab" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="5.5" markerHeight="5.5" orient="auto-start-reverse">
+      <path d="M 0 1.5 L 8.5 5 L 0 8.5 z" fill="#58a6ff" />
+    </marker>
+    <marker id="ay" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="5.5" markerHeight="5.5" orient="auto-start-reverse">
+      <path d="M 0 1.5 L 8.5 5 L 0 8.5 z" fill="#d29922" />
+    </marker>
+    <marker id="ar" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="5.5" markerHeight="5.5" orient="auto-start-reverse">
+      <path d="M 0 1.5 L 8.5 5 L 0 8.5 z" fill="#f85149" />
+    </marker>
+    <marker id="ak" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="5.5" markerHeight="5.5" orient="auto-start-reverse">
+      <path d="M 0 1.5 L 8.5 5 L 0 8.5 z" fill="#3fb950" />
+    </marker>
+  </defs>
+
+  <rect width="980" height="346" rx="12" class="bg" />
+  <text x="22" y="28" class="title">Chapter 1: Post-Hoc 4-Stage Compaction vs. Ingress Split &amp; Ephemeral Payload</text>
+  <text x="22" y="47" class="sub">Turn loops store verbose outputs then prune in stages; DuplexBus projects per-frame anchors for one call only</text>
+
+  <rect x="18" y="60" width="462" height="270" rx="9" class="p-hd" />
+  <text x="34" y="82" class="h-hd">Half-Duplex Code Agent: Append First, Prune in 4 Stages</text>
+
+  <rect x="500" y="60" width="462" height="270" rx="9" class="p-fd" />
+  <text x="516" y="82" class="h-fd">Full-Duplex OpenWebSkydive: Ingress Dedupe + 1-Call Payload</text>
+
+  <rect x="38" y="96" width="422" height="40" rx="6" class="c-muted" />
+  <text x="249" y="113" class="bt">messages[] Accumulates Tool Outputs &amp; &lt;system-reminder&gt;</text>
+  <text x="249" y="128.5" class="bs">Verbose Read / Bash / Grep outputs enter history first</text>
+  <line x1="249" y1="136" x2="249" y2="150" stroke="#8b949e" stroke-width="1.5" marker-end="url(#ag)" />
+  <rect x="54" y="152" width="390" height="40" rx="6" class="c-muted" />
+  <text x="249" y="169" class="bt">1. persistToolResult + History Snip</text>
+  <text x="249" y="184.5" class="bm">Spill huge tool output to file, keep path pointer</text>
+  <line x1="249" y1="192" x2="249" y2="206" stroke="#8b949e" stroke-width="1.5" marker-end="url(#ag)" />
+  <rect x="72" y="208" width="354" height="40" rx="6" class="c-amb" />
+  <text x="249" y="225" class="bt">2. Microcompact (Evict Stale Tool Outputs)</text>
+  <text x="249" y="240.5" class="bs">Drop older tool results on cache miss, keep recent N</text>
+  <line x1="249" y1="248" x2="249" y2="262" stroke="#8b949e" stroke-width="1.5" marker-end="url(#ag)" />
+  <rect x="90" y="264" width="318" height="48" rx="6" class="c-purp" />
+  <text x="249" y="285" class="bt">3. AutoCompact (9-Part Summary + Re-attach)</text>
+  <text x="249" y="300.5" class="bs">Strip &lt;analysis&gt;; re-attach 5 recent files &amp; Plan</text>
+  <rect x="520" y="96" width="422" height="40" rx="6" class="c-blue" />
+  <text x="731" y="113" class="bt">Live Viewport Frames + Stratified UI Anchors + Clauses</text>
+  <text x="731" y="128.5" class="bs">Split at ingress so transient noise never enters history</text>
+  <line x1="586" y1="136" x2="586" y2="162" stroke="#3fb950" stroke-width="1.5" marker-end="url(#ak)" />
+  <line x1="731" y1="136" x2="731" y2="162" stroke="#d29922" stroke-width="1.5" marker-end="url(#ay)" />
+  <line x1="876" y1="136" x2="876" y2="162" stroke="#58a6ff" stroke-width="1.5" marker-end="url(#ab)" />
+  <rect x="520" y="164" width="132" height="68" rx="6" class="c-grn" />
+  <text x="586" y="195" class="bt">FNV-1a Dedupe</text>
+  <text x="586" y="210.5" class="bmg">Skip static frames</text>
+  <rect x="665" y="164" width="132" height="68" rx="6" class="c-amb" />
+  <text x="731" y="195" class="bt">on(&quot;payload&quot;)</text>
+  <text x="731" y="210.5" class="bmy">1-call wire only</text>
+  <rect x="810" y="164" width="132" height="68" rx="6" class="c-blue" />
+  <text x="876" y="195" class="bt">ContextLedger</text>
+  <text x="876" y="210.5" class="bm">Clean clauses only</text>
+  <line x1="731" y1="232" x2="731" y2="258" stroke="#58a6ff" stroke-width="1.5" marker-end="url(#ab)" />
+  <rect x="520" y="260" width="422" height="52" rx="6" class="c-sky" />
+  <text x="731" y="283" class="bt">Watermark Rollover: on(&quot;compact&quot;) + VFS (pins.md)</text>
+  <text x="731" y="298.5" class="bs">Rolls window without stalling audio; VFS keeps notes</text>
+</svg>

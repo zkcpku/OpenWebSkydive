@@ -1,0 +1,105 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 980 346" width="980" height="346">
+  <defs>
+    <style>
+      .bg { fill: #0d1117; }
+      .p-hd { fill: #131820; stroke: #30363d; stroke-width: 1.2; }
+      .p-fd { fill: #101823; stroke: #2f81f7; stroke-width: 1.3; }
+
+      .c-muted { fill: #1b222c; stroke: #484f58; stroke-width: 1.15; }
+      .c-slate { fill: #161f2b; stroke: #388bfd; stroke-width: 1.15; }
+      .c-blue  { fill: #13253e; stroke: #388bfd; stroke-width: 1.25; }
+      .c-purp  { fill: #211936; stroke: #a371f7; stroke-width: 1.25; }
+      .c-amb   { fill: #2b2013; stroke: #d29922; stroke-width: 1.25; }
+      .c-grn   { fill: #12281f; stroke: #2ea043; stroke-width: 1.25; }
+      .c-rose  { fill: #2b1820; stroke: #f85149; stroke-width: 1.25; }
+      .c-sky   { fill: #112834; stroke: #39c5cf; stroke-width: 1.25; }
+      .c-dash-a { fill: #221b13; stroke: #d29922; stroke-width: 1.25; stroke-dasharray: 5 3; }
+      .c-dash-b { fill: #111c2a; stroke: #58a6ff; stroke-width: 1.25; stroke-dasharray: 5 3; }
+      .c-dash-g { fill: #10231c; stroke: #3fb950; stroke-width: 1.25; stroke-dasharray: 5 3; }
+
+      .title { font: 600 15.5px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; fill: #e6edf3; }
+      .sub   { font: 400 11.2px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; fill: #8b949e; }
+      .h-hd  { font: 600 12px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; fill: #9ca3af; }
+      .h-fd  { font: 600 12px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; fill: #79c0ff; }
+
+      .bt    { font: 600 11.4px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; fill: #f0f6fc; text-anchor: middle; }
+      .bs    { font: 400 10px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; fill: #9ca3af; text-anchor: middle; }
+      .bm    { font: 500 9.8px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; fill: #a5d6ff; text-anchor: middle; }
+      .bmy   { font: 500 9.8px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; fill: #e3b341; text-anchor: middle; }
+      .bmg   { font: 500 9.8px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; fill: #56d364; text-anchor: middle; }
+      .bmr   { font: 600 9.8px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; fill: #ff7b72; text-anchor: middle; }
+
+      .tl    { font: 500 9.8px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; fill: #8b949e; }
+      .note  { font: 400 10.2px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; fill: #9ca3af; text-anchor: middle; }
+      .noteg { font: 500 10.2px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; fill: #56d364; text-anchor: middle; }
+    </style>
+    <marker id="ag" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="5.5" markerHeight="5.5" orient="auto-start-reverse">
+      <path d="M 0 1.5 L 8.5 5 L 0 8.5 z" fill="#8b949e" />
+    </marker>
+    <marker id="ab" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="5.5" markerHeight="5.5" orient="auto-start-reverse">
+      <path d="M 0 1.5 L 8.5 5 L 0 8.5 z" fill="#58a6ff" />
+    </marker>
+    <marker id="ay" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="5.5" markerHeight="5.5" orient="auto-start-reverse">
+      <path d="M 0 1.5 L 8.5 5 L 0 8.5 z" fill="#d29922" />
+    </marker>
+    <marker id="ar" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="5.5" markerHeight="5.5" orient="auto-start-reverse">
+      <path d="M 0 1.5 L 8.5 5 L 0 8.5 z" fill="#f85149" />
+    </marker>
+    <marker id="ak" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="5.5" markerHeight="5.5" orient="auto-start-reverse">
+      <path d="M 0 1.5 L 8.5 5 L 0 8.5 z" fill="#3fb950" />
+    </marker>
+  </defs>
+
+  <rect width="980" height="346" rx="12" class="bg" />
+  <text x="22" y="28" class="title">Chapter 6: Model &amp; Harness Co-Design (Sweet Spot &amp; Subtraction)</text>
+  <text x="22" y="47" class="sub">Pick the right action granularity, and isolate temporary model crutches from permanent safety boundaries</text>
+
+  <rect x="18" y="60" width="462" height="270" rx="9" class="p-hd" />
+  <text x="34" y="82" class="h-hd">Half-Duplex Code Agent: Composable Tools &amp; RAG-to-grep</text>
+
+  <rect x="500" y="60" width="462" height="270" rx="9" class="p-fd" />
+  <text x="516" y="82" class="h-fd">Full-Duplex OpenWebSkydive: Line DSL &amp; Compensating/Boundary Split</text>
+
+<text x="249" y="106" class="note">Interaction Structure Sweet Spot</text>
+  <rect x="38" y="116" width="126" height="56" rx="6" class="c-rose" />
+  <text x="101" y="141" class="bt">Raw Prose</text>
+  <text x="101" y="156.5" class="bmr">Messy to parse</text>
+  <line x1="166" y1="144" x2="184" y2="144" stroke="#8b949e" stroke-width="1.4" marker-start="url(#ag)" marker-end="url(#ag)" />
+  <rect x="186" y="116" width="126" height="56" rx="6" class="c-grn" />
+  <text x="249" y="141" class="bt">Composable Tool</text>
+  <text x="249" y="156.5" class="bmg">AskUserQuestion</text>
+  <line x1="314" y1="144" x2="332" y2="144" stroke="#8b949e" stroke-width="1.4" marker-start="url(#ag)" marker-end="url(#ag)" />
+  <rect x="334" y="116" width="126" height="56" rx="6" class="c-rose" />
+  <text x="397" y="141" class="bt">Late Rigid Param</text>
+  <text x="397" y="156.5" class="bmr">Comes too late</text>
+<rect x="38" y="192" width="422" height="120" rx="7" class="c-muted" />
+<text x="249" y="213" class="bt">Subtracting Scaffolding as Models Improve</text>
+  <rect x="54" y="228" width="166" height="66" rx="6" class="c-dash-a" />
+  <text x="137" y="258" class="bt">Early Heavy RAG DB</text>
+  <text x="137" y="273.5" class="bmy">Heavy indexing overhead</text>
+  <line x1="222" y1="261" x2="274" y2="261" stroke="#3fb950" stroke-width="1.5" marker-end="url(#ak)" />
+<text x="248" y="252" class="bmg">Pruned</text>
+  <rect x="276" y="228" width="168" height="66" rx="6" class="c-grn" />
+  <text x="360" y="258" class="bt">Direct grep + Primitives</text>
+  <text x="360" y="273.5" class="bmg">Faster &amp; more accurate</text>
+<text x="731" y="106" class="noteg">Live Stream Action Sweet Spot</text>
+  <rect x="520" y="116" width="124" height="56" rx="6" class="c-rose" />
+  <text x="582" y="141" class="bt">Free Chat</text>
+  <text x="582" y="156.5" class="bmr">No exact coords</text>
+  <line x1="646" y1="144" x2="662" y2="144" stroke="#58a6ff" stroke-width="1.4" marker-start="url(#ab)" marker-end="url(#ab)" />
+  <rect x="664" y="116" width="134" height="56" rx="6" class="c-grn" />
+  <text x="731" y="141" class="bt">4-6 tok Line DSL</text>
+  <text x="731" y="156.5" class="bmg">Pre-\n + EBNF</text>
+  <line x1="800" y1="144" x2="816" y2="144" stroke="#58a6ff" stroke-width="1.4" marker-start="url(#ab)" marker-end="url(#ab)" />
+  <rect x="818" y="116" width="124" height="56" rx="6" class="c-rose" />
+  <text x="880" y="141" class="bt">113 tok JSON</text>
+  <text x="880" y="156.5" class="bmr">Waits for }</text>
+<rect x="520" y="192" width="422" height="120" rx="7" class="c-blue" />
+<text x="731" y="213" class="bt">design.md Rule 6: Compensating vs. Boundary Parts</text>
+  <rect x="534" y="228" width="190" height="66" rx="6" class="c-dash-a" />
+  <text x="629" y="258" class="bt">Compensating (Removable)</text>
+  <text x="629" y="273.5" class="bmy">Nav anchor quota · Pinyin</text>
+  <rect x="738" y="228" width="190" height="66" rx="6" class="c-grn" />
+  <text x="833" y="258" class="bt">Boundary (Permanent)</text>
+  <text x="833" y="273.5" class="bmg">Vault · FrameFence · Confirm</text>
+</svg>

@@ -281,6 +281,62 @@ bus.flush();
 | **6. 模型与 Harness 协同演进（Co-design）** | 在“纯自由文本（难解析）”与“过重死板 Schema（时机太晚）”之间找结构化甜点；随模型能力增强主动拆掉早期向量库拐杖，退回轻巧的 `grep` 与基础原语。 | **动作甜点选在 `4-6` Token 单行指令 + 按需 `EBNF` 语法**（兼顾流式提前量与小模型准确率）；并在 [`design.md`](../design.md) 中严格区分**补偿型部件**（门户锚点配额、声调纠偏，随端侧模型变强随时减薄）与**边界型部件**（密码页遮蔽、画面围栏、倒计时确认，永久保留）。 |
 | **7. `CLI + Server + SDK` 同构架构与屏幕操控** | 居中 `App Server / Engine` 通过标准协议同时驱动 CLI、桌面端、Web 与 IDE 插件；桌面 `Computer Use` 依赖点击穿透浮层与 `Esc` 全局急停热键。 | 四层同构：`duplex-core` (L0) + `protocol` `HostSessionCoordinator` (L1) 居中，同时驱动 **`omni-gateway`**（WebSocket 服务 / CLI / SDK / MCP，L2）与 **Chrome MV3 侧边栏插件**（Shadow DOM 穿透标注层 + 语音“停” / 双击 `Esc` `0 ms` `epoch++` 急停，L3）。 |
 
+### 10.1 上下文压缩漏斗 vs 入口分流与单次投影
+
+文本工具输出偶发超长，塞进 `messages[]` 后再按四级漏斗清理即可；高频网页帧与每帧几十个 UI 锚点如果先进历史数组，几秒内就会挤满小模型窗口。因此在入口直接按生命周期拆成静止帧去重、当帧单次投影 `on("payload")` 与干净子句历史三条支路：
+
+<div align="center">
+  <img src="./assets/ch1-compaction-zh.svg" width="100%" alt="第 1 章对比：事后四级压缩漏斗与入口分流单次投影" />
+</div>
+
+### 10.2 Agent Scaffold（脚手架）与 Harness（工作流）
+
+底层脚手架提供正交的扩展原语，上层工作流把原语拼成垂直闭环。在全双工微内核里，脚手架原语收敛为流式动词注册、零等待同步阀门与 `.ts` / `.mjs` 热重载隔离：
+
+<div align="center">
+  <img src="./assets/ch2-scaffold-harness-zh.svg" width="100%" alt="第 2 章对比：Agent Scaffold 脚手架与 Harness 工作流" />
+</div>
+
+### 10.3 文件系统记忆（文件即真相）与三层状态隔离
+
+仓库根目录统一放置精简的 [`AGENTS.md`](../AGENTS.md) 充当文档地图；运行期状态则严格拆成单次提示 `on("payload")`、跨窗笔记 `VFS` 与零 Token 恢复账本 `appendEntry`，并在 `bus.isQuiescent === true` 的安全点归并落盘：
+
+<div align="center">
+  <img src="./assets/ch3-file-memory-zh.svg" width="100%" alt="第 3 章对比：文件系统记忆与三层状态隔离" />
+</div>
+
+### 10.4 单轨串行瀑布图 vs 四轨并发 Perfetto 火焰图
+
+没有离散轮次号以后，靠 `createCoreSpanExtension` 与 `formatPerfettoTraceJson` 把上行感知、换行前预移、后台慢动词、物理回执画进 [Perfetto](https://ui.perfetto.dev) 的四条并行轨道，并用竖线标出每次 `steer` 触发的 `epoch++` 切面：
+
+<div align="center">
+  <img src="./assets/ch4-observability-zh.svg" width="100%" alt="第 4 章对比：单轨串行瀑布图与四轨并发 Perfetto 火焰图" />
+</div>
+
+### 10.5 常驻在线强制异步（`assistantForceAsync`）vs 原生慢轨校验门
+
+半双工编码 Agent 一旦切入常驻在线助手模式，为避免同步子任务卡死输入队列，必须强制子任务转后台异步运行；全双工总线从起点就让输入流与慢动词并行解耦，并在回包入口核对 `(epoch, generation)` 丢弃打断前的旧结果：
+
+<div align="center">
+  <img src="./assets/ch5-async-workers-zh.svg" width="100%" alt="第 5 章对比：常驻模式强制异步与原生慢轨过期校验门" />
+</div>
+
+### 10.6 模型与 Harness 协同设计：甜点区与减法演进
+
+动作格式选在 `4-6` Token 单行指令加按需 `EBNF` 约束，避开纯自由文本的不可控与长 JSON 的闭合等待；同时按 [`design.md`](../design.md) 准则 6 把迁就端侧小模型的补偿型部件与守住外部物理风险的边界型部件分开维护：
+
+<div align="center">
+  <img src="./assets/ch6-codesign-zh.svg" width="100%" alt="第 6 章对比：模型与 Harness 协同设计甜点区与减法准则" />
+</div>
+
+### 10.7 `CLI + Server + SDK` 多端拓扑与屏幕穿透操控
+
+居中的同构会话协调器 `HostSessionCoordinator` 同时支撑服务端网关（WebSocket / CLI / SDK / MCP）与浏览器侧边栏直连模式，前端复用点击穿透的 Shadow DOM 标注层与语音 / 双击 `Esc` 急停机制：
+
+<div align="center">
+  <img src="./assets/ch7-topology-zh.svg" width="100%" alt="第 7 章对比：多端同构拓扑与屏幕点击穿透操控" />
+</div>
+
 ---
 
 ## 延伸阅读
