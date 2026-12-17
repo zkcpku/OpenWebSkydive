@@ -188,3 +188,117 @@ export function createCoreSpanExtension<TPercept = unknown, TAction = unknown, T
     });
   });
 }
+
+export interface ChromeTraceEvent {
+  name: string;
+  cat?: string;
+  ph: "X" | "i" | "M";
+  ts?: number;
+  dur?: number;
+  pid: number;
+  tid: number;
+  s?: "t" | "p" | "g";
+  args?: Record<string, unknown>;
+}
+
+const PERFETTO_TRACKS: ReadonlyArray<{ tid: number; label: string }> = [
+  { tid: 1, label: "1. Percept Ingress" },
+  { tid: 2, label: "2. Line Impulse (begin -> ready)" },
+  { tid: 3, label: "3. Async Verb Execute" },
+  { tid: 4, label: "4. Motor Ack (Actuator)" },
+];
+
+/**
+ * Converts `DuplexSpanRecord` items into Chrome Trace Event / Perfetto (`https://ui.perfetto.dev`) events,
+ * placing concurrent streams onto dedicated tracks and rendering `epoch++` preempts as vertical markers.
+ */
+export function spansToChromeTraceEvents(
+  spans: readonly DuplexSpanRecord[],
+  opts?: { pid?: number; processName?: string }
+): ChromeTraceEvent[] {
+  const pid = opts?.pid ?? 1;
+  const events: ChromeTraceEvent[] = [
+    {
+      name: "process_name",
+      ph: "M",
+      pid,
+      tid: 0,
+      args: { name: opts?.processName ?? "openskydive-duplex-bus" },
+    },
+    ...PERFETTO_TRACKS.map((t) => ({
+      name: "thread_name",
+      ph: "M" as const,
+      pid,
+      tid: t.tid,
+      args: { name: t.label },
+    })),
+  ];
+
+  for (const sp of spans) {
+    const tsUs = Math.round(sp.startTime * 1000);
+    const baseArgs: Record<string, unknown> = {
+      traceId: sp.traceId,
+      spanId: sp.spanId,
+      epoch: sp.epoch,
+      generation: sp.generation,
+      status: sp.status,
+      ...sp.attributes,
+    };
+
+    if (sp.name === "duplex.epoch.preempt") {
+      events.push({
+        name: `epoch++ -> ${sp.epoch}`,
+        cat: "duplex,preempt",
+        ph: "i",
+        s: "p",
+        ts: tsUs,
+        pid,
+        tid: 1,
+        args: baseArgs,
+      });
+      continue;
+    }
+
+    if (sp.name === "duplex.percept") {
+      events.push({
+        name: sp.name,
+        cat: "duplex,percept",
+        ph: "i",
+        s: "t",
+        ts: tsUs,
+        pid,
+        tid: 1,
+        args: baseArgs,
+      });
+      continue;
+    }
+
+    const tid =
+      sp.name === "duplex.impulse" ? 2 : sp.name === "duplex.verb.execute" ? 3 : 4;
+    const label =
+      sp.name === "duplex.verb.execute" && typeof sp.attributes.verb === "string"
+        ? `verb:${sp.attributes.verb}`
+        : sp.name;
+
+    events.push({
+      name: label,
+      cat: "duplex",
+      ph: "X",
+      ts: tsUs,
+      dur: Math.max(1, Math.round(sp.durationMs * 1000)),
+      pid,
+      tid,
+      args: baseArgs,
+    });
+  }
+
+  return events;
+}
+
+/** Serializes `DuplexSpanRecord` items as a Perfetto-ready JSON string (`{ "traceEvents": [...] }`). */
+export function formatPerfettoTraceJson(
+  spans: readonly DuplexSpanRecord[],
+  opts?: { pid?: number; processName?: string }
+): string {
+  return JSON.stringify({ traceEvents: spansToChromeTraceEvents(spans, opts) });
+}

@@ -1628,7 +1628,48 @@ test("DuplexBus: unified `bus.on(event, handler)` socket dispatches all lifecycl
   assert.equal(eventsSeen.includes("preempt:barge-in"), true);
 });
 
+test("formatPerfettoTraceJson exports multi-track Chrome/Perfetto trace events with epoch++ markers", async () => {
+  const { createCoreSpanExtension, formatPerfettoTraceJson } = await import("../src/spans.js");
+  const collected: import("../src/spans.js").DuplexSpanRecord[] = [];
+  const bus = new DuplexBus<{ text: string }, { kind: string; cmd?: string }>({
+    extensions: [
+      defineCoreExtension((api) => {
+        api.name("test:perfetto");
+        api.registerVerb<{ cmd: string }>({
+          verb: "run",
+          syntax: "run <cmd>",
+          parse: (raw) => ({ action: { kind: "run", cmd: raw.trim() }, params: { cmd: raw.trim() } }),
+          execute: async () => ({ text: "done" }),
+        });
+      }),
+      createCoreSpanExtension({ onSpan: (s) => collected.push(s) }),
+    ],
+  });
 
+  bus.coSpeak({ text: "start" });
+  bus.feed("run build\n");
+  await new Promise((r) => setTimeout(r, 15));
+  bus.ackMotor({ batchSeq: 1, completedCount: 1, durationMs: 12 });
+  bus.steer({ text: "stop" }, "user_esc");
+  await new Promise((r) => setTimeout(r, 15));
 
-
+  const parsed = JSON.parse(formatPerfettoTraceJson(collected));
+  assert.equal(Array.isArray(parsed.traceEvents), true);
+  assert.equal(
+    parsed.traceEvents.some((e: any) => e.ph === "X" && e.tid === 2 && e.name === "duplex.impulse"),
+    true
+  );
+  assert.equal(
+    parsed.traceEvents.some((e: any) => e.ph === "X" && e.tid === 3 && e.name === "verb:run"),
+    true
+  );
+  assert.equal(
+    parsed.traceEvents.some((e: any) => e.ph === "X" && e.tid === 4 && e.name === "duplex.motor.ack"),
+    true
+  );
+  assert.equal(
+    parsed.traceEvents.some((e: any) => e.ph === "i" && e.s === "p" && e.name === "epoch++ -> 2"),
+    true
+  );
+});
 

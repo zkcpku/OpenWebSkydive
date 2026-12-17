@@ -267,8 +267,25 @@ bus.flush();
 
 ---
 
+## 10. Holistic 7-dimension comparison across the full agent stack
+
+Zooming out from the inner loop to a complete production agent system (compaction funnel, scaffold vs. harness, file-centric memory, flamegraph profiling, background workers, model co-design, and multi-host topology), turn-based Code Agents (Claude Code, OpenClaw `pi-mono`, Codex) map onto full-duplex `OpenWebSkydive` across seven architectural dimensions:
+
+| System dimension | Turn-based Code Agent pattern | Full-duplex `OpenWebSkydive` counterpart |
+| --- | --- | --- |
+| **1. Multi-stage compaction & sidecar calls** | **Four-stage funnel**: spill oversized tool outputs to disk (`persistToolResult`) -> `Snip/Collapse` -> `Microcompact` (evict stale tool outputs, keep recent N) -> `AutoCompact` (9-section summary + re-attach recent files, active plan, and skills); run session titles and batch summaries on sidecar models. | **Frame dedupe + ephemeral projection + watermark rollover**: FNV-1a drops duplicate frames on ingress; per-frame UI anchors and timestamps ride `on("payload")` (**single-call only, zero history cleanup needed**); `ContextLedger` + `on("compact")` roll windows while `VFS` preserves notes; fast local ASR + pinyin alignment run off the main loop. |
+| **2. Scaffold vs. Harness & 6 extension surfaces** | Scaffold exposes declarative `Skill / SlashCommand / Hook / Agent / Tool / Mode / Plugin` surfaces; domain harnesses (such as autonomous experiment loops) combine custom tools with `Stop` hooks to keep iterating. | **`@openskydive/duplex-core` + `protocol` act as the Scaffold**: exposing `registerVerb`, `registerCommand`, `registerFlag`, `setActiveVerbs`, sync `bus.on`, and `bus.tap`; single-file `.ts`/`.mjs` extensions (`/reload`) and YAML workflows build domain Harnesses (comparison pinning, read-only co-pilot, form automation). |
+| **3. File-centric memory (`files as truth`)** | Keep a concise root [`AGENTS.md`](../AGENTS.md) table-of-contents pointing into `docs/`; persist cross-session `MEMORY.md` indices + typed topic files, extracting memories via background end-of-turn subagents or offline consolidation. | Root [`AGENTS.md`](../AGENTS.md) map + in-session **`VFS`** (`pins.md`) for cross-window working truth + zero-token **`appendEntry`** JSONL journal for extension state replay, scheduling heavy consolidation only when `isQuiescent` is `true`. |
+| **4. Observability (OTel, Langfuse & Perfetto)** | OTel traces/metrics/logs (`llm_request`, `tool.blocked_on_user`, `ttft_ms`) exported to Langfuse/LangSmith plus Perfetto timeline JSON (`ui.perfetto.dev`). | `createCoreSpanExtension` records `epoch`-grouped `DuplexSpanRecord` items (`preNewlineHeadStartMs`, `sleepCreditSavedMs`, `fenced`), and built-in **`formatPerfettoTraceJson(spans)`** exports 4-track Chrome / [Perfetto](https://ui.perfetto.dev) timelines with vertical `epoch++` preempt markers. |
+| **5. Background workers & always-on assistant mode** | Subagents reuse `query()` with isolated context tables; once switched into **always-on assistant mode**, subagents must be forced asynchronous so they never block the main input queue, reporting back via `<task-notification>`. | **Starts where always-on mode converges**: non-blocking input is the baseline contract. Slow verbs default to `executionMode: "parallel"` in the background, stream updates via `ctx.emitProgress` / `injectPercept`, and drop stale completions automatically via `(epoch, generation)`. |
+| **6. Model & Agent co-design** | Aim for the structural sweet spot between unstructured prose and rigid late schemas; delete early RAG crutches in favor of lightweight `grep` as models improve. | **Action sweet spot at `4-6` token line DSL + scoped `EBNF`**, paired with [`design.md`](../design.md) Rule 6 separating **compensating parts** (portal anchor quotas, pinyin repair, removable as small models improve) from **boundary parts** (`vaultShield`, `DisplayFrameFence`, `confirm` ring). |
+| **7. `CLI + Server + SDK` topology & Computer Use** | Central `App Server / Harness` serves CLI, desktop, web, and IDEs over a unified protocol; desktop `Computer Use` relies on click-through overlays and global `Esc` abort hotkeys. | Four-layer isomorphic stack: `duplex-core` (L0) + `protocol` `HostSessionCoordinator` (L1) drive both **`omni-gateway`** (WS server / CLI / SDK / MCP, L2) and the **Chrome MV3 extension** (click-through Shadow DOM overlays + voice / `Esc Esc` `0 ms` `epoch++` abort, L3). |
+
+---
+
 ## Next steps
 
+- **Repository map for agents & contributors**: [`AGENTS.md`](../AGENTS.md)
 - **Five-chapter deep dive**: [Full-Duplex Agent Handbook](./README.en.md) ([01. Loop & Five Primitives](./01-from-turns-to-streams.md) · [02. Observation & Context](./02-observation-and-context.md) · [03. Streaming Line DSL](./03-streaming-actions.md) · [04. Extension System](./04-extensions.md) · [05. Observability & Evaluation](./05-observability-and-eval.md))
 - **Architectural invariants & anti-patterns**: [`design.md`](../design.md)
 - **Microkernel package reference**: [`packages/duplex-core/README.md`](../packages/duplex-core/README.md)
