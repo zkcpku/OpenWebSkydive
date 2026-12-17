@@ -164,6 +164,8 @@ export interface PreemptEvent {
   tabGeneration: number;
   cancelledUpdates: CommandStreamUpdate[];
   recoveryPrompt: string;
+  /** Queued `followUp` payloads discarded by this abort (`pi` `harness-v2` abort payload recovery parity). */
+  discardedFollowUps: DuplexPercept[];
 }
 
 export interface VerbExecutionResult {
@@ -926,6 +928,7 @@ export class DuplexAgent {
             tabGeneration: this.fence.tabGeneration,
             cancelledUpdates: [],
             recoveryPrompt: "",
+            discardedFollowUps: [],
           };
         }
         const evt = this.preempt(reason, { scope, retiredFrameTs });
@@ -1173,15 +1176,22 @@ export class DuplexAgent {
    */
   deliver(
     perceptOrText: DuplexPercept | string,
-    opts?: { mode?: DuplexDeliveryMode; reason?: string }
+    opts?: { mode?: DuplexDeliveryMode; reason?: string; preserveFollowUps?: boolean }
   ): DuplexDeliverResult<DuplexPercept> {
     const percept = this.normalizePerceptOrText(perceptOrText);
     const mode = opts?.mode ?? "co-speech";
     if (mode === "interrupt") {
-      this.preempt(opts?.reason ?? "steer");
+      const preemptEvt = this.preempt(opts?.reason ?? "steer", {
+        preserveFollowUps: opts?.preserveFollowUps,
+      });
       const res = this.ingestPercept(percept, { deliveryMode: "interrupt" });
       if (res.accepted && res.percept !== null) {
         this.opts.onSteerDelivered?.(res.percept, this.kernel.epoch);
+        if (opts?.preserveFollowUps) {
+          this.awaitingTurn = true;
+        }
+      } else if (opts?.preserveFollowUps) {
+        this.followUpQueue = [];
       }
       return {
         mode,
@@ -1190,6 +1200,7 @@ export class DuplexAgent {
         percept: res.percept,
         epoch: this.kernel.epoch,
         droppedBy: res.droppedBy,
+        discardedFollowUps: preemptEvt.discardedFollowUps,
       };
     }
     if (mode === "follow-up") {
@@ -1238,9 +1249,16 @@ export class DuplexAgent {
   /** Corrective `0 ms` preempt (`epoch++`) + immediate injection (`pi` `steer()` counterpart). */
   steer(
     perceptOrText: DuplexPercept | string,
-    reason = "steer"
+    reasonOrOpts: string | { reason?: string; preserveFollowUps?: boolean } = "steer"
   ): DuplexDeliverResult<DuplexPercept> {
-    return this.deliver(perceptOrText, { mode: "interrupt", reason });
+    if (typeof reasonOrOpts === "string") {
+      return this.deliver(perceptOrText, { mode: "interrupt", reason: reasonOrOpts });
+    }
+    return this.deliver(perceptOrText, {
+      mode: "interrupt",
+      reason: reasonOrOpts.reason ?? "steer",
+      preserveFollowUps: reasonOrOpts.preserveFollowUps,
+    });
   }
 
   /** Quiescent continuation queued until `S_out(t)` + in-flight verbs settle (`pi` `followUp()` counterpart). */
@@ -1717,11 +1735,17 @@ export class DuplexAgent {
       tabGeneration?: number;
       confirmedCommandLines?: string[];
       invokeOnMotorUpdates?: boolean;
+      preserveFollowUps?: boolean;
     }
   ): PreemptEvent {
     this.streamActive = false;
     this.awaitingTurn = false;
-    this.followUpQueue = [];
+    const discardedFollowUps = opts?.preserveFollowUps
+      ? []
+      : this.followUpQueue.map((q) => q.percept);
+    if (!opts?.preserveFollowUps) {
+      this.followUpQueue = [];
+    }
     const { previousEpoch, epoch } = this.kernel.advanceEpoch(reason);
 
     const retireTs = opts?.retiredFrameTs ?? this.currentFrame?.captureTs;
@@ -1757,6 +1781,7 @@ export class DuplexAgent {
       tabGeneration: this.fence.tabGeneration,
       cancelledUpdates,
       recoveryPrompt,
+      discardedFollowUps,
     };
 
     const boundGen = this.kernel.generation;

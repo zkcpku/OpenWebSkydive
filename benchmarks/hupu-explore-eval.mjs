@@ -18,6 +18,7 @@
  *   H12: Destructive button safety interception (`confirm` ClickPausePill)
  */
 
+import { spawn } from "node:child_process";
 import http from "node:http";
 import fs from "node:fs";
 import os from "node:os";
@@ -310,11 +311,45 @@ async function readOverlayState(page) {
   });
 }
 
+async function findFreePort() {
+  return new Promise((resolve, reject) => {
+    const s = net.createServer();
+    s.listen(0, "127.0.0.1", () => {
+      const addr = s.address();
+      const port = typeof addr === "object" && addr ? addr.port : 0;
+      s.close(() => resolve(port));
+    });
+    s.on("error", reject);
+  });
+}
+
 async function main() {
-  const urlObj = new URL(DUPLEX_WS);
+  let effectiveDuplexWs = DUPLEX_WS;
+  let spawnedMlxProc = null;
+  const urlObj = new URL(effectiveDuplexWs);
   const wsPort = Number(urlObj.port || 8099);
-  if (!(await waitPort(wsPort, 25000))) {
-    throw new Error(`Live Omni endpoint ${DUPLEX_WS} is not reachable on port ${wsPort}`);
+  const localPy = path.join(ROOT, ".venv-mlx", "bin", "python");
+  const localSrvScript = path.join(ROOT, "scripts", "mlx-omni-realtime-server.py");
+
+  if (!(await waitPort(wsPort, 1500))) {
+    if (!process.env.DUPLEX_WS && fs.existsSync(localPy) && fs.existsSync(localSrvScript)) {
+      const freePort = await findFreePort();
+      effectiveDuplexWs = `ws://127.0.0.1:${freePort}/v1/realtime?duplex=1`;
+      spawnedMlxProc = spawn(localPy, [localSrvScript, "--port", String(freePort)], {
+        cwd: ROOT,
+        stdio: ["ignore", "pipe", "pipe"],
+      });
+      spawnedMlxProc.stdout.on("data", (d) => {
+        const s = d.toString();
+        if (s.includes("READY")) process.stdout.write(s);
+      });
+      if (!(await waitPort(freePort, 40000))) {
+        spawnedMlxProc.kill("SIGTERM");
+        throw new Error(`Auto-spawned MLX Omni server did not become reachable on port ${freePort}`);
+      }
+    } else if (!(await waitPort(wsPort, 23500))) {
+      throw new Error(`Live Omni endpoint ${effectiveDuplexWs} is not reachable on port ${wsPort}`);
+    }
   }
 
   const portalHtml = buildHupuMockPortalHtml();
@@ -397,7 +432,7 @@ async function main() {
           cursorPreset: "fast",
         });
       },
-      { wsUrl: DUPLEX_WS, model: MODEL }
+      { wsUrl: effectiveDuplexWs, model: MODEL }
     );
     await panel.evaluate(() => window.__OPENSKYDIVE_PANEL_API__.connectSession());
     await page.waitForTimeout(900);
@@ -595,6 +630,9 @@ async function main() {
   } finally {
     await ctx.close();
     srv.close();
+    if (spawnedMlxProc) {
+      spawnedMlxProc.kill("SIGTERM");
+    }
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 

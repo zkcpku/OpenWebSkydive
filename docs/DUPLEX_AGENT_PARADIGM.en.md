@@ -8,6 +8,14 @@
   <img src="./assets/duplex-paradigm-en.svg" width="100%" alt="Half-Duplex ReAct Loop vs. Full-Duplex Sensory-Motor Bus" />
 </div>
 
+### Deep-Dive Documentation Series
+
+- **[DUPLEX_AGENT_PARADIGM.en.md](./DUPLEX_AGENT_PARADIGM.en.md)** ([简体中文总纲](./DUPLEX_AGENT_PARADIGM.md)): First-principles paradigm shift from `pi`'s half-duplex ReAct loop to a continuous Sensory-Motor Bus.
+- **[01-FORMAL-FOUNDATIONS.md](./01-FORMAL-FOUNDATIONS.md)**: Mathematical formalization & proofs — Mealy automaton collapse, `TTFMA` prefix-decidability lower bounds, Pre-Newline Fitts Flight Overlap Theorem, zero-`await` queueing stability, Action Transmutation side-effect safety, and the 2D monotonic fencing lattice $(\varepsilon, g) \in \mathbb{N}^+ \times \mathbb{N}^+$.
+- **[02-STREAMING-DSL-AND-PARSER.md](./02-STREAMING-DSL-AND-PARSER.md)**: Spaceless harmonic short-verbs, 34-verb reference, 100% zero-regex `O(1)` streaming transducer, chunk-partition homomorphism (`<think>`, `CRLF`, UTF-16 surrogate pairs), and live EBNF logit masking.
+- **[03-EXTENSION-ARCHITECTURE.md](./03-EXTENSION-ARCHITECTURE.md)**: Full-duplex extension host vs. `pi` (`@openskydive/duplex-core` $\leftrightarrow$ `pi-agent-core`), zero-install `.ts`/`.mjs` AST virtual module loader, async staging recorder, and hook isolation contracts.
+- **[04-OBSERVABILITY-AND-VERIFICATION.md](./04-OBSERVABILITY-AND-VERIFICATION.md)**: Vendor-neutral causal epoch spans (`DuplexSpanRecord` & `preNewlineHeadStartMs`), cross-domain kernel portability (robotics, voice coding, browser), and the 4-tier verification pyramid.
+
 ---
 
 ## 1. Homage to `pi`: First-Principles Minimalism in Half-Duplex Time

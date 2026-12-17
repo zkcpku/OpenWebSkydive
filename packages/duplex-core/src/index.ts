@@ -98,11 +98,13 @@ export type CoreValveDecision<TAction> =
       skipExecute?: boolean;
     };
 
-export interface CorePreemptEvent<TAction, TPreview = unknown> {
+export interface CorePreemptEvent<TAction, TPreview = unknown, TPercept = unknown> {
   epoch: number;
   previousEpoch: number;
   reason: string;
   cancelledUpdates: StreamActionUpdate<TAction, TPreview>[];
+  /** Queued `followUp` payloads discarded by this abort (`pi` `harness-v2` abort payload recovery parity). */
+  discardedFollowUps?: TPercept[];
 }
 
 export interface CoreEffectResult {
@@ -247,6 +249,8 @@ export interface DuplexDeliverResult<TPercept> {
   percept: TPercept | null;
   epoch: number;
   droppedBy?: string;
+  /** Any queued `followUp` payloads discarded when an `interrupt` delivery cleared the old epoch's queue. */
+  discardedFollowUps?: TPercept[];
 }
 
 export interface CoreBusContext<TPercept, TAction, TPreview = unknown> {
@@ -2070,14 +2074,21 @@ export class DuplexBus<TPercept, TAction, TPreview = unknown> {
    */
   deliver(
     percept: TPercept,
-    opts?: { mode?: DuplexDeliveryMode; reason?: string }
+    opts?: { mode?: DuplexDeliveryMode; reason?: string; preserveFollowUps?: boolean }
   ): DuplexDeliverResult<TPercept> {
     const mode = opts?.mode ?? "co-speech";
     if (mode === "interrupt") {
-      this.preempt(opts?.reason ?? "steer");
+      const preemptEvt = this.preempt(opts?.reason ?? "steer", {
+        preserveFollowUps: opts?.preserveFollowUps,
+      });
       const res = this.ingest(percept, { deliveryMode: "interrupt" });
       if (res.accepted && res.percept !== null) {
         this.opts.onSteerDelivered?.(res.percept, this.kernel.epoch);
+        if (opts?.preserveFollowUps) {
+          this.awaitingTurn = true;
+        }
+      } else if (opts?.preserveFollowUps) {
+        this.followUpQueue = [];
       }
       return {
         mode,
@@ -2086,6 +2097,7 @@ export class DuplexBus<TPercept, TAction, TPreview = unknown> {
         percept: res.percept,
         epoch: this.kernel.epoch,
         droppedBy: res.droppedBy,
+        discardedFollowUps: preemptEvt.discardedFollowUps,
       };
     }
     if (mode === "follow-up") {
@@ -2132,8 +2144,18 @@ export class DuplexBus<TPercept, TAction, TPreview = unknown> {
   }
 
   /** Corrective `0 ms` preempt (`epoch++`) + immediate injection (`pi` `steer()` counterpart). */
-  steer(percept: TPercept, reason = "steer"): DuplexDeliverResult<TPercept> {
-    return this.deliver(percept, { mode: "interrupt", reason });
+  steer(
+    percept: TPercept,
+    reasonOrOpts: string | { reason?: string; preserveFollowUps?: boolean } = "steer"
+  ): DuplexDeliverResult<TPercept> {
+    if (typeof reasonOrOpts === "string") {
+      return this.deliver(percept, { mode: "interrupt", reason: reasonOrOpts });
+    }
+    return this.deliver(percept, {
+      mode: "interrupt",
+      reason: reasonOrOpts.reason ?? "steer",
+      preserveFollowUps: reasonOrOpts.preserveFollowUps,
+    });
   }
 
   /** Quiescent continuation queued until `S_out(t)` + in-flight effects settle (`pi` `followUp()` counterpart). */
@@ -2468,17 +2490,26 @@ export class DuplexBus<TPercept, TAction, TPreview = unknown> {
     return accepted;
   }
 
-  preempt(reason: string): CorePreemptEvent<TAction, TPreview> {
+  preempt(
+    reason: string,
+    opts?: { preserveFollowUps?: boolean }
+  ): CorePreemptEvent<TAction, TPreview, TPercept> {
     this.streamActive = false;
     this.awaitingTurn = false;
-    this.followUpQueue = [];
+    const discardedFollowUps = opts?.preserveFollowUps
+      ? []
+      : this.followUpQueue.map((q) => q.percept);
+    if (!opts?.preserveFollowUps) {
+      this.followUpQueue = [];
+    }
     const { previousEpoch, epoch } = this.kernel.advanceEpoch(reason);
     const cancelledUpdates = this.parser.cancelInFlight(reason, epoch);
-    const evt: CorePreemptEvent<TAction, TPreview> = {
+    const evt: CorePreemptEvent<TAction, TPreview, TPercept> = {
       epoch,
       previousEpoch,
       reason,
       cancelledUpdates,
+      discardedFollowUps,
     };
     const boundGen = this.kernel.generation;
     const ctxFactory = (extName: string) => this.createContext(epoch, boundGen, extName);

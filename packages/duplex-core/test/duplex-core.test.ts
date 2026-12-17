@@ -1104,8 +1104,43 @@ test("Domain 11 (Full-Duplex Intent Delivery Triad vs pi steer/followUp): coSpea
   const steerRes = bus.steer({ text: "steer: abort and click back" }, "user_correction");
   assert.equal(steerRes.epoch, 2);
   assert.equal(bus.diagnostics().followUpQueued, 0, "Stale follow-up cleared on steer preempt");
+  assert.deepEqual(
+    steerRes.discardedFollowUps?.map((p) => p.text),
+    ["stale follow-up that must die on steer"],
+    "Discarded follow-up payloads returned on default interrupt preempt (pi harness-v2 abort recovery parity)"
+  );
   assert.equal(ingested[ingested.length - 1]?.text, "steer: abort and click back");
   assert.equal(ingested[ingested.length - 1]?.epoch, 2);
+
+  // 5. `steer(..., { preserveFollowUps: true })` preserves queued follow-ups across a mid-mission course correction,
+  //    holding them across TTFT (`awaitingTurn === true`) and draining once the steered turn completes (`endTurn()`),
+  //    while hard `preempt()` discards and returns `discardedFollowUps`!
+  bus.feed("probe"); // partial line -> `!isQuiescent`
+  bus.followUp({ text: "follow-up: export PDF after Beijing correction" });
+  const preservedSteer = bus.steer(
+    { text: "steer: change branch to Beijing" },
+    { reason: "param_correction", preserveFollowUps: true }
+  );
+  assert.equal(preservedSteer.epoch, 3);
+  assert.equal(preservedSteer.discardedFollowUps?.length, 0);
+  assert.equal(bus.diagnostics().followUpQueued, 1, "preserveFollowUps retains queued follow-up across steer TTFT");
+  assert.equal(drainedFollowUps.length, 1, "Follow-up not prematurely drained before steered turn completes");
+  bus.feed("idle\n");
+  bus.flush();
+  assert.equal(bus.diagnostics().followUpQueued, 0);
+  assert.deepEqual(drainedFollowUps, [
+    "follow-up: verify total after completion",
+    "follow-up: export PDF after Beijing correction",
+  ]);
+
+  bus.feed("probe");
+  bus.followUp({ text: "aborted-mission-step" });
+  const abortEvt = bus.preempt("hard_stop");
+  assert.deepEqual(
+    abortEvt.discardedFollowUps?.map((p) => p.text),
+    ["aborted-mission-step"],
+    "Hard preempt() returns discardedFollowUps to caller"
+  );
 
   bus.dispose();
 });

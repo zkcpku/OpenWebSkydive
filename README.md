@@ -124,7 +124,13 @@ vllm serve Qwen/Qwen3-VL-4B-Instruct --port 8099
   <img src="./docs/assets/duplex-paradigm-zh.svg" width="100%" alt="半双工 ReAct 循环与全双工神经总线工程范式对比" />
 </div>
 
-围绕这一思想，本项目参照 `pi-mono`（`pi-agent-core` 与 `pi-coding-agent` 解耦）的分层结构，将浏览器运行时 **`DuplexAgent`** 直接构筑于零依赖领域无关双工微内核 **`@openskydive/duplex-core`**（`DuplexKernelEngine` + `DuplexBus` + `PrefixVerbStreamParser` + `defineCoreExtension`）之上（详见设计文档 **[docs/DUPLEX_AGENT_PARADIGM.md](./docs/DUPLEX_AGENT_PARADIGM.md)** | **[English](./docs/DUPLEX_AGENT_PARADIGM.en.md)**）：
+围绕这一思想，本项目参照 `pi-mono`（`pi-agent-core` 与 `pi-coding-agent` 解耦）的分层结构，将浏览器运行时 **`DuplexAgent`** 直接构筑于零依赖领域无关双工微内核 **`@openskydive/duplex-core`**（`DuplexKernelEngine` + `DuplexBus` + `PrefixVerbStreamParser` + `defineCoreExtension`）之上。完整设计理念、流程图与数学形式化证明见文档系列：
+
+- **[总纲：全双工神经总线设计哲学](./docs/DUPLEX_AGENT_PARADIGM.md)**（[English](./docs/DUPLEX_AGENT_PARADIGM.en.md)）
+- **[卷 01：形式化数学基础与不变量证明](./docs/01-FORMAL-FOUNDATIONS.md)**（流转导自动机坍缩、`TTFMA` 时延下界、换行前 Fitts 重叠定理、双维栅栏格 $(\varepsilon, g)$）
+- **[卷 02：谐波前缀流式 DSL 与零正则 O(1) 解析器](./docs/02-STREAMING-DSL-AND-PARSER.md)**（无空格谐波动词、分块同态不变性、动态 EBNF 掩码）
+- **[卷 03：全双工 Extension 宿主架构与时延契约](./docs/03-EXTENSION-ARCHITECTURE.md)**（对标 `pi` 原语映射、`.ts`/`.mjs` AST 虚拟模块、动作嬗变）
+- **[卷 04：因果纪元可观测性与跨领域全栈验证](./docs/04-OBSERVABILITY-AND-VERIFICATION.md)**（`DuplexSpanRecord`、机械臂/语音编程同构复用、四层验证金字塔）
 
 | 工程维度 | 半双工 ReAct 范式（如 `pi` Agent） | 全双工神经总线范式（`OpenWebSkydive DuplexAgent`） |
 | :--- | :--- | :--- |
@@ -209,7 +215,11 @@ await agent.destroy();
 OpenWebSkydive/
 ├── start.sh                 # 一键环境初始化、镜像探测、本地模型启动与浏览器挂载脚本
 ├── docs/
-│   └── DUPLEX_AGENT_PARADIGM.md         # 全双工 Agent 第一性原理与扩展机制设计规范
+│   ├── DUPLEX_AGENT_PARADIGM.md         # 全双工 Agent 第一性原理总纲（含中英文版）
+│   ├── 01-FORMAL-FOUNDATIONS.md         # 形式化自动机、TTFMA 下界与双维栅栏格数学证明
+│   ├── 02-STREAMING-DSL-AND-PARSER.md   # 谐波前缀流式 DSL 与零正则 O(1) 解析器规范
+│   ├── 03-EXTENSION-ARCHITECTURE.md     # 全双工 Extension 宿主架构与钩子时延契约
+│   └── 04-OBSERVABILITY-AND-VERIFICATION.md # 因果纪元 Span 可观测性与跨领域验证体系
 ├── examples/
 │   ├── duplex-paradigm-demo.mjs         # 全双工内核与插件机制可运行演示 (pnpm demo:duplex)
 │   └── extensions/                      # 单文件 .ts/.mjs DuplexExtension 示例（渐进激活、比价锚点、共览领航、黑匣子）

@@ -8,6 +8,16 @@
   <img src="./assets/duplex-paradigm-zh.svg" width="100%" alt="半双工 ReAct 循环与全双工神经总线工程范式对比" />
 </div>
 
+### 全双工 Agent 架构与形式化理论文档系列（Documentation Series）
+
+| 篇章 | 文档入口 | 核心内容与配图 |
+| :--- | :--- | :--- |
+| **总纲** | **[DUPLEX_AGENT_PARADIGM.md](./DUPLEX_AGENT_PARADIGM.md)**（当前文档） | 从 `pi` 半双工 ReAct 到全双工感觉—运动总线的第一性原理演进与单文件扩展示例 |
+| **卷 01** | **[01-FORMAL-FOUNDATIONS.md](./01-FORMAL-FOUNDATIONS.md)** | 流转导自动机坍缩命题、`TTFMA` 首动作时延下界、换行前 Fitts 流水线重叠定理、动作嬗变代数与双维单调栅栏格 $(\varepsilon, g)$ 无僵尸副作用证明（含 `formal-stream-lattice-zh.svg`） |
+| **卷 02** | **[02-STREAMING-DSL-AND-PARSER.md](./02-STREAMING-DSL-AND-PARSER.md)** | 无空格谐波短动词、34 指令分类表、100% 零正则 `O(1)` 增量自动机、任意字节 / `CRLF` / UTF-16 代理对分块同态性与动态 EBNF 合成（含 `dsl-parser-pipeline-zh.svg`） |
+| **卷 03** | **[03-EXTENSION-ARCHITECTURE.md](./03-EXTENSION-ARCHITECTURE.md)** | 对标 `pi` Extension Architecture：包分层、20 项原语映射表、AST 虚拟模块 `.ts`/`.mjs` 加载器、异步预演录制器与 Fail-Closed 阀门隔离契约（含 `extension-hooks-lifecycle-zh.svg`） |
+| **卷 04** | **[04-OBSERVABILITY-AND-VERIFICATION.md](./04-OBSERVABILITY-AND-VERIFICATION.md)** | 厂商中立因果纪元 `DuplexSpanRecord`（`preNewlineHeadStartMs`）、机械臂 / 语音编程 / 浏览器三领域内核同构性与四层验证金字塔 |
+
 ---
 
 ## 一、向 `pi` 致敬：半双工时代的第一性原理极简主义
