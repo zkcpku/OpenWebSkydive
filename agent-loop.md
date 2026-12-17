@@ -267,8 +267,25 @@ bus.flush();
 
 ---
 
+## 10. 从循环内核到完整 Agent 系统：七维全局对照
+
+把视野从单次 `queryLoop` 放大到完整的工程级 Agent（涵盖压缩漏斗、脚手架与工作流、文件系统记忆、链路火焰图、后台子任务、模型协同设计与多端宿主架构），半双工编码 Agent（如 Claude Code、OpenClaw `pi-mono`、Codex）与全双工 `OpenWebSkydive` 在七个模块上一一对应：
+
+| 全局模块 | 半双工 Code Agent 典型设计 | 全双工 `OpenWebSkydive` 对应设计 |
+| :--- | :--- | :--- |
+| **1. 多级上下文压缩与旁路调用** | **四级压缩漏斗**：超长工具输出落盘只留文件名（`persistToolResult`）-> `Snip/Collapse` -> `Microcompact`（清理旧工具结果，只留最近 N 条）-> `AutoCompact`（9 段结构化摘要，压缩后自动回挂最近已读文件、Plan 与已激活 Skill）；会话标题与批次摘要走旁路小模型。 | **帧级去重 + 单次投影 + 水位切窗**：输入侧 FNV-1a 静态画面去重；当帧 UI 锚点与时间戳走 `on("payload")` 单次投影（**用完即弃，天然免清理**）；超水位由 `ContextLedger` + `on("compact")` 切新窗，靠 `VFS` 跨窗保留核心笔记；语音识别与声调纠偏走本地快路径旁路。 |
+| **2. Scaffold（脚手架）与 Harness（工作流）** | 底座提供 `Skill / SlashCommand / Hook / Agent / Tool / Mode / Plugin` 六类声明式接口；上层垂直工作流（如自治实验闭环）用自定义工具加 `Stop` 钩子串成持续运行的 Harness。 | **`@openskydive/duplex-core` + `protocol` 作通用脚手架**：暴露 `registerVerb`、`registerCommand`、`registerFlag`、`setActiveVerbs`、`bus.on` 与 `bus.tap`；上层通过单文件 `.ts`/`.mjs` 扩展（热重载 `/reload`）与 YAML 工作流拼出比价、领航、表单自动化等垂直 Harness。 |
+| **3. 文件即真相（File-Centric Memory）** | 仓库根放精简目录地图 [`AGENTS.md`](../AGENTS.md) 指向 `docs/`；跨会话维护 `MEMORY.md` 索引与分类主题文件，靠回合末静默 Fork 子 Agent 或离线整理任务提纯记忆，不卡主对话。 | 仓库根同样采用 [`AGENTS.md`](../AGENTS.md) 地图索引；会话内用内存文件系统 **`VFS`**（如 `pins.md`）作跨窗口事实源，用 **`appendEntry`** JSONL 账本存扩展恢复状态（零 Token），重度整理放在 `isQuiescent` 空闲期或旁路完成。 |
+| **4. 可观测体系（OTel + Langfuse + Perfetto）** | OpenTelemetry 三支柱记录 `llm_request`、`tool.blocked_on_user`、`ttft_ms` 等 Span，接入 Langfuse/LangSmith，并导出 Perfetto JSON 在时间轴上看首包与采样耗时。 | `createCoreSpanExtension` 按 `epoch` 采集 5 类 `DuplexSpanRecord`（含换行前光标预移提前量 `preNewlineHeadStartMs` 与等待抵扣 `sleepCreditSavedMs`），内建 **`formatPerfettoTraceJson(spans)`** 直接生成 4 轨道 Chrome / [Perfetto](https://ui.perfetto.dev) 火焰图与 `epoch++` 竖线标记。 |
+| **5. 异步子任务与常驻在线模式** | 普通子 Agent 复用主 `query()` 循环并按表隔离上下文；一旦进入**常驻在线助手模式**，为防止同步子任务堵死主循环输入队列，必须强制所有子任务异步化（跑完经 `<task-notification>` 回推主循环）。 | **原生建立在全异步慢轨之上**：常驻助手碰到的“输入队列不能被阻塞”正是全双工的起点。慢动词默认 `executionMode: "parallel"` 后台并发运行，通过 `ctx.emitProgress` / `injectPercept` 回注观察流，并由 `(epoch, generation)` 自动挡住过期回包。 |
+| **6. 模型与 Harness 协同演进（Co-design）** | 在“纯自由文本（难解析）”与“过重死板 Schema（时机太晚）”之间找结构化甜点；随模型能力增强主动拆掉早期向量库拐杖，退回轻巧的 `grep` 与基础原语。 | **动作甜点选在 `4-6` Token 单行指令 + 按需 `EBNF` 语法**（兼顾流式提前量与小模型准确率）；并在 [`design.md`](../design.md) 中严格区分**补偿型部件**（门户锚点配额、声调纠偏，随端侧模型变强随时减薄）与**边界型部件**（密码页遮蔽、画面围栏、倒计时确认，永久保留）。 |
+| **7. `CLI + Server + SDK` 同构架构与屏幕操控** | 居中 `App Server / Engine` 通过标准协议同时驱动 CLI、桌面端、Web 与 IDE 插件；桌面 `Computer Use` 依赖点击穿透浮层与 `Esc` 全局急停热键。 | 四层同构：`duplex-core` (L0) + `protocol` `HostSessionCoordinator` (L1) 居中，同时驱动 **`omni-gateway`**（WebSocket 服务 / CLI / SDK / MCP，L2）与 **Chrome MV3 侧边栏插件**（Shadow DOM 穿透标注层 + 语音“停” / 双击 `Esc` `0 ms` `epoch++` 急停，L3）。 |
+
+---
+
 ## 延伸阅读
 
+- **仓库全局目录地图**：[`AGENTS.md`](../AGENTS.md)
 - **五章渐进式工程拆解**：[《全双工 Agent 设计手册》](./README.md)（[第一章：循环与五个原语](./01-from-turns-to-streams.md) · [第二章：观察空间与上下文](./02-observation-and-context.md) · [第三章：流式行指令](./03-streaming-actions.md) · [第四章：扩展系统](./04-extensions.md) · [第五章：可观测性与验收](./05-observability-and-eval.md)）
 - **架构红线与反模式清单**：[`design.md`](../design.md)
 - **微内核 API 与最小示例**：[`packages/duplex-core/README.md`](../packages/duplex-core/README.md)
