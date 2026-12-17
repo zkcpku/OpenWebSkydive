@@ -170,7 +170,7 @@ export default defineDuplexExtension((bus) => {
 
 ### 加载方式与在线热重载（原生 `.ts` 支持 + `pi /reload` 等价机制）
 
-1. **自动发现目录（对标 `~/.pi/agent/extensions` 与 `.pi/extensions`）**：将单文件 `*.ts`、`*.mjs`、`*.js`（或子目录 `*/index.ts`）放入全局 `~/.openskydive/extensions/` 或项目 `.openskydive/extensions/` 目录，网关启动时无需手工预编译即可零临时文件按序挂载。
+1. **确定性加载优先级与故障隔离自动发现（对标 `pi` `DefaultResourceLoader`）**：按 `SDK 内存扩展 -> CLI 显式 -e 路径 -> 项目 .openskydive/extensions/ -> 全局 ~/.openskydive/extensions/` 严格定序挂载（先挂载者赢得主名/短别名所有权并优先执行中间件链）；自动发现目录中的单文件故障会被隔离记录到 `loadErrors`，绝不拖垮网关启动或 `/reload`。
 2. **CLI 显式挂载（直接支持 `.ts` 与 `.mjs`）**：
    ```bash
    npx openskydive-gateway --port 8787 -e ./examples/extensions/deferred-verbs-extension.ts
