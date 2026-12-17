@@ -96,6 +96,10 @@ export interface GatewayServerHandle {
     timeoutMs?: number
   ) => Promise<{ diffMarkdown: string; nodeCount: number }>;
   submitPrompt: (text: string, sessionId?: string) => Promise<{ sessionId: string }>;
+  steer: (
+    text: string,
+    sessionId?: string
+  ) => Promise<{ sessionId: string; epoch: number }>;
   coSpeak: (
     text: string,
     sessionId?: string
@@ -400,7 +404,10 @@ export async function startOmniGatewayServer(
           return;
         }
 
-        if (req.method === "POST" && reqUrl.pathname === "/api/prompt") {
+        if (
+          req.method === "POST" &&
+          (reqUrl.pathname === "/api/prompt" || reqUrl.pathname === "/api/steer")
+        ) {
           const body = await readJsonBody(req);
           if (typeof body.text !== "string" || !body.text.trim()) {
             sendJson(res, 400, { ok: false, error: "Missing non-empty 'text' string" });
@@ -408,7 +415,11 @@ export async function startOmniGatewayServer(
           }
           const target = resolveSession(body.sessionId);
           await target.submitExternalPrompt(body.text);
-          sendJson(res, 200, { ok: true, sessionId: target.id });
+          sendJson(res, 200, {
+            ok: true,
+            sessionId: target.id,
+            epoch: target.getDiagnostics().epoch,
+          });
           return;
         }
 
@@ -570,6 +581,16 @@ export async function startOmniGatewayServer(
       const s = resolveSession(sessionId);
       await s.submitExternalPrompt(text);
       return { sessionId: s.id };
+    },
+    steer: async (text: string, sessionId?: string) => {
+      const hasTarget = Boolean(sessionId) || sessions.size > 0;
+      if (!hasTarget) {
+        const res = headlessKernel.steer(text);
+        return { sessionId: "headless", epoch: res.epoch };
+      }
+      const s = resolveSession(sessionId);
+      await s.submitExternalPrompt(text);
+      return { sessionId: s.id, epoch: s.getDiagnostics().epoch };
     },
     coSpeak: (text: string, sessionId?: string) => {
       const hasTarget = Boolean(sessionId) || sessions.size > 0;

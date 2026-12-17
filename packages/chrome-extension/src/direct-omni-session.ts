@@ -372,6 +372,36 @@ export class BrowserOmniRuntime {
       extensions: this.buildDirectExtensions(),
       onThinkingDelta: (delta) => this.onEvent({ type: "transcript.delta", role: "thinking", delta }),
       onMotorUpdates: (updates) => this.dispatchDirectUpdates(updates),
+      onCoSpeakDelivered: (percept) => {
+        if (
+          this.opts.mode !== "gateway-bridge" &&
+          percept.kind === "steering_text" &&
+          percept.text.trim()
+        ) {
+          const coText = percept.text;
+          this.onEvent({ type: "transcript.delta", role: "user", delta: coText });
+          this.ledger.appendText("user_text", coText);
+          const enriched = `${this.buildMetadataHeader()}\n\n[Co-speech continuation — keep current action stream intact]:\n${coText}`;
+          this.dispatchTextToDirectBackend(enriched, coText);
+        }
+      },
+      onSteerDelivered: (percept) => {
+        if (
+          this.opts.mode !== "gateway-bridge" &&
+          percept.kind === "steering_text" &&
+          percept.text.trim()
+        ) {
+          const steerText = percept.text;
+          this.turnStartWallMs = Date.now();
+          this.reportedTurnTtft = false;
+          this.timing.onUserSubmit(this.turnStartWallMs);
+          this.timing.onInputAccepted();
+          this.onEvent({ type: "transcript.delta", role: "user", delta: steerText });
+          this.ledger.appendText("user_text", steerText);
+          const enriched = `${this.buildMetadataHeader()}\n\nUser request:\n${steerText}`;
+          this.dispatchTextToDirectBackend(enriched, steerText);
+        }
+      },
       onFollowUpDrained: (percept) => {
         if (percept.kind === "steering_text" && percept.text.trim()) {
           this.turnStartWallMs = Date.now();
@@ -1249,11 +1279,14 @@ export class BrowserOmniRuntime {
     this.timing.onUserSubmit(this.turnStartWallMs);
     this.timing.onInputAccepted();
     const prevMut = this.vfs.mutationCount;
-    const steerRes = this.kernel.ingestPercept({
-      kind: "steering_text",
-      submissionId: `sub_${Date.now()}`,
-      text,
-    });
+    const steerRes = this.kernel.ingestPercept(
+      {
+        kind: "steering_text",
+        submissionId: `sub_${Date.now()}`,
+        text,
+      },
+      { deliveryMode: "interrupt" }
+    );
     if (this.vfs.mutationCount !== prevMut) this.emitVfsUpdate();
     if (!steerRes.accepted || !steerRes.percept || steerRes.percept.kind !== "steering_text") {
       this.onEvent({ type: "transcript.delta", role: "user", delta: text });
@@ -1272,22 +1305,9 @@ export class BrowserOmniRuntime {
   }
 
   coSpeakText(text: string): { accepted: boolean; epoch: number } {
-    if (this.opts.mode === "gateway-bridge") {
-      const prevMut = this.vfs.mutationCount;
-      const localRes = this.kernel.coSpeak(text);
-      if (this.vfs.mutationCount !== prevMut) this.emitVfsUpdate();
-      return { accepted: localRes.accepted, epoch: localRes.epoch };
-    }
     const prevMut = this.vfs.mutationCount;
     const res = this.kernel.coSpeak(text);
     if (this.vfs.mutationCount !== prevMut) this.emitVfsUpdate();
-    if (res.accepted && res.percept && res.percept.kind === "steering_text" && res.percept.text.trim()) {
-      const coText = res.percept.text;
-      this.onEvent({ type: "transcript.delta", role: "user", delta: coText });
-      this.ledger.appendText("user_text", coText);
-      const enriched = `${this.buildMetadataHeader()}\n\n[Co-speech continuation — keep current action stream intact]:\n${coText}`;
-      this.dispatchTextToDirectBackend(enriched, coText);
-    }
     return { accepted: res.accepted, epoch: res.epoch };
   }
 

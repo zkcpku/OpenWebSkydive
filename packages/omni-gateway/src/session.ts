@@ -193,6 +193,20 @@ export class SkydiveGatewaySession {
           this.pushProjectedTextTurn(enriched, "user", coText);
         }
       },
+      onSteerDelivered: (percept) => {
+        if (percept.kind === "steering_text" && percept.text.trim()) {
+          const steerText = percept.text;
+          this.turnStartWallMs = Date.now();
+          this.reportedTurnTtft = false;
+          this.kernel.timing.onUserSubmit(this.turnStartWallMs);
+          this.kernel.timing.onInputAccepted();
+          this.send({ type: "transcript.delta", role: "user", delta: steerText });
+          this.kernel.ledger.appendText("user_text", steerText);
+          this.checkAutoWindowCompaction();
+          const enriched = `${this.buildDynamicMetadataHeader()}\n\nUser request:\n${steerText}`;
+          this.pushProjectedTextTurn(enriched, "user", steerText);
+        }
+      },
       onFollowUpDrained: (percept) => {
         if (percept.kind === "steering_text" && percept.text.trim()) {
           this.turnStartWallMs = Date.now();
@@ -544,11 +558,14 @@ export class SkydiveGatewaySession {
         this.kernel.timing.onUserSubmit(this.turnStartWallMs);
         this.kernel.timing.onInputAccepted();
         const prevMut = this.kernel.vfs.mutationCount;
-        const steerRes = this.kernel.ingestPercept({
-          kind: "steering_text",
-          submissionId: evt.submissionId,
-          text: evt.text,
-        });
+        const steerRes = this.kernel.ingestPercept(
+          {
+            kind: "steering_text",
+            submissionId: evt.submissionId,
+            text: evt.text,
+          },
+          { deliveryMode: "interrupt" }
+        );
         if (this.kernel.vfs.mutationCount !== prevMut) this.broadcastVfsSnapshot();
         if (!steerRes.accepted || !steerRes.percept || steerRes.percept.kind !== "steering_text") {
           this.send({ type: "transcript.delta", role: "user", delta: evt.text });

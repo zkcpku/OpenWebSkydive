@@ -495,6 +495,7 @@ export interface DuplexAgentOptions {
   onThinkingDelta?: (delta: string) => void;
   onMotorUpdates?: (updates: CommandStreamUpdate[], epoch: number) => void;
   onCoSpeakDelivered?: (percept: DuplexPercept, epoch: number) => void;
+  onSteerDelivered?: (percept: DuplexPercept, epoch: number) => void;
   onFollowUpDrained?: (percept: DuplexPercept, epoch: number) => void;
   onTapError?: (channel: TapChannel, error: unknown, extensionName: string) => void;
   onExtensionError?: (hook: string, error: unknown, extensionName: string) => void;
@@ -1179,6 +1180,9 @@ export class DuplexAgent {
     if (mode === "interrupt") {
       this.preempt(opts?.reason ?? "steer");
       const res = this.ingestPercept(percept, { deliveryMode: "interrupt" });
+      if (res.accepted && res.percept !== null) {
+        this.opts.onSteerDelivered?.(res.percept, this.kernel.epoch);
+      }
       return {
         mode,
         accepted: res.accepted,

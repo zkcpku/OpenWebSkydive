@@ -1657,6 +1657,7 @@ export interface DuplexBusOptions<TPercept, TAction, TPreview = unknown> {
   extensions?: CoreExtension<TPercept, TAction, TPreview>[];
   onActionUpdates?: (updates: StreamActionUpdate<TAction, TPreview>[], epoch: number) => void;
   onCoSpeakDelivered?: (percept: TPercept, epoch: number) => void;
+  onSteerDelivered?: (percept: TPercept, epoch: number) => void;
   onFollowUpDrained?: (percept: TPercept, epoch: number) => void;
   onTapError?: (channel: CoreTapChannel, error: unknown, extensionName: string) => void;
   onExtensionError?: (hook: string, error: unknown, extensionName: string) => void;
@@ -2075,6 +2076,9 @@ export class DuplexBus<TPercept, TAction, TPreview = unknown> {
     if (mode === "interrupt") {
       this.preempt(opts?.reason ?? "steer");
       const res = this.ingest(percept, { deliveryMode: "interrupt" });
+      if (res.accepted && res.percept !== null) {
+        this.opts.onSteerDelivered?.(res.percept, this.kernel.epoch);
+      }
       return {
         mode,
         accepted: res.accepted,

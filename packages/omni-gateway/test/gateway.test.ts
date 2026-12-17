@@ -1588,6 +1588,22 @@ test("OmniGateway unified onPreempt transport bridge (spoken semantic barge-in +
        const bootProfile = String(bus.getFlag("profile"));
        await new Promise((r) => setTimeout(r, 5));
        bus.ui.setStatus("profile", bootProfile);
+       bus.onPercept((p: any, ctx: any) => {
+         if (p.kind === "steering_text") {
+           ctx.appendEntry("delivery-phase", { text: p.text, mode: ctx.deliveryMode });
+         }
+         return p;
+       });
+       bus.registerCommand("extsteer", {
+         handler: (args: string, ctx: any) => {
+           const res = ctx.steer(args.trim(), "ext_steer");
+           return "steered@" + String(res.epoch);
+         },
+       });
+       bus.registerCommand("phases", {
+         handler: (_args: string, ctx: any) =>
+           JSON.stringify(ctx.getEntries("delivery-phase").map((e: any) => ({ ext: e.extension, ...e.data }))),
+       });
        bus.onImpulse((imp: any) => {
          if (imp.update.op === "ready" && imp.update.rawLine?.includes("999,999")) {
            return { action: "block", reason: "valve_emergency_halt", preempt: true };
@@ -1795,6 +1811,43 @@ test("OmniGateway unified onPreempt transport bridge (spoken semantic barge-in +
       false,
       "Disabling /guide off immediately stops ephemeral wire projection without stale transcript pollution"
     );
+
+    // Verify `/co` command + `ctx.steer` (`onSteerDelivered`) + exact `ctx.deliveryMode` across all 3 Triad modes!
+    await gateway.executeCommand("/co 顺便记录税号");
+    assert.equal(
+      pushedTextTurns.some((t) => t.text.includes("顺便记录税号")),
+      true,
+      "/co slash command dispatches co-speech continuation upstream"
+    );
+    await gateway.steer("立即按金额降序排列");
+    await gateway.executeCommand("/extsteer 改为按时间升序");
+    assert.equal(
+      pushedTextTurns.some((t) => t.text.includes("改为按时间升序")),
+      true,
+      "ctx.steer inside extension command triggers onSteerDelivered upstream"
+    );
+    assert.equal(
+      interruptReasons.includes("ext_steer"),
+      true,
+      "ctx.steer inside extension command triggers 0ms upstream transport interrupt"
+    );
+
+    const phasesCmd = await gateway.executeCommand("/phases");
+    const phaseRows = JSON.parse(phasesCmd.output ?? "[]") as Array<{
+      ext: string;
+      text: string;
+      mode: string;
+    }>;
+    assert.equal(
+      phaseRows.every((r) => r.ext === "ext:async-flag"),
+      true,
+      "Async extension onPercept entries preserve exact ext:async-flag attribution"
+    );
+    assert.equal(phaseRows.find((r) => r.text === "顺便核对发票抬头")?.mode, "co-speech");
+    assert.equal(phaseRows.find((r) => r.text === "顺便记录税号")?.mode, "co-speech");
+    assert.equal(phaseRows.find((r) => r.text === "第一步核对报销总额")?.mode, "follow-up");
+    assert.equal(phaseRows.find((r) => r.text === "立即按金额降序排列")?.mode, "interrupt");
+    assert.equal(phaseRows.find((r) => r.text === "改为按时间升序")?.mode, "interrupt");
 
     ws.close();
   } finally {
