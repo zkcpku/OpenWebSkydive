@@ -17,6 +17,7 @@ import {
   handleMcpJsonRpcRequest,
   loadDuplexExtensions,
   parseMidsceneWorkflowYaml,
+  resolveAsyncExtension,
   startOmniGatewayServer,
 } from "../src/index.js";
 
@@ -1332,6 +1333,94 @@ test("Gateway session.bootstrap seeds pre-bootstrap media.video.frame through on
 
     assert.match(capturedPrompt, /upvote_post <postId>/);
     assert.equal(pushedFrames, 1);
+    client.close();
+  } finally {
+    await gateway.close();
+  }
+});
+
+test("OmniGateway stages ui/appendEntry/getEntries in async extensions, preserves /guide across session.bootstrap, and routes /api/verbs & motor_ack", async () => {
+  const motorAcks: number[] = [];
+  const asyncStagedExt = await resolveAsyncExtension(async (bus) => {
+    await new Promise((r) => setTimeout(r, 5));
+    bus.ui.setStatus("boot", "Async: OK");
+    bus.ui.notify("Async extension staged", "info");
+    bus.appendEntry("async-boot", { ready: true });
+    assert.equal(bus.ui.getStatuses().boot, "Async: OK");
+    assert.equal(bus.getEntries("async-boot").length, 1);
+    bus.tap("motor_ack", (ack) => {
+      motorAcks.push(ack.batchSeq);
+    });
+    bus.name("test:async-staged-full");
+  });
+
+  const gateway = await startOmniGatewayServer(0, "127.0.0.1", {
+    autoDiscoverExtensions: false,
+    extensions: [asyncStagedExt],
+  });
+  try {
+    const events: any[] = [];
+    const client = new WebSocket(gateway.url);
+    await new Promise<void>((resolve, reject) => {
+      client.once("open", () => resolve());
+      client.once("error", reject);
+    });
+    client.on("message", (raw) => events.push(JSON.parse(raw.toString())));
+
+    // Run `/guide strict` BEFORE `session.bootstrap` -> must survive `session.bootstrap`!
+    const preGuide = await gateway.executeCommand("/guide strict");
+    assert.equal(preGuide.handled, true);
+
+    client.send(
+      JSON.stringify({
+        type: "session.bootstrap",
+        config: {
+          provider: "mock",
+          viewportWidth: 1280,
+          viewportHeight: 800,
+          coordSpace: "pixel",
+        },
+      })
+    );
+    const deadline = Date.now() + 2000;
+    while (Date.now() < deadline && !events.some((e) => e.type === "session.created")) {
+      await new Promise((r) => setTimeout(r, 15));
+    }
+
+    // Verify `/api/extensions` reflects survived `/guide strict` + staged async status & entries
+    const extRes = await fetch(`http://127.0.0.1:${gateway.port}/api/extensions`);
+    const extJson = (await extRes.json()) as any;
+    assert.equal(extJson.statuses.guide, "Guide: STRICT");
+    assert.equal(extJson.statuses.boot, "Async: OK");
+    assert.deepEqual(extJson.activeVerbs, ["move", "scroll", "draw", "say", "idle", "pin"]);
+    assert.ok(extJson.entryCount >= 2);
+
+    // Update active verbs via `POST /api/verbs`
+    const verbsRes = await fetch(`http://127.0.0.1:${gateway.port}/api/verbs`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ verbs: null }),
+    });
+    const verbsJson = (await verbsRes.json()) as any;
+    assert.equal(verbsJson.ok, true);
+    assert.equal(verbsJson.activeVerbs, null);
+
+    // Send `computer.command.results` -> triggers proprioceptive `motor_ack` tap & increments `motorBatchesAcked`
+    client.send(
+      JSON.stringify({
+        type: "computer.command.results",
+        batchSeq: 42,
+        completedLines: ["move 400,300", "click 400,300"],
+        heldModifiers: [],
+        executionMs: 11,
+        sleepCreditSavedMs: 90,
+      })
+    );
+    await new Promise((r) => setTimeout(r, 30));
+    assert.deepEqual(motorAcks, [42]);
+    const summary = gateway.listSessions()[0];
+    assert.equal(summary.duplexKernel?.motorBatchesAcked, 1);
+
     client.close();
   } finally {
     await gateway.close();

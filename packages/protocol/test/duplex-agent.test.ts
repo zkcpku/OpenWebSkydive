@@ -10,6 +10,7 @@ import {
   frameDedupeExtension,
   guardianValveExtension,
   parseDslLine,
+  type DuplexMotorAck,
   type DuplexPercept,
   type PreemptEvent,
   type VerbExecutionResult,
@@ -1127,13 +1128,63 @@ test("DuplexAgent supports event-sourced coPilotGuideExtension replay across /re
   assert.ok(!agent.diagnostics().vfsDigest.includes("guide-mode"));
   assert.equal(agent.getEntries("guide-mode").length, 1);
 
-  // Export JSONL & import into a fresh DuplexAgent before mounting `coPilotGuideExtension` -> replays STRICT mode!
+  // Export JSONL & restore directly via `initialEntriesJsonl` on constructor mount -> replays STRICT mode in 0 extra reloads!
   const jsonl = agent.exportEntriesJsonl();
-  const restored = new DuplexAgent();
-  restored.importEntriesJsonl(jsonl);
-  restored.use(coPilotGuideExtension());
+  const motorAckEvents: DuplexMotorAck[] = [];
+  const wildcardChannels: string[] = [];
+  const restored = new DuplexAgent({
+    initialEntriesJsonl: jsonl,
+    extensions: [
+      coPilotGuideExtension(),
+      defineDuplexExtension((bus) => {
+        bus.name("ext:alias-first");
+        bus.registerVerb({
+          verb: "stash",
+          aliases: ["st"],
+          syntax: "stash <val>",
+          parse: (rawArgs) => (rawArgs ? { params: { owner: "first", val: rawArgs.trim() } } : null),
+        });
+        bus.tap("motor_ack", (ack) => motorAckEvents.push(ack));
+        bus.tap("*", (evt) => wildcardChannels.push(evt.channel));
+      }),
+      defineDuplexExtension((bus) => {
+        bus.name("ext:alias-second");
+        bus.registerVerb({
+          verb: "store",
+          aliases: ["st", "sr"],
+          syntax: "store <val>",
+          parse: (rawArgs) => (rawArgs ? { params: { owner: "second", val: rawArgs.trim() } } : null),
+        });
+      }),
+    ],
+  });
   assert.deepEqual(restored.getActiveVerbs(), ["move", "scroll", "draw", "say", "idle", "pin"]);
   assert.equal(restored.diagnostics().statuses.guide, "Guide: STRICT");
+  assert.deepEqual(restored.diagnostics().verbConflicts, [
+    { verb: "st", winner: "ext:alias-first", ignored: "ext:alias-second" },
+  ]);
+
+  // Unmask verbs and verify `"st"` stayed bound to `"stash"` while `"sr"` bound to `"store"`
+  restored.setActiveVerbs(null);
+  const aliasRes = restored.feedTokens("st alpha\nsr beta\n");
+  const readyCmds = aliasRes.updates.filter((u) => u.op === "ready").map((u) => u.command);
+  assert.equal(readyCmds[0]?.kind === "custom" ? readyCmds[0].verb : "", "stash");
+  assert.equal(readyCmds[1]?.kind === "custom" ? readyCmds[1].verb : "", "store");
+
+  // Proprioceptive `ackMotorBatch` delivers physical CDP receipt to `tap("motor_ack")` and `tap("*")`
+  restored.ackMotorBatch({
+    batchSeq: 7,
+    completedLines: ["move 320,240", "click 320,240"],
+    executionMs: 9,
+    sleepCreditSavedMs: 120,
+    skippedStaleCount: 0,
+  });
+  await new Promise((r) => setTimeout(r, 15));
+  assert.equal(restored.diagnostics().motorBatchesAcked, 1);
+  assert.equal(motorAckEvents.length, 1);
+  assert.equal(motorAckEvents[0].batchSeq, 7);
+  assert.equal(motorAckEvents[0].sleepCreditSavedMs, 120);
+  assert.ok(wildcardChannels.includes("motor_ack"));
 
   agent.dispose();
   restored.dispose();

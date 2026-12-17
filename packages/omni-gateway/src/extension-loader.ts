@@ -204,15 +204,29 @@ export async function resolveAsyncExtension(ext: AsyncDuplexExtension): Promise<
     return ext as DuplexExtension;
   }
   const steps: Array<(liveBus: any) => void> = [];
+  let stagedName = ext.name || "async-ext";
   let activeVerbsSnapshot: string[] | null = null;
+  const stagedStatuses = new Map<string, string>();
+  const stagedEntries: Array<{
+    id: string;
+    customType: string;
+    data: any;
+    extension: string;
+    epoch: number;
+    generation: number;
+    ts: number;
+  }> = [];
+  let stagedEntrySeq = 0;
   const knownProviders = new Set<string>([
     "vllm-omni-duplex",
+    "dashscope-omni",
     "gemini-live",
     "openai-compat-sse",
     "mock",
   ]);
   const stagingBus: Record<string, any> = {
     name: (n: string) => {
+      if (n.trim()) stagedName = n.trim();
       steps.push((b) => b.name(n));
     },
     events: {
@@ -232,6 +246,50 @@ export async function resolveAsyncExtension(ext: AsyncDuplexExtension): Promise<
       emit: (event: string, payload?: unknown) => {
         steps.push((b) => b.events.emit(event, payload));
       },
+    },
+    ui: {
+      hasUI: false,
+      notify: (message: string, level: "info" | "warning" | "error" = "info") => {
+        steps.push((b) => b.ui?.notify?.(message, level));
+      },
+      setStatus: (key: string, text: string | undefined) => {
+        const cleanKey = key.trim();
+        if (cleanKey) {
+          if (text === undefined || text === "") stagedStatuses.delete(cleanKey);
+          else stagedStatuses.set(cleanKey, text);
+        }
+        steps.push((b) => b.ui?.setStatus?.(key, text));
+      },
+      getStatuses: () => {
+        const out: Record<string, string> = {};
+        for (const [k, v] of stagedStatuses.entries()) out[k] = v;
+        return out;
+      },
+    },
+    appendEntry: <TData = unknown>(customType: string, data: TData) => {
+      const cleanType = customType.trim();
+      if (!cleanType) {
+        throw new Error("Duplex appendEntry requires a non-empty customType.");
+      }
+      const entry = {
+        id: `staged_${++stagedEntrySeq}`,
+        customType: cleanType,
+        data,
+        extension: stagedName,
+        epoch: 1,
+        generation: 1,
+        ts: Date.now(),
+      };
+      stagedEntries.push(entry);
+      steps.push((b) => b.appendEntry?.(cleanType, data));
+      return entry;
+    },
+    getEntries: (customType?: string) => {
+      const filterType = customType?.trim();
+      const matched = filterType
+        ? stagedEntries.filter((e) => e.customType === filterType)
+        : stagedEntries;
+      return matched.map((e) => ({ ...e, extension: stagedName }));
     },
     onPercept: (filter: any) => {
       steps.push((b) => b.onPercept(filter));

@@ -48,4 +48,17 @@ export default defineDuplexExtension((bus) => {
       ctx
     );
   });
+
+  bus.tap("motor_ack", async (ack, ctx) => {
+    await record(
+      {
+        event: "motor_ack",
+        batchSeq: ack.batchSeq,
+        completedCount: ack.completedLines.length,
+        executionMs: ack.executionMs,
+        sleepCreditSavedMs: ack.sleepCreditSavedMs,
+      },
+      ctx
+    );
+  });
 });

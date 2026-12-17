@@ -1,7 +1,6 @@
 import {
   CoSpeechClauseDetector,
   DuplexAgent,
-  SKYDIVE_DSL_EBNF_GRAMMAR,
   buildNackRecoveryPrompt,
   coPilotGuideExtension,
   defineDuplexExtension,
@@ -302,7 +301,11 @@ export class BrowserOmniRuntime {
     ];
   }
 
-  private createDirectKernel(vpW: number, vpH: number): DuplexAgent {
+  private createDirectKernel(
+    vpW: number,
+    vpH: number,
+    initialEntriesJsonl?: string
+  ): DuplexAgent {
     const kernel = new DuplexAgent({
       idPrefix: "act",
       coordSpace: this.opts.coordSpace,
@@ -313,6 +316,7 @@ export class BrowserOmniRuntime {
       reasoningEffort: this.opts.reasoningEffort,
       customInstructions: this.opts.customInstructions,
       ui: this.opts.ui,
+      initialEntriesJsonl,
       extensions: this.buildDirectExtensions(),
       onThinkingDelta: (delta) => this.onEvent({ type: "transcript.delta", role: "thinking", delta }),
       onMotorUpdates: (updates) => this.dispatchDirectUpdates(updates),
@@ -337,9 +341,18 @@ export class BrowserOmniRuntime {
     const vpW = this.latestFrame?.width ?? viewportWidth;
     const vpH = this.latestFrame?.height ?? viewportHeight;
 
-    // Initialize zero-Node-dep DuplexAgent kernel for Direct Browser Mode
+    // Initialize zero-Node-dep DuplexAgent kernel for Direct Browser Mode while preserving pre-start journal/VFS/activeVerbs
+    const prevEntriesJsonl = this.kernel.exportEntriesJsonl();
+    const prevVfsFiles = this.kernel.vfs.list();
+    const prevActiveVerbs = this.kernel.getActiveVerbs();
     this.kernel.dispose();
-    this.kernel = this.createDirectKernel(vpW, vpH);
+    this.kernel = this.createDirectKernel(vpW, vpH, prevEntriesJsonl || undefined);
+    for (const vf of prevVfsFiles) {
+      this.kernel.vfs.write(vf.path, vf.content);
+    }
+    if (this.kernel.getActiveVerbs() === null && prevActiveVerbs !== null) {
+      this.kernel.setActiveVerbs(prevActiveVerbs);
+    }
     if (this.latestFrame) {
       this.kernel.ingestPercept({
         kind: "frame",
@@ -1200,6 +1213,15 @@ export class BrowserOmniRuntime {
       executionMs: res.executionMs,
       sleepCreditSavedMs: res.sleepCreditSavedMs,
     });
+    this.kernel.ackMotorBatch({
+      batchSeq: res.batchSeq,
+      completedLines: res.completedLines,
+      executionMs: res.executionMs,
+      sleepCreditSavedMs: res.sleepCreditSavedMs,
+      skippedStaleCount: res.skippedStaleCount,
+      heldModifiers: res.heldModifiers,
+      cursor: res.cursor,
+    });
     if (this.opts.mode === "gateway-bridge") {
       this.sendGateway({
         type: "computer.command.results",
@@ -1482,7 +1504,7 @@ export class BrowserOmniRuntime {
             ? { chat_template_kwargs: { enable_thinking: false } }
             : {}),
           ...(this.opts.strictGrammar && !isStrictCloudOpenAi
-            ? { guided_grammar: SKYDIVE_DSL_EBNF_GRAMMAR }
+            ? { guided_grammar: this.kernel.buildEbnfGrammar() }
             : {}),
         }),
         signal: ac.signal,

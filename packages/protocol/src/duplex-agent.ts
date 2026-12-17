@@ -170,6 +170,21 @@ export interface VerbExecutionResult {
   error?: string;
 }
 
+/**
+ * Proprioceptive actuation receipt emitted when physical motor commands finish executing
+ * on the target environment (e.g. Chrome CDP `computer.command.results`).
+ */
+export interface DuplexMotorAck {
+  batchSeq: number;
+  epoch: number;
+  completedLines: string[];
+  executionMs: number;
+  sleepCreditSavedMs: number;
+  skippedStaleCount?: number;
+  heldModifiers?: string[];
+  cursor?: Point2D;
+}
+
 export interface DuplexVerbResultEvent {
   verb: string;
   commandId: string;
@@ -292,6 +307,7 @@ export interface TapEventMap {
   impulse: DuplexImpulse;
   preempt: PreemptEvent;
   verb_result: VerbExecutionResult;
+  motor_ack: DuplexMotorAck;
 }
 
 export type TapChannel = keyof TapEventMap;
@@ -302,12 +318,12 @@ export type WildcardTapEvent = {
 export type StreamTap<K extends TapChannel = TapChannel> = (
   payload: TapEventMap[K],
   ctx: DuplexHookContext
-) => void | Promise<void>;
+) => unknown;
 
 export interface DuplexTapFn {
   (
     channel: "*",
-    observer: (event: WildcardTapEvent, ctx: DuplexHookContext) => void | Promise<void>
+    observer: (event: WildcardTapEvent, ctx: DuplexHookContext) => unknown
   ): void;
   <K extends TapChannel>(channel: K, observer: StreamTap<K>): void;
 }
@@ -354,7 +370,7 @@ export interface DuplexExtensionAPI {
    * Return modified string to transform feedback, `null` to suppress injection, or `undefined` to keep unchanged.
    */
   onVerbResult: (mutator: VerbResultMutator) => void;
-  /** Detached zero-backpressure side-channel observer (`"*"` | `percept` | `impulse` | `preempt` | `verb_result`). */
+  /** Detached zero-backpressure side-channel observer (`"*"` | `percept` | `impulse` | `preempt` | `verb_result` | `motor_ack`). */
   tap: DuplexTapFn;
   /** Register a 1-line streaming DSL verb into the O(1) parser, system prompt, and EBNF grammar. */
   registerVerb: <TParams extends object = Record<string, unknown>>(
@@ -401,6 +417,8 @@ export interface DuplexAgentOptions {
   customInstructions?: string;
   ledgerOptions?: { maxWindowTokens?: number; contextResetPercent?: number };
   extensions?: DuplexExtension[];
+  /** Optional JSONL-serialized event-sourced journal entries loaded before extensions mount (`pi --continue` counterpart). */
+  initialEntriesJsonl?: string;
   /** Optional mode-specific UI bindings (e.g. Chrome MV3 SidePanel notifications & status indicators). */
   ui?: DuplexUIBindings;
   /** Optional host-level extension bindings (e.g. `OmniGateway` `registerProvider` / `unregisterProvider`). */
@@ -442,6 +460,7 @@ export interface DuplexDiagnostics {
   extensionErrors: number;
   errorsByExtension: Record<string, number>;
   entryCount: number;
+  motorBatchesAcked: number;
   statuses: Record<string, string>;
   vfsDigest: string;
   windowId: number;
@@ -490,6 +509,7 @@ export class DuplexAgent {
   }> = [];
   private verbSequentialTails = new Map<string, Promise<void>>();
   private macroSeq = 0;
+  private motorAckCount = 0;
 
   constructor(opts: DuplexAgentOptions = {}) {
     this.opts = {
@@ -502,6 +522,7 @@ export class DuplexAgent {
     };
     this.kernel = new DuplexKernelEngine({
       ui: this.opts.ui,
+      initialEntriesJsonl: this.opts.initialEntriesJsonl,
       onTapError: (channel, err, extName) =>
         this.opts.onTapError?.(channel as TapChannel, err, extName),
       onExtensionError: (hook, err, extName) =>
@@ -583,6 +604,21 @@ export class DuplexAgent {
     return this.kernel.importEntriesJsonl(jsonl);
   }
 
+  /**
+   * Records proprioceptive actuation completion from the physical motor executor
+   * (`computer.command.results`) onto `events` and detached `tap("motor_ack")` observers (`0 ms` stall).
+   */
+  ackMotorBatch(ack: Omit<DuplexMotorAck, "epoch">): DuplexMotorAck {
+    const fullAck: DuplexMotorAck = {
+      ...ack,
+      epoch: this.kernel.epoch,
+    };
+    this.motorAckCount += 1;
+    this.events.emit("motor:batch_executed", fullAck);
+    this.kernel.emitTap("motor_ack", fullAck, this.createHookContext(this.kernel.epoch));
+    return fullAck;
+  }
+
   private mountVerbSpec(
     spec: DuplexVerbSpec<any>,
     owner: { name: string },
@@ -598,18 +634,29 @@ export class DuplexAgent {
       this.verbConflicts.push({ verb: key, winner: existingOwner, ignored: owner });
       return;
     }
-    this.verbOwners.set(key, owner);
-    this.primaryCustomVerbs.set(key, spec);
-    this.customVerbs.set(key, spec);
+    const acceptedAliases: string[] = [];
     if (spec.aliases) {
       for (const alias of spec.aliases) {
         const cleanAlias = alias.trim().toLowerCase();
-        if (cleanAlias && !/\s/.test(cleanAlias)) {
-          this.customVerbs.set(cleanAlias, spec);
+        if (!cleanAlias || /\s/.test(cleanAlias) || cleanAlias === key) continue;
+        const aliasOwner = this.verbOwners.get(cleanAlias);
+        if (!isRuntimeUpdate && aliasOwner && aliasOwner !== owner) {
+          this.verbConflicts.push({ verb: cleanAlias, winner: aliasOwner, ignored: owner });
+          continue;
         }
+        this.verbOwners.set(cleanAlias, owner);
+        acceptedAliases.push(alias.trim());
       }
     }
-    this.parser.registerVerb(spec);
+    const effectiveSpec: DuplexVerbSpec<any> =
+      spec.aliases !== undefined ? { ...spec, aliases: acceptedAliases } : spec;
+    this.verbOwners.set(key, owner);
+    this.primaryCustomVerbs.set(key, effectiveSpec);
+    this.customVerbs.set(key, effectiveSpec);
+    for (const cleanAlias of acceptedAliases) {
+      this.customVerbs.set(cleanAlias.toLowerCase(), effectiveSpec);
+    }
+    this.parser.registerVerb(effectiveSpec);
     if (isRuntimeUpdate) {
       this.events.emit("verbs:registered", { verb: key });
     }
@@ -1458,6 +1505,7 @@ export class DuplexAgent {
       extensionErrors: k.extensionErrors,
       errorsByExtension: k.errorsByExtension,
       entryCount: k.entryCount,
+      motorBatchesAcked: this.motorAckCount,
       statuses: k.statuses,
       vfsDigest: this.vfs.snapshotDigest(),
       windowId: this.ledger.windowId,

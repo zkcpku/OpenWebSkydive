@@ -16,6 +16,7 @@ import { performance } from "node:perf_hooks";
 import { fileURLToPath } from "node:url";
 import {
   DuplexAgent,
+  coPilotGuideExtension,
   createStandardDuplexExtensions,
   defineDuplexExtension,
   parseDslLine,
@@ -192,6 +193,37 @@ async function main() {
   console.log(
     `[5. Causal Epoch & Tap Isolation] Voice barge-in advanced epoch ${prevEpoch} -> ${diag.epoch}; ` +
       `isolated tap errors=${diag.tapErrors} (0 ms token stall); extensions=[${diag.extensions.join(", ")}]`
+  );
+
+  // 6. Event-sourced `appendEntry` + `initialEntriesJsonl` session restore + proprioceptive `motor_ack`
+  agent.use(coPilotGuideExtension());
+  await agent.executeCommand("/guide strict");
+  const savedJournal = agent.exportEntriesJsonl();
+
+  const motorAcks = [];
+  const restoredAgent = new DuplexAgent({
+    initialEntriesJsonl: savedJournal,
+    extensions: [
+      coPilotGuideExtension(),
+      defineDuplexExtension((bus) => {
+        bus.name("user:proprioception-probe");
+        bus.tap("motor_ack", (ack) => {
+          motorAcks.push(`${ack.completedLines.length} lines in ${ack.executionMs}ms`);
+        });
+      }),
+    ],
+  });
+  restoredAgent.ackMotorBatch({
+    batchSeq: 1,
+    completedLines: ["m512,384", "c420,310"],
+    executionMs: 6,
+    sleepCreditSavedMs: 180,
+  });
+  await new Promise((r) => setTimeout(r, 5));
+  const rDiag = restoredAgent.diagnostics();
+  console.log(
+    `[6. Event-Sourced Restore & Proprioceptive MotorAck] Restored statuses=${JSON.stringify(rDiag.statuses)} ` +
+      `activeVerbs=[${rDiag.activeVerbs?.join(", ")}] (0 prompt tokens) | motor_ack=${motorAcks[0]}`
   );
 }
 

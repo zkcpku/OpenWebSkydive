@@ -146,7 +146,8 @@ export class SkydiveGatewaySession {
     coordSpace: "pixel" | "norm1000",
     viewportWidth: number,
     viewportHeight: number,
-    instantTyping: boolean
+    instantTyping: boolean,
+    initialEntriesJsonl?: string
   ): DuplexAgent {
     const kernel = new DuplexAgent({
       idPrefix: "act",
@@ -157,6 +158,7 @@ export class SkydiveGatewaySession {
       cursorPreset: this.config?.cursorPreset,
       reasoningEffort: this.config?.reasoningEffort,
       customInstructions: this.config?.customInstructions,
+      initialEntriesJsonl,
       extensions: this.buildCoreExtensions(),
       extensionHostBindings: this.hostOpts.extensionHostBindings,
       onThinkingDelta: (delta: string) => {
@@ -188,6 +190,11 @@ export class SkydiveGatewaySession {
       this.kernel.buildSystemPrompt(),
       this.kernel.buildEbnfGrammar()
     );
+    return this.kernel.diagnostics();
+  }
+
+  setActiveVerbs(verbs: readonly string[] | null): DuplexDiagnostics {
+    this.kernel.setActiveVerbs(verbs);
     return this.kernel.diagnostics();
   }
 
@@ -266,13 +273,23 @@ export class SkydiveGatewaySession {
         this.sessionStartWallMs = Date.now();
         const coordSpace = evt.config.coordSpace ?? "pixel";
 
+        const prevEntriesJsonl = this.kernel.exportEntriesJsonl();
+        const prevVfsFiles = this.kernel.vfs.list();
+        const prevActiveVerbs = this.kernel.getActiveVerbs();
         this.kernel.dispose();
         this.kernel = this.createKernel(
           coordSpace,
           evt.config.viewportWidth,
           evt.config.viewportHeight,
-          evt.config.instantTyping !== false
+          evt.config.instantTyping !== false,
+          prevEntriesJsonl || undefined
         );
+        for (const vf of prevVfsFiles) {
+          this.kernel.vfs.write(vf.path, vf.content);
+        }
+        if (this.kernel.getActiveVerbs() === null && prevActiveVerbs !== null) {
+          this.kernel.setActiveVerbs(prevActiveVerbs);
+        }
         if (this.latestFrame) {
           this.kernel.ingestPercept({
             kind: "frame",
@@ -472,6 +489,14 @@ export class SkydiveGatewaySession {
           readyToStartMs: 1,
           executionMs: evt.executionMs,
           sleepCreditSavedMs: evt.sleepCreditSavedMs,
+        });
+        this.kernel.ackMotorBatch({
+          batchSeq: evt.batchSeq,
+          completedLines: evt.completedLines,
+          executionMs: evt.executionMs,
+          sleepCreditSavedMs: evt.sleepCreditSavedMs,
+          heldModifiers: evt.heldModifiers,
+          cursor: evt.cursor,
         });
         if (evt.completedLines.length > 0) {
           this.recentConfirmedLines.push(...evt.completedLines);

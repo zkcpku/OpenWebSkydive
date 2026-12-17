@@ -820,14 +820,66 @@ test("Domain 9 (pi Source Scope, Verb Precedence, Event-Sourced Journal & Mode U
   const cmdOut = await bus.executeCommand("/count");
   assert.equal(cmdOut.output, "count=2");
 
-  // Export & import JSONL into a brand-new bus instance -> deterministic event-sourced restore!
+  // Export & import JSONL into a brand-new bus instance via `initialEntriesJsonl` -> deterministic event-sourced restore on constructor mount!
   const jsonl = bus.exportEntriesJsonl();
-  const restoredBus = new DuplexBus<Percept, Action>();
-  assert.equal(restoredBus.importEntriesJsonl(jsonl), 2);
-  restoredBus.use(extFirst);
+  const restoredBus = new DuplexBus<Percept, Action>({
+    initialEntriesJsonl: jsonl,
+    extensions: [extFirst],
+  });
   assert.equal((await restoredBus.executeCommand("/count")).output, "count=2");
+  // Next appended entry ID stays strictly monotonic past imported `entry_2`
+  const nextEntry = restoredBus.appendEntry("mark-count", { count: 3, last: "item-3" });
+  assert.equal(nextEntry.id, "entry_3");
 
   bus.dispose();
   restoredBus.dispose();
+});
+
+test("DuplexBus enforces alias-aware first-mounted verb conflict precedence without clobbering earlier aliases", () => {
+  type Percept = { kind: "msg"; text: string };
+  type Action = { kind: string; owner: string; arg: string };
+
+  const extPin = defineCoreExtension<Percept, Action>((bus) => {
+    bus.name("ext:pin-owner");
+    bus.registerVerb({
+      verb: "pin",
+      aliases: ["p"],
+      syntax: "pin <arg>",
+      parse: (rawArgs) => ({ action: { kind: "pin", owner: "pin-owner", arg: rawArgs.trim() } }),
+    });
+  });
+
+  const extPoke = defineCoreExtension<Percept, Action>((bus) => {
+    bus.name("ext:poke-contender");
+    bus.registerVerb({
+      verb: "poke",
+      aliases: ["p", "pk"],
+      syntax: "poke <arg>",
+      parse: (rawArgs) => ({ action: { kind: "poke", owner: "poke-contender", arg: rawArgs.trim() } }),
+    });
+  });
+
+  const extDirectP = defineCoreExtension<Percept, Action>((bus) => {
+    bus.name("ext:direct-p");
+    bus.registerVerb({
+      verb: "p",
+      syntax: "p <arg>",
+      parse: (rawArgs) => ({ action: { kind: "p", owner: "direct-p", arg: rawArgs.trim() } }),
+    });
+  });
+
+  const bus = new DuplexBus<Percept, Action>({ extensions: [extPin, extPoke, extDirectP] });
+  const diag = bus.diagnostics();
+  assert.deepEqual(diag.verbConflicts, [
+    { verb: "p", winner: "ext:pin-owner", ignored: "ext:poke-contender" },
+    { verb: "p", winner: "ext:pin-owner", ignored: "ext:direct-p" },
+  ]);
+
+  const parsed = bus.feed("p item-a\npk item-b\npoke item-c\n").filter((u) => u.op === "ready");
+  assert.equal(parsed.length, 3);
+  assert.deepEqual(parsed[0].action, { kind: "pin", owner: "pin-owner", arg: "item-a" });
+  assert.deepEqual(parsed[1].action, { kind: "poke", owner: "poke-contender", arg: "item-b" });
+  assert.deepEqual(parsed[2].action, { kind: "poke", owner: "poke-contender", arg: "item-c" });
+  bus.dispose();
 });
 

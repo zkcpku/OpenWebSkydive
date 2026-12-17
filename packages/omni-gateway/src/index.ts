@@ -75,6 +75,7 @@ export interface GatewayServerHandle {
     loadedPaths: string[];
     updatedSessions: number;
   }>;
+  setActiveVerbs: (verbs: readonly string[] | null, sessionId?: string) => DuplexDiagnostics;
   listSessions: () => BridgeSessionSummary[];
   dispatchDsl: (dslScript: string, sessionId?: string) => { sessionId: string; readyCount: number };
   dispatchDslAndWait: (
@@ -287,9 +288,40 @@ export async function startOmniGatewayServer(
             loadedExtensions: activeDiag.extensions,
             commands: activeDiag.commands,
             customVerbs: activeDiag.customVerbs,
+            verbConflicts: activeDiag.verbConflicts,
             activeVerbs: activeDiag.activeVerbs,
+            statuses: activeDiag.statuses,
+            entryCount: activeDiag.entryCount,
+            motorBatchesAcked: activeDiag.motorBatchesAcked,
             providers: listProviders(),
             activeSessions: sessions.size,
+          });
+          return;
+        }
+
+        if (req.method === "POST" && reqUrl.pathname === "/api/verbs") {
+          const body = await readJsonBody(req);
+          const nextVerbs: string[] | null =
+            body.verbs === null
+              ? null
+              : Array.isArray(body.verbs)
+              ? body.verbs.map((v: unknown) => String(v).trim()).filter(Boolean)
+              : (() => {
+                  throw new Error("Expected 'verbs' to be string[] or null");
+                })();
+          const hasTarget = Boolean(body.sessionId) || sessions.size > 0;
+          const targetSession = hasTarget ? resolveSession(body.sessionId) : null;
+          if (!body.sessionId) {
+            headlessKernel.setActiveVerbs(nextVerbs);
+          }
+          const diag = targetSession
+            ? targetSession.setActiveVerbs(nextVerbs)
+            : headlessKernel.diagnostics();
+          sendJson(res, 200, {
+            ok: true,
+            sessionId: targetSession ? targetSession.id : "headless",
+            activeVerbs: diag.activeVerbs,
+            customVerbs: diag.customVerbs,
           });
           return;
         }
@@ -423,6 +455,15 @@ export async function startOmniGatewayServer(
     unregisterProvider: (name: string) => sdkProviders.delete(name.trim().toLowerCase()),
     listProviders,
     reloadExtensions: reloadAllExtensions,
+    setActiveVerbs: (verbs: readonly string[] | null, sessionId?: string) => {
+      if (!sessionId) {
+        headlessKernel.setActiveVerbs(verbs);
+      }
+      if (sessionId || sessions.size > 0) {
+        return resolveSession(sessionId).setActiveVerbs(verbs);
+      }
+      return headlessKernel.diagnostics();
+    },
     listSessions: () => Array.from(sessions.values()).map((s) => s.getSummary()),
     dispatchDsl: (dslScript: string, sessionId?: string) => {
       const s = resolveSession(sessionId);
@@ -483,6 +524,7 @@ export {
   bargeInReflexExtension,
   guardianValveExtension,
   workspaceStateExtension,
+  coPilotGuideExtension,
 } from "@openskydive/protocol";
 export * from "./extension-loader.js";
 export * from "./session.js";

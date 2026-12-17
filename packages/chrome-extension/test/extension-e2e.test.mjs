@@ -404,27 +404,34 @@ test("Real Chromium MV3 Extension E2E: CDP Screencast, 9-step AXTree inspect, Du
       ];
     };
 
-    const cancelCountBefore = vllmEvents.filter((e) => e.type === "response.cancel").length;
+    await playgroundPage.bringToFront();
     await panelPage.evaluate(() =>
       window.__OPENSKYDIVE_PANEL_API__.submitPromptText("慢动作测试中途打断")
     );
     await playgroundPage.waitForTimeout(300);
+    const cancelCountBefore = vllmEvents.filter((e) => e.type === "response.cancel").length;
 
     // Human presses Escape twice rapidly!
+    await playgroundPage.bringToFront();
     await playgroundPage.keyboard.press("Escape");
-    await playgroundPage.waitForTimeout(80);
+    await playgroundPage.waitForTimeout(60);
     await playgroundPage.keyboard.press("Escape");
-    await playgroundPage.waitForTimeout(500);
+
+    let nackFeedback = undefined;
+    const nackDeadline = Date.now() + 2500;
+    while (Date.now() < nackDeadline && !nackFeedback) {
+      nackFeedback = vllmEvents.find((e) => {
+        const txt =
+          e.text ??
+          e.item?.content?.map((c) => c.text || "").join("\n") ??
+          "";
+        return txt.includes("NACK user-input");
+      });
+      if (!nackFeedback) await playgroundPage.waitForTimeout(50);
+    }
 
     const cancelCountAfter = vllmEvents.filter((e) => e.type === "response.cancel").length;
     assert.ok(cancelCountAfter > cancelCountBefore, "vLLM-Omni received response.cancel on human NACK");
-    const nackFeedback = vllmEvents.find((e) => {
-      const txt =
-        e.text ??
-        e.item?.content?.map((c) => c.text || "").join("\n") ??
-        "";
-      return txt.includes("NACK user-input");
-    });
     assert.ok(nackFeedback, "Causal NACK recovery prompt + fresh picture injected back to Omni model");
     assert.equal(
       await playgroundPage.locator("#expenseTitle").inputValue(),
@@ -1248,6 +1255,8 @@ test("Real Chromium MV3 Extension E2E: CDP Screencast, 9-step AXTree inspect, Du
       await api.submitPromptText("/verbs all");
       const restoredVerbs = api.getActiveVerbs();
       await api.submitPromptText("/audit_status");
+      const statusDomBeforeReload =
+        document.getElementById("timing-ext-statuses")?.textContent ?? "";
       await api.submitPromptText("/extensions");
       await api.submitPromptText("/reload");
       const afterReloadDiag = api.getDuplexDiagnostics();
@@ -1256,6 +1265,7 @@ test("Real Chromium MV3 Extension E2E: CDP Screencast, 9-step AXTree inspect, Du
         mountedDiag,
         maskedVerbs,
         restoredVerbs,
+        statusDomBeforeReload,
         afterReloadDiag,
         chatText,
       };
@@ -1266,6 +1276,15 @@ test("Real Chromium MV3 Extension E2E: CDP Screencast, 9-step AXTree inspect, Du
     );
     assert.deepEqual(sidepanelDuplexCheck.maskedVerbs, ["move", "click", "flag", "idle"]);
     assert.equal(sidepanelDuplexCheck.restoredVerbs, null);
+    assert.match(
+      sidepanelDuplexCheck.statusDomBeforeReload,
+      /audit: Audit: READY/,
+      "SidePanel Timing HUD live-rendered extension ctx.ui.setStatus badge"
+    );
+    assert.ok(
+      sidepanelDuplexCheck.afterReloadDiag.motorBatchesAcked > 0,
+      "BrowserOmniRuntime recorded proprioceptive motor_ack batches from real Chrome CDP execution"
+    );
     assert.ok(
       sidepanelDuplexCheck.afterReloadDiag.generation > sidepanelDuplexCheck.mountedDiag.generation,
       "/reload incremented DuplexKernelEngine mount generation without dropping session"

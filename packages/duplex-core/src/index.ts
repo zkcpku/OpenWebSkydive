@@ -236,14 +236,14 @@ export interface CoreTapObserverFn<TPercept, TAction, TPreview = unknown> {
     observer: (
       event: CoreWildcardTapEvent<CoreTapMap<TPercept, TAction, TPreview>>,
       ctx: CoreBusContext<TPercept, TAction, TPreview>
-    ) => void | Promise<void>
+    ) => unknown
   ): void;
   <K extends CoreTapChannel>(
     channel: K,
     observer: (
       payload: CoreTapMap<TPercept, TAction, TPreview>[K],
       ctx: CoreBusContext<TPercept, TAction, TPreview>
-    ) => void | Promise<void>
+    ) => unknown
   ): void;
 }
 
@@ -629,6 +629,8 @@ export class PrefixVerbStreamParser<TAction, TPreview = unknown> {
 
 export interface DuplexKernelEngineOptions {
   ui?: DuplexUIBindings;
+  /** Optional JSONL-serialized event-sourced journal entries loaded before extensions mount (`pi --continue` counterpart). */
+  initialEntriesJsonl?: string;
   onTapError?: (channel: string, error: unknown, extensionName: string) => void;
   onExtensionError?: (hook: string, error: unknown, extensionName: string) => void;
 }
@@ -756,6 +758,9 @@ export class DuplexKernelEngine<
         }
       },
     };
+    if (opts.initialEntriesJsonl?.trim()) {
+      this.importEntriesJsonl(opts.initialEntriesJsonl);
+    }
   }
 
   private subscribeEvent(
@@ -875,6 +880,12 @@ export class DuplexKernelEngine<
       const parsed = JSON.parse(trimmed) as DuplexJournalEntry<any>;
       if (parsed && typeof parsed.customType === "string" && parsed.customType.trim()) {
         this.entrySeq += 1;
+        if (typeof parsed.id === "string" && parsed.id.startsWith("entry_")) {
+          const idNum = Number(parsed.id.slice(6));
+          if (Number.isFinite(idNum) && idNum > this.entrySeq) {
+            this.entrySeq = idNum;
+          }
+        }
         this.journalEntries.push({
           id: parsed.id || `entry_${this.entrySeq}`,
           customType: parsed.customType.trim(),
@@ -1308,6 +1319,8 @@ export interface DuplexBusOptions<TPercept, TAction, TPreview = unknown> {
   basePrompt?: string;
   baseEbnf?: string;
   ui?: DuplexUIBindings;
+  /** Optional JSONL-serialized event-sourced journal entries loaded before extensions mount (`pi --continue` counterpart). */
+  initialEntriesJsonl?: string;
   extensions?: CoreExtension<TPercept, TAction, TPreview>[];
   onActionUpdates?: (updates: StreamActionUpdate<TAction, TPreview>[], epoch: number) => void;
   onTapError?: (channel: CoreTapChannel, error: unknown, extensionName: string) => void;
@@ -1351,6 +1364,7 @@ export class DuplexBus<TPercept, TAction, TPreview = unknown> {
     this.opts = opts;
     this.kernel = new DuplexKernelEngine({
       ui: opts.ui,
+      initialEntriesJsonl: opts.initialEntriesJsonl,
       onTapError: (ch, err, ext) => opts.onTapError?.(ch as CoreTapChannel, err, ext),
       onExtensionError: opts.onExtensionError,
     });
@@ -1416,9 +1430,25 @@ export class DuplexBus<TPercept, TAction, TPreview = unknown> {
       this.verbConflicts.push({ verb: key, winner: existingOwner, ignored: owner });
       return;
     }
+    const acceptedAliases: string[] = [];
+    if (spec.aliases) {
+      for (const rawAlias of spec.aliases) {
+        const aliasKey = rawAlias.trim().toLowerCase();
+        if (!aliasKey || aliasKey === key) continue;
+        const aliasOwner = this.verbOwners.get(aliasKey);
+        if (!isRuntimeUpdate && aliasOwner && aliasOwner !== owner) {
+          this.verbConflicts.push({ verb: aliasKey, winner: aliasOwner, ignored: owner });
+          continue;
+        }
+        this.verbOwners.set(aliasKey, owner);
+        acceptedAliases.push(rawAlias.trim());
+      }
+    }
+    const effectiveSpec: CoreVerbSpec<TAction, TPercept, TPreview, any> =
+      spec.aliases !== undefined ? { ...spec, aliases: acceptedAliases } : spec;
     this.verbOwners.set(key, owner);
-    this.verbSpecs.set(key, spec);
-    this.parser.registerVerb(spec);
+    this.verbSpecs.set(key, effectiveSpec);
+    this.parser.registerVerb(effectiveSpec);
     if (isRuntimeUpdate) {
       this.events.emit("verbs:registered", { verb: key });
     }

@@ -618,42 +618,56 @@ async function loadSettings(): Promise<void> {
 
 let mountedUserExtensions: DuplexExtension[] = [];
 
-function renderTimingPane(t: AVASTimingSnapshot): void {
-  latestTiming = t;
+function renderTimingPane(t?: AVASTimingSnapshot | null): void {
+  const snap = t ?? latestTiming ?? runtime?.getTimingSnapshot() ?? null;
+  if (t) latestTiming = t;
   const diag = runtime?.getDuplexDiagnostics();
+  const statusEntries = diag ? Object.entries(diag.statuses) : [];
+  const statusTextLine =
+    statusEntries.length > 0
+      ? statusEntries.map(([k, v]) => `${escapeHtml(k)}: ${escapeHtml(v)}`).join(" · ")
+      : "—";
+  const conflictNote =
+    diag && diag.verbConflicts.length > 0 ? ` (${diag.verbConflicts.length} conflict)` : "";
   const duplexSection = diag
     ? `
     <div class="timing-group" id="timing-duplex-bus">
       <div class="timing-group-title">④ Duplex Kernel Bus (S_in ∥ S_out)</div>
       <div class="timing-row"><span>Epoch / Gen / Batch</span><strong>#${diag.epoch} · g${diag.generation} · b${diag.batchSeq}</strong></div>
       <div class="timing-row"><span>Active Extensions</span><strong>${diag.extensions.length}</strong></div>
-      <div class="timing-row"><span>Custom DSL Verbs</span><strong>${diag.customVerbs.length > 0 ? diag.customVerbs.join(", ") : "—"}</strong></div>
-      <div class="timing-row"><span>Active Verb Mask</span><strong>${diag.activeVerbs ? diag.activeVerbs.join(", ") : "all"}</strong></div>
+      <div class="timing-row"><span>Extension Statuses</span><strong id="timing-ext-statuses">${statusTextLine}</strong></div>
+      <div class="timing-row"><span>Custom DSL Verbs</span><strong>${diag.customVerbs.length > 0 ? escapeHtml(diag.customVerbs.join(", ")) : "—"}${conflictNote}</strong></div>
+      <div class="timing-row"><span>Active Verb Mask</span><strong>${diag.activeVerbs ? escapeHtml(diag.activeVerbs.join(", ")) : "all"}</strong></div>
+      <div class="timing-row"><span>Journal / Motor Acks</span><strong>${diag.entryCount} / ${diag.motorBatchesAcked}</strong></div>
       <div class="timing-row"><span>Impulse Valve (mean / max)</span><strong>${diag.meanValveUs.toFixed(1)} / ${diag.maxValveUs.toFixed(1)} µs</strong></div>
       <div class="timing-row"><span>Isolated Faults (Tap / Hook)</span><strong>${diag.tapErrors} / ${diag.extensionErrors}</strong></div>
     </div>`
     : "";
+  if (!snap) {
+    if (duplexSection) paneTiming.innerHTML = duplexSection;
+    return;
+  }
   paneTiming.innerHTML = `
     <div class="timing-group">
       <div class="timing-group-title">① User Input → First Action</div>
-      <div class="timing-row"><span>submit → accepted</span><strong>${t.submitToAcceptedMs} ms</strong></div>
-      <div class="timing-row"><span>accepted → speculative begin</span><strong>${t.acceptedToFirstActionMs} ms</strong></div>
-      <div class="timing-row"><span>submit → first ready</span><strong>${t.submitToReadyMs} ms</strong></div>
+      <div class="timing-row"><span>submit → accepted</span><strong>${snap.submitToAcceptedMs} ms</strong></div>
+      <div class="timing-row"><span>accepted → speculative begin</span><strong>${snap.acceptedToFirstActionMs} ms</strong></div>
+      <div class="timing-row"><span>submit → first ready</span><strong>${snap.submitToReadyMs} ms</strong></div>
     </div>
     <div class="timing-group">
       <div class="timing-group-title">② Media &amp; Inference Engine</div>
-      <div class="timing-row"><span>Engine TTFT</span><strong>${t.ttftMs} ms</strong></div>
-      <div class="timing-row"><span>Mean Inter-Token (TBT)</span><strong>${t.meanTbtMs} ms</strong></div>
-      <div class="timing-row"><span>Static ViT Frames Deduped</span><strong>${t.staticFramesDeduped}/${t.framesCaptured} (${t.frameDedupePercent}%)</strong></div>
-      <div class="timing-row"><span>Speculative Overlap Saved</span><strong>${t.speculativeOverlapSavedMs} ms</strong></div>
+      <div class="timing-row"><span>Engine TTFT</span><strong>${snap.ttftMs} ms</strong></div>
+      <div class="timing-row"><span>Mean Inter-Token (TBT)</span><strong>${snap.meanTbtMs} ms</strong></div>
+      <div class="timing-row"><span>Static ViT Frames Deduped</span><strong>${snap.staticFramesDeduped}/${snap.framesCaptured} (${snap.frameDedupePercent}%)</strong></div>
+      <div class="timing-row"><span>Speculative Overlap Saved</span><strong>${snap.speculativeOverlapSavedMs} ms</strong></div>
     </div>
     <div class="timing-group">
       <div class="timing-group-title">③ Capture → Local Execution</div>
-      <div class="timing-row"><span>capture → ready</span><strong>${t.captureToReadyMs} ms</strong></div>
-      <div class="timing-row"><span>ready → start (actor queue)</span><strong>${t.readyToStartMs} ms</strong></div>
-      <div class="timing-row"><span>last batch execution</span><strong>${t.executionMs} ms</strong></div>
-      <div class="timing-row"><span>sleepCredit saved</span><strong>${t.sleepCreditSavedMs} ms</strong></div>
-      <div class="timing-row"><span>Peak Action Throughput</span><strong>${t.peakActionsPerMin} / min</strong></div>
+      <div class="timing-row"><span>capture → ready</span><strong>${snap.captureToReadyMs} ms</strong></div>
+      <div class="timing-row"><span>ready → start (actor queue)</span><strong>${snap.readyToStartMs} ms</strong></div>
+      <div class="timing-row"><span>last batch execution</span><strong>${snap.executionMs} ms</strong></div>
+      <div class="timing-row"><span>sleepCredit saved</span><strong>${snap.sleepCreditSavedMs} ms</strong></div>
+      <div class="timing-row"><span>Peak Action Throughput</span><strong>${snap.peakActionsPerMin} / min</strong></div>
     </div>${duplexSection}
   `;
 }
@@ -880,7 +894,7 @@ async function connectSession(): Promise<void> {
           appendDslLog(`${prefix}[${extensionName}] ${message}`, level === "error" ? "cancelled" : "ready");
         },
         onStatusChange: () => {
-          if (latestTiming) renderTimingPane(latestTiming);
+          renderTimingPane();
         },
       },
     },
@@ -1040,6 +1054,52 @@ async function handleSlashCommand(cmdLine: string): Promise<boolean> {
 
   if (cmd === "/verbs") {
     const arg = cmdLine.trim().slice(cmdRaw.length).trim();
+    if (modeSelect.value === "gateway-bridge") {
+      const httpBase = deriveGatewayHttpBase(gatewayInput.value);
+      if (httpBase) {
+        try {
+          if (!arg) {
+            const resp = await fetch(`${httpBase}/api/extensions`);
+            if (resp.ok) {
+              const gw = (await resp.json()) as {
+                activeVerbs?: string[] | null;
+                customVerbs?: string[];
+              };
+              const activeDesc = gw.activeVerbs ? gw.activeVerbs.join(", ") : "all (unmasked)";
+              const msg = `[DuplexBus /verbs] gateway activeVerbs=[${activeDesc}] | customVerbs=[${(gw.customVerbs ?? []).join(", ") || "none"}]`;
+              appendChatLog("system", msg);
+              appendDslLog(msg, "ready");
+              return true;
+            }
+          } else {
+            const lowerGwArg = arg.toLowerCase();
+            const gwNextVerbs =
+              lowerGwArg === "all" || lowerGwArg === "*" || lowerGwArg === "reset"
+                ? null
+                : arg
+                    .split(/[\s,]+/)
+                    .map((v) => v.trim())
+                    .filter(Boolean);
+            const resp = await fetch(`${httpBase}/api/verbs`, {
+              method: "POST",
+              headers: { "content-type": "application/json" },
+              body: JSON.stringify({ verbs: gwNextVerbs }),
+            });
+            if (resp.ok) {
+              const gw = (await resp.json()) as { activeVerbs?: string[] | null };
+              runtime?.setActiveVerbs(gwNextVerbs);
+              renderTimingPane();
+              const msg = `[DuplexBus /verbs] Updated gateway activeVerbs=[${gw.activeVerbs ? gw.activeVerbs.join(", ") : "all"}]`;
+              appendChatLog("system", msg);
+              appendDslLog(msg, "ready");
+              return true;
+            }
+          }
+        } catch {
+          // Fall back to local runtime if bridge lacks /api/verbs
+        }
+      }
+    }
     if (!runtime) {
       const msg = "[DuplexBus /verbs] Connect a session first to inspect or update active DSL verbs.";
       appendChatLog("system", msg);
@@ -1063,6 +1123,7 @@ async function handleSlashCommand(cmdLine: string): Promise<boolean> {
             .map((v) => v.trim())
             .filter(Boolean);
     const diag = runtime.setActiveVerbs(nextVerbs);
+    renderTimingPane();
     const msg = `[DuplexBus /verbs] Updated activeVerbs=[${diag.activeVerbs ? diag.activeVerbs.join(", ") : "all"}]`;
     appendChatLog("system", msg);
     appendDslLog(msg, "ready");
@@ -1075,8 +1136,13 @@ async function handleSlashCommand(cmdLine: string): Promise<boolean> {
       ? localDiag.commands.map((c) => `/${c}`).join(", ")
       : "—";
     const activeVerbsDesc = localDiag?.activeVerbs ? localDiag.activeVerbs.join(",") : "all";
+    const statusSummary = localDiag
+      ? Object.entries(localDiag.statuses)
+          .map(([k, v]) => `${k}=${v}`)
+          .join(",")
+      : "";
     let msg = localDiag
-      ? `[DuplexBus epoch=#${localDiag.epoch} gen=#${localDiag.generation}] extensions=[${localDiag.extensions.join(", ")}] verbs=[${localDiag.customVerbs.join(", ") || "core-33"}] activeVerbs=[${activeVerbsDesc}] commands=[${cmdList}] valves=${localDiag.valveCalls} (mean=${localDiag.meanValveUs}µs, max=${localDiag.maxValveUs}µs) tapErrors=${localDiag.tapErrors} extErrors=${localDiag.extensionErrors}`
+      ? `[DuplexBus epoch=#${localDiag.epoch} gen=#${localDiag.generation}] extensions=[${localDiag.extensions.join(", ")}] verbs=[${localDiag.customVerbs.join(", ") || "core-33"}] activeVerbs=[${activeVerbsDesc}] commands=[${cmdList}] entries=${localDiag.entryCount} motorAcks=${localDiag.motorBatchesAcked}${statusSummary ? ` statuses=[${statusSummary}]` : ""} valves=${localDiag.valveCalls} (mean=${localDiag.meanValveUs}µs, max=${localDiag.maxValveUs}µs) tapErrors=${localDiag.tapErrors} extErrors=${localDiag.extensionErrors}`
       : "[DuplexBus] Session not connected yet.";
     if (modeSelect.value === "gateway-bridge") {
       const httpBase = deriveGatewayHttpBase(gatewayInput.value);
@@ -1099,7 +1165,7 @@ async function handleSlashCommand(cmdLine: string): Promise<boolean> {
 
   if (cmd === "/reload") {
     const localDiag = runtime?.reloadExtensions(mountedUserExtensions) ?? null;
-    if (latestTiming) renderTimingPane(latestTiming);
+    renderTimingPane();
     let gwNote = "";
     if (modeSelect.value === "gateway-bridge") {
       const httpBase = deriveGatewayHttpBase(gatewayInput.value);
@@ -1157,7 +1223,7 @@ async function handleSlashCommand(cmdLine: string): Promise<boolean> {
   if (runtime) {
     const localRes = await runtime.executeCommand(cmdLine);
     if (localRes.handled) {
-      if (latestTiming) renderTimingPane(latestTiming);
+      renderTimingPane();
       const text = `[/${localRes.name}] ${localRes.output ?? "OK"}`;
       appendChatLog("system", text);
       appendDslLog(text, "ready");
@@ -1236,13 +1302,13 @@ chrome.runtime.onMessage.addListener((msg) => {
   useExtension: (ext: DuplexExtension) => {
     mountedUserExtensions.push(ext);
     const diag = runtime?.useExtension(ext) ?? null;
-    if (latestTiming) renderTimingPane(latestTiming);
+    renderTimingPane();
     return diag;
   },
   reloadExtensions: (exts: DuplexExtension[]) => {
     mountedUserExtensions = [...exts];
     const diag = runtime?.reloadExtensions(exts) ?? null;
-    if (latestTiming) renderTimingPane(latestTiming);
+    renderTimingPane();
     return diag;
   },
   setActiveVerbs: (verbs: readonly string[] | null) => runtime?.setActiveVerbs(verbs) ?? null,
