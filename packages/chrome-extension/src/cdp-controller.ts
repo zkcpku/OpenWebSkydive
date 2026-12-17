@@ -120,6 +120,7 @@ export class CdpTabController {
   private heldButtons = new Set<"left" | "right" | "middle">();
   private prevPrunedAx: PrunedAXNode | null = null;
   private pendingConfirms = new Map<string, (approved: boolean) => void>();
+  private pendingSleepWaiters = new Set<() => void>();
   private executionEpoch = 0;
   private lastActionWallMs = 0;
   private parentOpenerTabId: number | null = null;
@@ -995,6 +996,7 @@ export class CdpTabController {
     this.executionEpoch += 1;
     void this.releaseAllHeldInputs();
     this.cancelPendingConfirms();
+    this.cancelPendingSleeps();
 
     this.emitToPanel({
       type: "panel.humanNack",
@@ -1018,6 +1020,7 @@ export class CdpTabController {
     this.executionEpoch += 1;
     void this.releaseAllHeldInputs();
     this.cancelPendingConfirms();
+    this.cancelPendingSleeps();
   }
 
   private cancelPendingConfirms(): void {
@@ -1026,6 +1029,31 @@ export class CdpTabController {
       resolve(false);
     }
     this.pendingConfirms.clear();
+  }
+
+  private cancelPendingSleeps(): void {
+    for (const wake of this.pendingSleepWaiters) {
+      wake();
+    }
+    this.pendingSleepWaiters.clear();
+  }
+
+  private sleepInterruptible(ms: number, epoch: number): Promise<void> {
+    if (ms <= 0 || epoch !== this.executionEpoch) {
+      return Promise.resolve();
+    }
+    return new Promise<void>((resolve) => {
+      let settled = false;
+      const finish = () => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        this.pendingSleepWaiters.delete(finish);
+        resolve();
+      };
+      const timer = setTimeout(finish, ms);
+      this.pendingSleepWaiters.add(finish);
+    });
   }
 
   /**
@@ -1261,7 +1289,7 @@ export class CdpTabController {
 
         this.sendOverlay({ type: "overlay.aiLease", scope: "pointer", target: dest, durationMs: dur + 120 });
         this.sendOverlay({ type: "overlay.cursorMove", x: dest.x, y: dest.y, durationMs: dur });
-        if (dur > 0) await new Promise((r) => setTimeout(r, dur));
+        if (dur > 0) await this.sleepInterruptible(dur, epoch);
         if (epoch !== this.executionEpoch) return 0;
 
         this.cursorCss = dest;
@@ -1875,7 +1903,7 @@ export class CdpTabController {
           Date.now()
         );
         if (remainingMs > 0) {
-          await new Promise((r) => setTimeout(r, remainingMs));
+          await this.sleepInterruptible(remainingMs, epoch);
         }
         return creditAppliedMs;
       }
@@ -1884,7 +1912,7 @@ export class CdpTabController {
         const targetWallMs = this.sessionStartMonoMs + cmd.monotonicSec * 1000;
         const waitMs = Math.max(0, Math.min(10_000, targetWallMs - Date.now()));
         if (waitMs > 0) {
-          await new Promise((r) => setTimeout(r, waitMs));
+          await this.sleepInterruptible(waitMs, epoch);
         }
         return 0;
       }
