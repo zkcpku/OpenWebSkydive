@@ -30,7 +30,7 @@ export interface GatewayExtensionAPI extends DuplexExtensionAPI {
 }
 
 export function defineGatewayExtension(
-  ext: (bus: GatewayExtensionAPI) => void | (() => void)
+  ext: (bus: GatewayExtensionAPI) => void | (() => void) | Promise<void | (() => void)>
 ): DuplexExtension {
   return ext as unknown as DuplexExtension;
 }

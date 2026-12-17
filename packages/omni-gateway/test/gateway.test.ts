@@ -1110,8 +1110,140 @@ test("Pluggable Full-Duplex Provider Extension (`registerProvider` + `/reload` l
   }
 });
 
+test("Async TypeScript extension factory (`export default async function(bus)`): stages startup discovery & hot-reloads cleanly", async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "openskydive-async-ts-ext-"));
+  const extFile = path.join(tmpDir, "async-discovery-ext.ts");
 
+  const writeAsyncTsExt = (providerTag: string) => {
+    fs.writeFileSync(
+      extFile,
+      `import { defineGatewayExtension } from "@openskydive/omni-gateway";
 
+export default defineGatewayExtension(async (bus) => {
+  // Simulate async remote capability/config discovery before session mount (pi async factory parity)
+  const discoveredTag: string = await new Promise((resolve) =>
+    setTimeout(() => resolve(${JSON.stringify(providerTag)}), 15)
+  );
 
+  let latestCallbacks: any = null;
+  const seenFeedback: string[] = [];
 
+  bus.name(\`async-ts:\${discoveredTag}\`);
+  bus.registerProvider(discoveredTag, () => ({
+    async connect(_cfg, _prompt, callbacks) {
+      latestCallbacks = callbacks;
+      return {
+        model: \`model-\${discoveredTag}\`,
+        nativeFullDuplex: true,
+        videoInterleaved: true,
+      };
+    },
+    pushVideoFrame() {},
+    pushAudioChunk() {},
+    commitAudio() {},
+    pushTextTurn(text: string) {
+      seenFeedback.push(text);
+      if (text.includes("run probe")) {
+        latestCallbacks?.onTokenDelta("probe_api secret_key_42\\n");
+        latestCallbacks?.onTurnCompleted();
+      }
+    },
+    interrupt() {},
+    async close() {},
+  }));
+
+  bus.registerVerb<{ token: string }>({
+    verb: "probe_api",
+    syntax: "probe_api <token>",
+    parse: (rawArgs: string) => ({ params: { token: rawArgs.trim() } }),
+    async execute(params) {
+      return \`tag=\${discoveredTag};key=\${params.token}\`;
+    },
+  });
+
+  bus.onVerbResult((evt) => {
+    if (evt.output) {
+      return evt.output.replace(/secret_key_\\d+/g, "[MASKED]");
+    }
+  });
+
+  bus.registerCommand("feedback_log", {
+    handler: () => seenFeedback.join(" || "),
+  });
+});
+`,
+      "utf8"
+    );
+  };
+
+  writeAsyncTsExt("stepfun-duplex-v1");
+  const gateway = await startOmniGatewayServer(0, "127.0.0.1", {
+    cwd: tmpDir,
+    autoDiscoverExtensions: false,
+    extensionPaths: [extFile],
+  });
+
+  try {
+    assert.ok(gateway.listProviders().includes("stepfun-duplex-v1"));
+
+    const events: any[] = [];
+    const client = new WebSocket(gateway.url);
+    await new Promise<void>((resolve, reject) => {
+      client.once("open", () => resolve());
+      client.once("error", reject);
+    });
+    client.on("message", (raw) => events.push(JSON.parse(raw.toString())));
+
+    client.send(
+      JSON.stringify({
+        type: "session.bootstrap",
+        config: {
+          provider: "stepfun-duplex-v1",
+          viewportWidth: 1280,
+          viewportHeight: 800,
+          coordSpace: "pixel",
+        },
+      })
+    );
+
+    const deadline = Date.now() + 2000;
+    while (Date.now() < deadline && !events.some((e) => e.type === "session.created")) {
+      await new Promise((r) => setTimeout(r, 15));
+    }
+    assert.equal(events.find((e) => e.type === "session.created")?.model, "model-stepfun-duplex-v1");
+
+    client.send(
+      JSON.stringify({
+        type: "input.text.steering",
+        submissionId: "sub_async_1",
+        text: "run probe",
+      })
+    );
+    await new Promise((r) => setTimeout(r, 80));
+
+    // Verify `onVerbResult` masked `secret_key_42` before feedback reached upstream provider!
+    const cmdResp = await fetch(`http://127.0.0.1:${gateway.port}/api/commands`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ command: "/feedback_log" }),
+    });
+    const cmdJson = (await cmdResp.json()) as { output?: string };
+    assert.match(cmdJson.output ?? "", /tag=stepfun-duplex-v1;key=\[MASKED\]/);
+    assert.ok(!(cmdJson.output ?? "").includes("secret_key_42"));
+
+    client.close();
+
+    // Update async .ts extension on disk and hot-reload via HTTP `/api/extensions/reload`!
+    writeAsyncTsExt("stepfun-duplex-v2");
+    const reloadResp = await fetch(`http://127.0.0.1:${gateway.port}/api/extensions/reload`, {
+      method: "POST",
+    });
+    assert.equal(reloadResp.status, 200);
+    assert.ok(gateway.listProviders().includes("stepfun-duplex-v2"));
+    assert.ok(!gateway.listProviders().includes("stepfun-duplex-v1"));
+  } finally {
+    await gateway.close();
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
 

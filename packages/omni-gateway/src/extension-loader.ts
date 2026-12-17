@@ -3,7 +3,7 @@ import * as nodeModule from "node:module";
 import os from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
-import type { DuplexExtension } from "@openskydive/protocol";
+import type { AsyncDuplexExtension, DuplexExtension } from "@openskydive/protocol";
 
 export interface LoadExtensionsOptions {
   cwd?: string;
@@ -109,6 +109,9 @@ function resolveRelativeExtensionImport(baseDir: string, spec: string): string |
 }
 
 function resolveBareSpecifierToUrl(spec: string, fromFilePath: string): string {
+  if (spec === "@openskydive/omni-gateway") {
+    return new URL("./index.js", import.meta.url).href;
+  }
   try {
     const localReq = nodeModule.createRequire(fromFilePath);
     return pathToFileURL(localReq.resolve(spec)).href;
@@ -145,7 +148,7 @@ async function compileTypeScriptExtensionToDataUrl(
     ) {
       return spec;
     }
-    if (spec.startsWith("./") || spec.startsWith("../")) {
+    if (spec.startsWith("./") || spec.startsWith("../") || path.isAbsolute(spec)) {
       const target = resolveRelativeExtensionImport(baseDir, spec);
       if (!target) {
         return `${pathToFileURL(path.resolve(baseDir, spec)).href}${stamp}`;
@@ -191,13 +194,115 @@ async function compileTypeScriptExtensionToDataUrl(
   return dataUrl;
 }
 
-function extractExtensionsFromModule(mod: any, sourcePath: string): DuplexExtension[] {
+/**
+ * Resolves an `AsyncDuplexExtension` (`export default async function(bus) { ... }`, `pi` parity)
+ * by executing one-time async startup work against a staging recorder at load / `/reload` time,
+ * returning a pure synchronous `DuplexExtension` that mounts in `< 0.05 ms` on every live session.
+ */
+export async function resolveAsyncExtension(ext: AsyncDuplexExtension): Promise<DuplexExtension> {
+  if (ext.constructor?.name !== "AsyncFunction") {
+    return ext as DuplexExtension;
+  }
+  const steps: Array<(liveBus: any) => void> = [];
+  let activeVerbsSnapshot: string[] | null = null;
+  const knownProviders = new Set<string>([
+    "vllm-omni-duplex",
+    "gemini-live",
+    "openai-compat-sse",
+    "mock",
+  ]);
+  const stagingBus: Record<string, any> = {
+    name: (n: string) => {
+      steps.push((b) => b.name(n));
+    },
+    events: {
+      on: (event: string, handler: (payload: any) => void) => {
+        let liveOff: (() => void) | null = null;
+        let unsubscribed = false;
+        steps.push((b) => {
+          if (!unsubscribed) {
+            liveOff = b.events.on(event, handler);
+          }
+        });
+        return () => {
+          unsubscribed = true;
+          liveOff?.();
+        };
+      },
+      emit: (event: string, payload?: unknown) => {
+        steps.push((b) => b.events.emit(event, payload));
+      },
+    },
+    onPercept: (filter: any) => {
+      steps.push((b) => b.onPercept(filter));
+    },
+    onImpulse: (valve: any) => {
+      steps.push((b) => b.onImpulse(valve));
+    },
+    onVerbResult: (mutator: any) => {
+      steps.push((b) => b.onVerbResult(mutator));
+    },
+    tap: (channel: any, observer: any) => {
+      steps.push((b) => b.tap(channel, observer));
+    },
+    registerVerb: (spec: any) => {
+      steps.push((b) => b.registerVerb(spec));
+    },
+    registerCommand: (cmdName: string, spec: any) => {
+      steps.push((b) => b.registerCommand(cmdName, spec));
+    },
+    setActiveVerbs: (verbs: readonly string[] | null) => {
+      activeVerbsSnapshot = verbs ? [...verbs] : null;
+      steps.push((b) => b.setActiveVerbs(verbs));
+    },
+    getActiveVerbs: () => (activeVerbsSnapshot ? [...activeVerbsSnapshot] : null),
+    onPrompt: (mutator: any) => {
+      steps.push((b) => b.onPrompt(mutator));
+    },
+    onCompact: (mutator: any) => {
+      steps.push((b) => b.onCompact(mutator));
+    },
+    onPreempt: (listener: any) => {
+      steps.push((b) => b.onPreempt(listener));
+    },
+    onDispose: (cleanup: () => void) => {
+      steps.push((b) => b.onDispose(cleanup));
+    },
+    registerProvider: (providerName: string, factory: any) => {
+      knownProviders.add(providerName.trim());
+      steps.push((b) => b.registerProvider?.(providerName, factory));
+    },
+    unregisterProvider: (providerName: string) => {
+      const removed = knownProviders.delete(providerName.trim());
+      steps.push((b) => b.unregisterProvider?.(providerName));
+      return removed;
+    },
+    listProviders: () => [...knownProviders],
+  };
+
+  const cleanup = await ext(stagingBus as any);
+  const replayExt: DuplexExtension = (liveBus) => {
+    for (const step of steps) {
+      step(liveBus);
+    }
+    if (typeof cleanup === "function") {
+      return cleanup;
+    }
+  };
+  return replayExt;
+}
+
+async function extractExtensionsFromModule(mod: any, sourcePath: string): Promise<DuplexExtension[]> {
   const candidate = mod?.default ?? mod?.extension ?? mod?.extensions ?? mod;
   if (typeof candidate === "function") {
-    return [candidate as DuplexExtension];
+    return [await resolveAsyncExtension(candidate as AsyncDuplexExtension)];
   }
   if (Array.isArray(candidate) && candidate.every((fn) => typeof fn === "function")) {
-    return candidate as DuplexExtension[];
+    const resolved: DuplexExtension[] = [];
+    for (const fn of candidate) {
+      resolved.push(await resolveAsyncExtension(fn as AsyncDuplexExtension));
+    }
+    return resolved;
   }
   throw new Error(
     `Invalid DuplexExtension module "${sourcePath}": expected default export from defineDuplexExtension((bus) => { ... }).`
@@ -263,7 +368,7 @@ export async function loadDuplexExtensions(
         ? await compileTypeScriptExtensionToDataUrl(filePath, stamp, compiledTsCache)
         : `${pathToFileURL(filePath).href}${stamp}`;
     const mod = await import(importTarget);
-    const extracted = extractExtensionsFromModule(mod, filePath);
+    const extracted = await extractExtensionsFromModule(mod, filePath);
     extensions.push(...extracted);
     loadedPaths.push(filePath);
   }

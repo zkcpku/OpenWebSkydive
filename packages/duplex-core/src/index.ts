@@ -97,6 +97,19 @@ export interface CoreEffectResult {
   epoch: number;
   fenced: boolean;
   durationMs: number;
+  partial?: boolean;
+  suppressed?: boolean;
+  error?: string;
+}
+
+export interface CoreVerbResultEvent<TPercept> {
+  verb: string;
+  actionId: string;
+  epoch: number;
+  params: unknown;
+  result: TPercept | undefined;
+  partial: boolean;
+  isError: boolean;
   error?: string;
 }
 
@@ -108,6 +121,10 @@ export interface CoreTapMap<TPercept, TAction, TPreview = unknown> {
 }
 
 export type CoreTapChannel = keyof CoreTapMap<any, any, any>;
+
+export type CoreWildcardTapEvent<TTapMap extends Record<string, any>> = {
+  [K in keyof TTapMap & string]: { channel: K; payload: TTapMap[K] };
+}[keyof TTapMap & string];
 
 export interface DuplexEventBus {
   /** Subscribe to an inter-extension event (`pi.events.on` counterpart). Returns an unsubscribe function. */
@@ -160,6 +177,31 @@ export interface CoreEffectContext<TPercept, TAction, TPreview = unknown>
   /** Zero-latency `AbortSignal` aborted immediately when `preempt()` (`epoch++`) or `/reload` (`generation++`) fires. */
   readonly signal: AbortSignal;
   isStale: () => boolean;
+  /**
+   * Streams partial execution progress (`pi` `AgentToolUpdateCallback` / `onUpdate` counterpart).
+   * Scoped strictly to the running `execute()` invocation; calls after settlement, `preempt()`, or `/reload` are ignored.
+   */
+  emitProgress: (
+    progress: TPercept,
+    opts?: { injectPercept?: boolean }
+  ) => { accepted: boolean; fenced: boolean };
+}
+
+export interface CoreTapObserverFn<TPercept, TAction, TPreview = unknown> {
+  (
+    channel: "*",
+    observer: (
+      event: CoreWildcardTapEvent<CoreTapMap<TPercept, TAction, TPreview>>,
+      ctx: CoreBusContext<TPercept, TAction, TPreview>
+    ) => void | Promise<void>
+  ): void;
+  <K extends CoreTapChannel>(
+    channel: K,
+    observer: (
+      payload: CoreTapMap<TPercept, TAction, TPreview>[K],
+      ctx: CoreBusContext<TPercept, TAction, TPreview>
+    ) => void | Promise<void>
+  ): void;
 }
 
 export interface CoreExtensionAPI<TPercept, TAction, TPreview = unknown> {
@@ -178,13 +220,17 @@ export interface CoreExtensionAPI<TPercept, TAction, TPreview = unknown> {
       ctx: CoreBusContext<TPercept, TAction, TPreview>
     ) => CoreValveDecision<TAction>
   ) => void;
-  tap: <K extends CoreTapChannel>(
-    channel: K,
-    observer: (
-      payload: CoreTapMap<TPercept, TAction, TPreview>[K],
+  /**
+   * Sequential post-execution verb result patch/redaction chain (`pi` `afterToolCall` / `tool_result` counterpart).
+   * Return modified `TPercept` to transform feedback, `null` to suppress injection, or `undefined` to keep unchanged.
+   */
+  onVerbResult: (
+    mutator: (
+      event: CoreVerbResultEvent<TPercept>,
       ctx: CoreBusContext<TPercept, TAction, TPreview>
-    ) => void | Promise<void>
+    ) => TPercept | null | void | undefined
   ) => void;
+  tap: CoreTapObserverFn<TPercept, TAction, TPreview>;
   registerVerb: <TParams = Record<string, unknown>>(
     spec: CoreVerbSpec<TAction, TPercept, TPreview, TParams>
   ) => void;
@@ -587,6 +633,10 @@ export class DuplexKernelEngine<
     ext: string;
     fn: (impulse: TImpulse, ctx: TContext) => CoreValveDecision<TCommand>;
   }> = [];
+  private verbResultMutators: Array<{
+    ext: string;
+    fn: (event: any, ctx: TContext) => any;
+  }> = [];
   private taps: Array<{
     ext: string;
     channel: string;
@@ -710,10 +760,8 @@ export class DuplexKernelEngine<
       events: DuplexEventBus;
       addFilter: (fn: (percept: TPercept, ctx: TContext) => TPercept | null | undefined) => void;
       addValve: (fn: (impulse: TImpulse, ctx: TContext) => CoreValveDecision<TCommand>) => void;
-      addTap: <K extends keyof TTapMap & string>(
-        channel: K,
-        fn: (payload: TTapMap[K], ctx: TContext) => void | Promise<void>
-      ) => void;
+      addVerbResultMutator: (fn: (event: any, ctx: TContext) => any) => void;
+      addTap: (channel: string, fn: (payload: any, ctx: TContext) => void | Promise<void>) => void;
       addCommand: (name: string, spec: DuplexCommandSpec<TContext>) => void;
       addPromptMutator: (fn: (prompt: string, ctx: TContext) => string) => void;
       addCompactMutator: (fn: (info: any, ctx: TContext) => string | void | undefined) => void;
@@ -737,6 +785,7 @@ export class DuplexKernelEngine<
       events: scopedEvents,
       addFilter: (fn) => this.filters.push({ ext: extName, fn }),
       addValve: (fn) => this.valves.push({ ext: extName, fn }),
+      addVerbResultMutator: (fn) => this.verbResultMutators.push({ ext: extName, fn }),
       addTap: (channel, fn) => this.taps.push({ ext: extName, channel, fn }),
       addCommand: (name, spec) => {
         const clean = name.trim().replace(/^\/+/, "").toLowerCase();
@@ -782,6 +831,7 @@ export class DuplexKernelEngine<
     this.extensionNames = [];
     this.filters = [];
     this.valves = [];
+    this.verbResultMutators = [];
     this.taps = [];
     this.commandList = [];
     this.promptMutators = [];
@@ -944,18 +994,42 @@ export class DuplexKernelEngine<
     return {};
   }
 
+  runVerbResultMutators<TResult, TEvent extends Record<string, any>>(
+    initialEvent: TEvent,
+    resultKey: keyof TEvent,
+    ctx: TContext
+  ): { value: TResult | undefined; suppressed: boolean } {
+    let curEvent = { ...initialEvent };
+    for (const m of this.verbResultMutators) {
+      try {
+        const out = m.fn(curEvent, ctx);
+        if (out === null) {
+          return { value: undefined, suppressed: true };
+        }
+        if (out !== undefined) {
+          curEvent = { ...curEvent, [resultKey]: out };
+        }
+      } catch (err) {
+        this.extensionErrors += 1;
+        this.opts.onExtensionError?.("onVerbResult", err, m.ext);
+      }
+    }
+    return { value: curEvent[resultKey] as TResult | undefined, suppressed: false };
+  }
+
   emitTap<K extends keyof TTapMap & string>(
     channel: K,
     payload: TTapMap[K],
     ctx: TContext
   ): void {
     if (this.taps.length === 0) return;
-    const matched = this.taps.filter((t) => t.channel === channel);
+    const matched = this.taps.filter((t) => t.channel === channel || t.channel === "*");
     if (matched.length === 0) return;
     for (const entry of matched) {
+      const arg = entry.channel === "*" ? { channel, payload } : payload;
       queueMicrotask(() => {
         try {
-          const out = entry.fn(payload, ctx);
+          const out = entry.fn(arg, ctx);
           if (out && typeof (out as Promise<void>).catch === "function") {
             (out as Promise<void>).catch((err) => {
               this.tapErrors += 1;
@@ -1097,7 +1171,8 @@ export class DuplexBus<TPercept, TAction, TPreview = unknown> {
         events: reg.events,
         onPercept: reg.addFilter,
         onImpulse: reg.addValve,
-        tap: reg.addTap,
+        onVerbResult: reg.addVerbResultMutator,
+        tap: reg.addTap as CoreTapObserverFn<TPercept, TAction, TPreview>,
         registerVerb: (spec) => this.mountVerbSpec(spec, false),
         registerCommand: reg.addCommand,
         setActiveVerbs: (verbs) => this.setActiveVerbs(verbs),
@@ -1310,20 +1385,69 @@ export class DuplexBus<TPercept, TAction, TPreview = unknown> {
         const parentSignal = this.kernel.scopeSignal;
         const { signal, cleanup } = createLinkedExecutionSignal(parentSignal);
         const startMs = Date.now();
+        let settled = false;
+        const isInvocationStale = () =>
+          parentSignal.aborted ||
+          boundEpoch !== this.kernel.epoch ||
+          boundGeneration !== this.kernel.generation;
+        const baseCtx = this.createContext(boundEpoch, boundGeneration);
         const effectCtx: CoreEffectContext<TPercept, TAction, TPreview> = Object.assign(
-          this.createContext(boundEpoch, boundGeneration),
+          baseCtx,
           {
             actionId: impulse.update.id,
             signal,
-            isStale: () =>
-              parentSignal.aborted ||
-              boundEpoch !== this.kernel.epoch ||
-              boundGeneration !== this.kernel.generation,
+            isStale: isInvocationStale,
+            emitProgress: (progress: TPercept, opts?: { injectPercept?: boolean }) => {
+              if (settled || isInvocationStale()) {
+                return { accepted: false, fenced: true };
+              }
+              const tapCtx = this.createContext(boundEpoch, boundGeneration);
+              let suppressed = false;
+              let accepted = true;
+              if (opts?.injectPercept) {
+                const patched = this.kernel.runVerbResultMutators<
+                  TPercept,
+                  CoreVerbResultEvent<TPercept>
+                >(
+                  {
+                    verb: spec.verb,
+                    actionId: impulse.update.id,
+                    epoch: boundEpoch,
+                    params: item.params ?? {},
+                    result: progress,
+                    partial: true,
+                    isError: false,
+                  },
+                  "result",
+                  tapCtx
+                );
+                suppressed = patched.suppressed;
+                if (!suppressed && patched.value !== undefined) {
+                  accepted = baseCtx.injectPercept(patched.value).accepted;
+                } else if (suppressed) {
+                  accepted = false;
+                }
+              }
+              this.kernel.emitTap(
+                "effect",
+                {
+                  verb: spec.verb,
+                  epoch: boundEpoch,
+                  fenced: false,
+                  durationMs: Math.max(0, Date.now() - startMs),
+                  partial: true,
+                  suppressed,
+                },
+                tapCtx
+              );
+              return { accepted, fenced: false };
+            },
           }
         );
         const runEffect = async () => {
           const tapCtx = this.createContext(boundEpoch, boundGeneration);
           if (effectCtx.isStale()) {
+            settled = true;
             cleanup();
             this.kernel.emitTap(
               "effect",
@@ -1334,28 +1458,81 @@ export class DuplexBus<TPercept, TAction, TPreview = unknown> {
           }
           try {
             const feedback = await spec.execute!(item.params ?? {}, effectCtx);
+            settled = true;
             const fenced = effectCtx.isStale();
+            let suppressed = false;
             if (!fenced && feedback !== undefined) {
-              effectCtx.injectPercept(feedback as TPercept);
+              const patched = this.kernel.runVerbResultMutators<
+                TPercept,
+                CoreVerbResultEvent<TPercept>
+              >(
+                {
+                  verb: spec.verb,
+                  actionId: impulse.update.id,
+                  epoch: boundEpoch,
+                  params: item.params ?? {},
+                  result: feedback as TPercept,
+                  partial: false,
+                  isError: false,
+                },
+                "result",
+                tapCtx
+              );
+              suppressed = patched.suppressed;
+              if (!suppressed && patched.value !== undefined) {
+                effectCtx.injectPercept(patched.value);
+              }
             }
-            this.kernel.emitTap(
-              "effect",
-              { verb: spec.verb, epoch: boundEpoch, fenced, durationMs: Date.now() - startMs },
-              tapCtx
-            );
-          } catch (err: any) {
             this.kernel.emitTap(
               "effect",
               {
                 verb: spec.verb,
                 epoch: boundEpoch,
-                fenced: effectCtx.isStale(),
+                fenced,
                 durationMs: Date.now() - startMs,
-                error: String(err?.message ?? err),
+                suppressed: suppressed || undefined,
+              },
+              tapCtx
+            );
+          } catch (err: any) {
+            settled = true;
+            const errMsg = String(err?.message ?? err);
+            const fenced = effectCtx.isStale();
+            if (!fenced) {
+              const recovered = this.kernel.runVerbResultMutators<
+                TPercept,
+                CoreVerbResultEvent<TPercept>
+              >(
+                {
+                  verb: spec.verb,
+                  actionId: impulse.update.id,
+                  epoch: boundEpoch,
+                  params: item.params ?? {},
+                  result: undefined,
+                  partial: false,
+                  isError: true,
+                  error: errMsg,
+                },
+                "result",
+                tapCtx
+              );
+              if (!recovered.suppressed && recovered.value !== undefined) {
+                effectCtx.injectPercept(recovered.value);
+              }
+            }
+            this.kernel.emitTap(
+              "effect",
+              {
+                verb: spec.verb,
+                epoch: boundEpoch,
+                fenced,
+                durationMs: Date.now() - startMs,
+                error: errMsg,
               },
               tapCtx
             );
           } finally {
+            settled = true;
             cleanup();
           }
         };

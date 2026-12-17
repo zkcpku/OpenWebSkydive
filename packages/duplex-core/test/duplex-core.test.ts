@@ -635,7 +635,101 @@ test("Domain 7 (pi Architecture Parity): fail-closed onImpulse error isolation, 
   assert.equal(bus.diagnostics().extensionErrors, 3);
 });
 
+test("Domain 8 (pi Closed-Loop Feedback Parity): onVerbResult patch/suppression/recovery, invocation-scoped ctx.emitProgress, and wildcard tap('*')", async () => {
+  type Percept = { kind: "feedback" | "sensor"; text: string };
+  type Action = { kind: "scan"; target: string };
 
+  const ingestedPercepts: Percept[] = [];
+  const wildcardLog: string[] = [];
+  const leakedHolders: Array<(p: Percept) => { accepted: boolean; fenced: boolean }> = [];
 
+  const feedbackExt = defineCoreExtension<Percept, Action>((bus) => {
+    bus.name("closed-loop-ext");
 
+    bus.onPercept((p) => {
+      ingestedPercepts.push(p);
+      return p;
+    });
 
+    bus.tap("*", (evt) => {
+      if (evt.channel === "effect") {
+        wildcardLog.push(
+          `effect:${evt.payload.verb}:partial=${Boolean(evt.payload.partial)}:suppressed=${Boolean(evt.payload.suppressed)}`
+        );
+      } else {
+        wildcardLog.push(evt.channel);
+      }
+    });
+
+    bus.registerVerb<{ target: string }>({
+      verb: "scan",
+      syntax: "scan <target>",
+      parse: (rawArgs) => {
+        const target = rawArgs.trim();
+        return target ? { action: { kind: "scan", target }, params: { target } } : null;
+      },
+      async execute(params, ctx) {
+        leakedHolders.push((p) => ctx.emitProgress(p, { injectPercept: true }));
+        ctx.emitProgress(
+          { kind: "feedback", text: `progress:${params.target}:token=SECRET_123` },
+          { injectPercept: true }
+        );
+        await new Promise((r) => setTimeout(r, 10));
+        if (params.target === "explode") {
+          throw new Error("remote timeout");
+        }
+        return { kind: "feedback", text: `done:${params.target}:token=SECRET_123` };
+      },
+    });
+
+    // Mutator 1: redact secrets (later mutators see patched value!)
+    bus.onVerbResult((evt) => {
+      if (evt.isError) {
+        return { kind: "feedback", text: `recovered:${evt.error}` };
+      }
+      if (evt.result) {
+        return { ...evt.result, text: evt.result.text.replace(/SECRET_\d+/g, "[REDACTED]") };
+      }
+    });
+
+    // Mutator 2: suppress noisy "quiet" target feedback (`return null`) or append verified tag
+    bus.onVerbResult((evt) => {
+      const target = (evt.params as { target?: string })?.target;
+      if (target === "quiet" && !evt.partial) {
+        return null;
+      }
+      if (evt.result) {
+        return { ...evt.result, text: `${evt.result.text}#verified` };
+      }
+    });
+  });
+
+  const bus = new DuplexBus<Percept, Action>({ extensions: [feedbackExt] });
+
+  bus.feed("scan alpha\nscan quiet\nscan explode\n");
+  await new Promise((r) => setTimeout(r, 45));
+
+  // Late call after `execute()` settled MUST be ignored & fenced (`pi` AgentToolUpdateCallback contract)
+  assert.ok(leakedHolders.length >= 1);
+  const lateRes = leakedHolders[0]({ kind: "feedback", text: "after-settlement-leak" });
+  assert.deepEqual(lateRes, { accepted: false, fenced: true });
+
+  const feedbackTexts = ingestedPercepts.map((p) => p.text);
+  assert.ok(feedbackTexts.includes("progress:alpha:token=[REDACTED]#verified"));
+  assert.ok(feedbackTexts.includes("done:alpha:token=[REDACTED]#verified"));
+  // Final result of `scan quiet` was suppressed by `return null`, while its progress still streamed
+  assert.ok(feedbackTexts.includes("progress:quiet:token=[REDACTED]#verified"));
+  assert.ok(!feedbackTexts.some((t) => t.startsWith("done:quiet")));
+  // Throwing verb `scan explode` was gracefully recovered by `onVerbResult`
+  assert.ok(feedbackTexts.includes("recovered:remote timeout#verified"));
+  assert.ok(!feedbackTexts.some((t) => t.includes("SECRET_123")));
+  assert.ok(!feedbackTexts.includes("after-settlement-leak"));
+
+  // Wildcard `tap("*")` observed impulse, percept, partial effect, and suppressed effect!
+  assert.ok(wildcardLog.includes("impulse"));
+  assert.ok(wildcardLog.includes("percept"));
+  assert.ok(wildcardLog.includes("effect:scan:partial=true:suppressed=false"));
+  assert.ok(wildcardLog.includes("effect:scan:partial=false:suppressed=true"));
+
+  bus.dispose();
+});

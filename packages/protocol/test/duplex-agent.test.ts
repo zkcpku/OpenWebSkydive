@@ -1003,3 +1003,73 @@ test("DuplexAgent syncs initial tabGeneration > 1 and frameDedupeExtension prese
 
   agent.dispose();
 });
+
+test("DuplexAgent supports onVerbResult redaction/suppression, invocation-scoped ctx.emitProgress, and wildcard tap('*')", async () => {
+  const feedbackSeen: string[] = [];
+  const wildcardChannels: string[] = [];
+  const postSettleCallbacks: Array<() => { accepted: boolean; fenced: boolean }> = [];
+
+  const ext = defineDuplexExtension((bus) => {
+    bus.name("ext:verb-result-and-wildcard");
+
+    bus.onPercept((p) => {
+      if (p.kind === "feedback") {
+        feedbackSeen.push(`${p.source}:${p.text}`);
+      }
+      return p;
+    });
+
+    bus.tap("*", (evt) => {
+      wildcardChannels.push(evt.channel);
+    });
+
+    bus.registerVerb<{ mode: string }>({
+      verb: "audit_dom",
+      syntax: "audit_dom <mode>",
+      parse: (rawArgs) => {
+        const mode = rawArgs.trim();
+        return mode ? { params: { mode } } : null;
+      },
+      async execute(params, ctx) {
+        postSettleCallbacks.push(() => ctx.emitProgress("stale-after-settle", { injectFeedback: true }));
+        ctx.emitProgress(`scanning:${params.mode}:Bearer=tok_999`, { injectFeedback: true });
+        await new Promise((r) => setTimeout(r, 10));
+        return `summary:${params.mode}:Bearer=tok_999`;
+      },
+    });
+
+    bus.onVerbResult((evt) => {
+      if (evt.output) {
+        return evt.output.replace(/tok_\d+/g, "***");
+      }
+    });
+
+    bus.onVerbResult((evt) => {
+      if (evt.params.mode === "silent" && !evt.partial) {
+        return null;
+      }
+      if (evt.output) {
+        return `${evt.output} [ok]`;
+      }
+    });
+  });
+
+  const agent = new DuplexAgent({ extensions: [ext] });
+  agent.feedTokens("audit_dom full\naudit_dom silent\n");
+  await new Promise((r) => setTimeout(r, 40));
+
+  assert.ok(postSettleCallbacks.length >= 1);
+  assert.deepEqual(postSettleCallbacks[0](), { accepted: false, fenced: true });
+
+  assert.deepEqual(feedbackSeen, [
+    "audit_dom:scanning:full:Bearer=*** [ok]",
+    "audit_dom:scanning:silent:Bearer=*** [ok]",
+    "audit_dom:summary:full:Bearer=*** [ok]",
+  ]);
+  assert.ok(wildcardChannels.includes("impulse"));
+  assert.ok(wildcardChannels.includes("percept"));
+  assert.ok(wildcardChannels.includes("verb_result"));
+
+  agent.dispose();
+});
+

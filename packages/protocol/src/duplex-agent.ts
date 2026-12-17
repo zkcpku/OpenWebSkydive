@@ -161,6 +161,19 @@ export interface VerbExecutionResult {
   fenced: boolean;
   durationMs: number;
   output?: string;
+  partial?: boolean;
+  suppressed?: boolean;
+  error?: string;
+}
+
+export interface DuplexVerbResultEvent {
+  verb: string;
+  commandId: string;
+  epoch: number;
+  params: Record<string, unknown>;
+  output?: string;
+  partial: boolean;
+  isError: boolean;
   error?: string;
 }
 
@@ -218,6 +231,14 @@ export interface DuplexVerbExecutionContext extends DuplexHookContext {
   /** Zero-latency `AbortSignal` aborted immediately when `preempt()` (`epoch++`) or `/reload` (`generation++`) fires. */
   readonly signal: AbortSignal;
   isStale: () => boolean;
+  /**
+   * Streams partial execution progress (`pi` `AgentToolUpdateCallback` / `onUpdate` counterpart).
+   * Scoped strictly to the running `execute()` invocation; calls after settlement, `preempt()`, or `/reload` are ignored.
+   */
+  emitProgress: (
+    progressText: string,
+    opts?: { injectFeedback?: boolean }
+  ) => { accepted: boolean; fenced: boolean };
 }
 
 export interface DuplexVerbSpec<TParams extends object = Record<string, unknown>>
@@ -249,6 +270,11 @@ export type ImpulseValve = (
   ctx: DuplexHookContext
 ) => ImpulseDecision;
 
+export type VerbResultMutator = (
+  event: DuplexVerbResultEvent,
+  ctx: DuplexHookContext
+) => string | null | void | undefined;
+
 export interface TapEventMap {
   percept: DuplexPercept;
   impulse: DuplexImpulse;
@@ -257,10 +283,22 @@ export interface TapEventMap {
 }
 
 export type TapChannel = keyof TapEventMap;
+export type WildcardTapEvent = {
+  [K in TapChannel]: { channel: K; payload: TapEventMap[K] };
+}[TapChannel];
+
 export type StreamTap<K extends TapChannel = TapChannel> = (
   payload: TapEventMap[K],
   ctx: DuplexHookContext
 ) => void | Promise<void>;
+
+export interface DuplexTapFn {
+  (
+    channel: "*",
+    observer: (event: WildcardTapEvent, ctx: DuplexHookContext) => void | Promise<void>
+  ): void;
+  <K extends TapChannel>(channel: K, observer: StreamTap<K>): void;
+}
 
 export type PromptMutator = (
   currentPrompt: string,
@@ -293,8 +331,13 @@ export interface DuplexExtensionAPI {
   onPercept: (filter: PerceptFilter) => void;
   /** Strictly synchronous (`< 0.1 ms`, ZERO `await`) motor valve on `S_out(t)`. */
   onImpulse: (valve: ImpulseValve) => void;
-  /** Detached zero-backpressure side-channel observer (`percept` | `impulse` | `preempt` | `verb_result`). */
-  tap: <K extends TapChannel>(channel: K, observer: StreamTap<K>) => void;
+  /**
+   * Sequential post-execution verb result patch/redaction chain (`pi` `afterToolCall` / `tool_result` counterpart).
+   * Return modified string to transform feedback, `null` to suppress injection, or `undefined` to keep unchanged.
+   */
+  onVerbResult: (mutator: VerbResultMutator) => void;
+  /** Detached zero-backpressure side-channel observer (`"*"` | `percept` | `impulse` | `preempt` | `verb_result`). */
+  tap: DuplexTapFn;
   /** Register a 1-line streaming DSL verb into the O(1) parser, system prompt, and EBNF grammar. */
   registerVerb: <TParams extends object = Record<string, unknown>>(
     spec: DuplexVerbSpec<TParams>
@@ -315,12 +358,17 @@ export interface DuplexExtensionAPI {
 }
 
 export type DuplexExtension = (bus: DuplexExtensionAPI) => void | (() => void);
+export type AsyncDuplexExtension = (
+  bus: DuplexExtensionAPI
+) => void | (() => void) | Promise<void | (() => void)>;
 
 /**
  * Identity helper for authoring typed single-file Full-Duplex Extensions
- * (analogous to `pi` extensions, adapted for continuous dual-stream physics).
+ * (supports both synchronous mount factories and async startup factories staged by `loadDuplexExtensions`, `pi` parity).
  */
-export function defineDuplexExtension(ext: DuplexExtension): DuplexExtension {
+export function defineDuplexExtension(ext: DuplexExtension): DuplexExtension;
+export function defineDuplexExtension(ext: AsyncDuplexExtension): AsyncDuplexExtension;
+export function defineDuplexExtension<T extends AsyncDuplexExtension>(ext: T): T {
   return ext;
 }
 
@@ -512,7 +560,8 @@ export class DuplexAgent {
             events: reg.events,
             onPercept: reg.addFilter,
             onImpulse: reg.addValve,
-            tap: reg.addTap,
+            onVerbResult: reg.addVerbResultMutator,
+            tap: reg.addTap as DuplexTapFn,
             registerVerb: (spec: DuplexVerbSpec<any>) => this.mountVerbSpec(spec, false),
             registerCommand: reg.addCommand,
             setActiveVerbs: (verbs: readonly string[] | null) => this.setActiveVerbs(verbs),
@@ -1006,22 +1055,74 @@ export class DuplexAgent {
     const parentSignal = this.kernel.scopeSignal;
     const { signal, cleanup } = createLinkedExecutionSignal(parentSignal);
     const startMs = Date.now();
+    let settled = false;
+    const isInvocationStale = () =>
+      parentSignal.aborted ||
+      boundEpoch !== this.kernel.epoch ||
+      boundGeneration !== this.kernel.generation ||
+      this.fence.check(update.inputFrameCaptureTs, update.tabGeneration).stale;
     const hookCtx = this.createHookContext(boundEpoch, boundGeneration);
     const execCtx: DuplexVerbExecutionContext = Object.assign(hookCtx, {
       commandId: update.id,
       inputFrameCaptureTs: update.inputFrameCaptureTs,
       tabGeneration: update.tabGeneration,
       signal,
-      isStale: () =>
-        parentSignal.aborted ||
-        boundEpoch !== this.kernel.epoch ||
-        boundGeneration !== this.kernel.generation ||
-        this.fence.check(update.inputFrameCaptureTs, update.tabGeneration).stale,
+      isStale: isInvocationStale,
+      emitProgress: (progressText: string, opts?: { injectFeedback?: boolean }) => {
+        if (settled || isInvocationStale()) {
+          return { accepted: false, fenced: true };
+        }
+        const tapCtx = this.createHookContext(boundEpoch, boundGeneration);
+        let finalOut: string | undefined = progressText;
+        let suppressed = false;
+        let accepted = true;
+        if (opts?.injectFeedback) {
+          const patched = this.kernel.runVerbResultMutators<string, DuplexVerbResultEvent>(
+            {
+              verb: spec.verb,
+              commandId: update.id,
+              epoch: boundEpoch,
+              params: cmd.params,
+              output: progressText,
+              partial: true,
+              isError: false,
+            },
+            "output",
+            tapCtx
+          );
+          suppressed = patched.suppressed;
+          finalOut = patched.value;
+          if (!suppressed && typeof finalOut === "string" && finalOut.trim()) {
+            accepted = hookCtx.injectPercept({
+              kind: "feedback",
+              source: spec.verb,
+              text: finalOut.trim(),
+            }).accepted;
+          } else if (suppressed) {
+            accepted = false;
+          }
+        }
+        this.kernel.emitTap(
+          "verb_result",
+          {
+            verb: spec.verb,
+            epoch: boundEpoch,
+            fenced: false,
+            durationMs: Math.max(0, Date.now() - startMs),
+            output: suppressed ? undefined : finalOut,
+            partial: true,
+            suppressed: suppressed || undefined,
+          },
+          tapCtx
+        );
+        return { accepted, fenced: false };
+      },
     });
 
     const runVerb = async () => {
       const tapCtx = this.createHookContext(boundEpoch, boundGeneration);
       if (execCtx.isStale()) {
+        settled = true;
         cleanup();
         this.kernel.emitTap(
           "verb_result",
@@ -1037,13 +1138,33 @@ export class DuplexAgent {
       }
       try {
         const out = await spec.execute!(cmd.params, execCtx);
+        settled = true;
         const fenced = execCtx.isStale();
-        if (!fenced && typeof out === "string" && out.trim()) {
-          execCtx.injectPercept({
-            kind: "feedback",
-            source: spec.verb,
-            text: out.trim(),
-          });
+        let finalOut = typeof out === "string" ? out : undefined;
+        let suppressed = false;
+        if (!fenced && finalOut !== undefined) {
+          const patched = this.kernel.runVerbResultMutators<string, DuplexVerbResultEvent>(
+            {
+              verb: spec.verb,
+              commandId: update.id,
+              epoch: boundEpoch,
+              params: cmd.params,
+              output: finalOut,
+              partial: false,
+              isError: false,
+            },
+            "output",
+            tapCtx
+          );
+          suppressed = patched.suppressed;
+          finalOut = patched.value;
+          if (!suppressed && typeof finalOut === "string" && finalOut.trim()) {
+            execCtx.injectPercept({
+              kind: "feedback",
+              source: spec.verb,
+              text: finalOut.trim(),
+            });
+          }
         }
         this.kernel.emitTap(
           "verb_result",
@@ -1052,23 +1173,51 @@ export class DuplexAgent {
             epoch: boundEpoch,
             fenced,
             durationMs: Math.max(0, Date.now() - startMs),
-            output: typeof out === "string" ? out : undefined,
+            output: suppressed ? undefined : finalOut,
+            suppressed: suppressed || undefined,
           },
           tapCtx
         );
       } catch (err: any) {
+        settled = true;
+        const errMsg = String(err?.message ?? err);
+        const fenced = execCtx.isStale();
+        if (!fenced) {
+          const recovered = this.kernel.runVerbResultMutators<string, DuplexVerbResultEvent>(
+            {
+              verb: spec.verb,
+              commandId: update.id,
+              epoch: boundEpoch,
+              params: cmd.params,
+              output: undefined,
+              partial: false,
+              isError: true,
+              error: errMsg,
+            },
+            "output",
+            tapCtx
+          );
+          if (!recovered.suppressed && typeof recovered.value === "string" && recovered.value.trim()) {
+            execCtx.injectPercept({
+              kind: "feedback",
+              source: spec.verb,
+              text: recovered.value.trim(),
+            });
+          }
+        }
         this.kernel.emitTap(
           "verb_result",
           {
             verb: spec.verb,
             epoch: boundEpoch,
-            fenced: execCtx.isStale(),
+            fenced,
             durationMs: Math.max(0, Date.now() - startMs),
-            error: String(err?.message ?? err),
+            error: errMsg,
           },
           tapCtx
         );
       } finally {
+        settled = true;
         cleanup();
       }
     };
