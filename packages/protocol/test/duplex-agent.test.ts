@@ -3,12 +3,16 @@ import assert from "node:assert/strict";
 import { performance } from "node:perf_hooks";
 import {
   DuplexAgent,
+  HostSessionCoordinator,
   StreamingDslParser,
+  base64ToBytes,
+  bytesToBase64,
   causalSpanExtension,
   coPilotGuideExtension,
   createHostDuplexExtensions,
   createStandardDuplexExtensions,
   defineDuplexExtension,
+  encodePcm16ToWavBase64,
   frameDedupeExtension,
   guardianValveExtension,
   isHighRiskText,
@@ -18,6 +22,7 @@ import {
   type DuplexMotorAck,
   type DuplexPercept,
   type DuplexSpanRecord,
+  type GatewayToClientEvent,
   type PreemptEvent,
   type SpokenTaskState,
   type VerbExecutionResult,
@@ -1517,5 +1522,105 @@ test("design.md invariants: in-place reconfigure(), createHostDuplexExtensions()
   hostAgent.dispose();
 });
 
+test("HostSessionCoordinator & uiGroundingScaffoldExtension unify dual-host routing and toggle compensatory anchors cleanly", async () => {
+  const clientEvents: GatewayToClientEvent[] = [];
+  const textTurns: Array<{ text: string; rawUserText: string; role: "user" | "feedback" }> = [];
+  const videoFrames: Array<{ frameSeq: number; uiGrounding?: string }> = [];
+  const abortedReasons: string[] = [];
 
+  const host = new HostSessionCoordinator({
+    coordSpace: "norm1000",
+    viewportWidth: 1000,
+    viewportHeight: 800,
+    getProviderMode: () => "test-host",
+    onClientEvent: (evt) => clientEvents.push(evt),
+    onDispatchTextTurn: (turn) => textTurns.push(turn),
+    onDispatchVideoFrame: (frame) =>
+      videoFrames.push({ frameSeq: frame.frameSeq, uiGrounding: frame.uiGrounding }),
+    onAbortTransport: (reason) => abortedReasons.push(reason),
+  });
 
+  // 1. Default compensatory UI grounding is ON (`design.md` Rule 6)
+  host.ingestFrame({
+    frameSeq: 1,
+    captureTs: 1000,
+    tabGeneration: 1,
+    width: 1000,
+    height: 800,
+    jpegBase64: "AAAA",
+    url: "https://shop.example.com",
+    uiGrounding: '[button] "结账" @(800,700)',
+  });
+  assert.equal(videoFrames.at(-1)?.uiGrounding, '[button] "结账" @(800,700)');
+
+  host.submitSteeringText("帮我点击结账按钮");
+  assert.match(textTurns.at(-1)?.text ?? "", /\[UI Grounding — exact interactive element centers/);
+
+  // 2. `/grounding off` strips compensatory `uiGrounding` from both `video_frame` and `text_turn` via `on("payload")` (`0` prompt tokens)
+  const offRes = await host.executeCommand("/grounding off");
+  assert.match(offRes.output ?? "", /OFF/);
+  assert.equal(host.diagnostics().statuses.grounding, "Grounding: OFF");
+
+  host.ingestFrame({
+    frameSeq: 2,
+    captureTs: 1200,
+    tabGeneration: 1,
+    width: 1000,
+    height: 800,
+    jpegBase64: "BBBB",
+    url: "https://shop.example.com/cart",
+    uiGrounding: '[button] "立即支付" @(820,740)',
+  });
+  assert.equal(videoFrames.at(-1)?.uiGrounding, undefined, "Compensatory uiGrounding stripped on video_frame");
+
+  host.submitSteeringText("继续提交");
+  assert.doesNotMatch(
+    textTurns.at(-1)?.text ?? "",
+    /\[UI Grounding —/,
+    "Compensatory uiGrounding stripped on text_turn"
+  );
+
+  // 3.Unified safety events on `confirm` + TTFT telemetry + `inspect` norm1000 scaling without duplicate UI grounding
+  host.feedModelTokens("confirm 3000 500,500 : 确认提交订单\n");
+  host.completeModelTurn();
+  assert.equal(
+    clientEvents.some((e) => e.type === "computer.safety.finished" && e.outcome === "allowed"),
+    true,
+    "HostSessionCoordinator emits unified safety allowed event for confirm ring"
+  );
+  assert.equal(
+    clientEvents.some((e) => e.type === "frame.telemetry" && typeof e.ttftMs === "number"),
+    true,
+    "HostSessionCoordinator emits first-token TTFT telemetry"
+  );
+
+  await host.executeCommand("/grounding on");
+  host.handleInspectResult('- [button] "提交" @(500,400)', 1, { width: 1000, height: 800 });
+  const inspectTurn = textTurns.at(-1)?.text ?? "";
+  assert.match(inspectTurn, /@\(500,500\)/, "inspect pixel coords scaled to norm1000");
+  assert.doesNotMatch(
+    inspectTurn,
+    /\[UI Grounding —/,
+    "inspect feedback avoids duplicating UI Grounding header"
+  );
+
+  // 4. Human NACK preempts transport, emits confirm.cancel, and injects recovery prompt
+  const nackEvt = host.handleHumanNack({
+    scope: "pointer",
+    retiredFrameTs: 1200,
+    tabGeneration: 1,
+    reason: "user_moved_mouse",
+  });
+  assert.match(nackEvt.recoveryPrompt, /NACK user-input scope=pointer/);
+  assert.equal(abortedReasons.at(-1), "nack_pointer");
+
+  // 5. Isomorphic WAV & Base64 helpers produce valid RIFF/WAVE header
+  const pcm = new Uint8Array([1, 2, 3, 4, 5, 6, 7, 8]);
+  assert.deepEqual(base64ToBytes(bytesToBase64(pcm)), pcm);
+  const wavBytes = base64ToBytes(encodePcm16ToWavBase64([pcm], 16000));
+  assert.equal(wavBytes.byteLength, 44 + pcm.byteLength);
+  assert.equal(String.fromCharCode(...wavBytes.subarray(0, 4)), "RIFF");
+  assert.equal(String.fromCharCode(...wavBytes.subarray(8, 12)), "WAVE");
+
+  host.dispose();
+});

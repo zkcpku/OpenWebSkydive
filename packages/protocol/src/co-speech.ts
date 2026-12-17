@@ -191,3 +191,59 @@ export class CoSpeechClauseDetector {
     };
   }
 }
+
+/** Isomorphic Web-Standard `Uint8Array -> Base64` encoder (safe for large buffers, zero Node Buffer dep). */
+export function bytesToBase64(bytes: Uint8Array): string {
+  let bin = "";
+  const chunkSize = 0x8000;
+  for (let i = 0; i < bytes.byteLength; i += chunkSize) {
+    bin += String.fromCharCode(...bytes.subarray(i, i + chunkSize));
+  }
+  return btoa(bin);
+}
+
+/** Isomorphic Web-Standard `Base64 -> Uint8Array` decoder. */
+export function base64ToBytes(base64: string): Uint8Array {
+  const bin = atob(base64);
+  const out = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) {
+    out[i] = bin.charCodeAt(i);
+  }
+  return out;
+}
+
+/**
+ * Wraps raw 16-bit mono PCM slices emitted by `CoSpeechClauseDetector` into a standard
+ * 44-byte RIFF/WAVE container encoded as Base64 (isomorphic across Chrome MV3 & Node.js).
+ */
+export function encodePcm16ToWavBase64(
+  pcmFrames: readonly Uint8Array[],
+  sampleRate: number
+): string {
+  const totalBytes = pcmFrames.reduce((acc, c) => acc + c.byteLength, 0);
+  const wav = new Uint8Array(44 + totalBytes);
+  const view = new DataView(wav.buffer);
+  const writeAscii = (off: number, str: string) => {
+    for (let i = 0; i < str.length; i++) wav[off + i] = str.charCodeAt(i);
+  };
+  writeAscii(0, "RIFF");
+  view.setUint32(4, 36 + totalBytes, true);
+  writeAscii(8, "WAVE");
+  writeAscii(12, "fmt ");
+  view.setUint32(16, 16, true);
+  view.setUint16(20, 1, true); // PCM
+  view.setUint16(22, 1, true); // Mono
+  view.setUint32(24, sampleRate, true);
+  view.setUint32(28, sampleRate * 2, true);
+  view.setUint16(32, 2, true);
+  view.setUint16(34, 16, true);
+  writeAscii(36, "data");
+  view.setUint32(40, totalBytes, true);
+
+  let offset = 44;
+  for (const c of pcmFrames) {
+    wav.set(c, offset);
+    offset += c.byteLength;
+  }
+  return bytesToBase64(wav);
+}

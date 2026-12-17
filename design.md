@@ -23,9 +23,9 @@
 | 层级 | 包路径 | 只准放什么 | 严禁放什么 |
 | :--- | :--- | :--- | :--- |
 | **L0 微内核** | [`packages/duplex-core`](./packages/duplex-core) | `epoch` / `generation` 围栏、`coSpeak` / `steer` / `followUp` 投递调度、逐字符行解析器、统一扩展插座 `bus.on(...)`、微任务旁路 `tap`、`DuplexSpanRecord` | 任何浏览器 DOM、坐标像素、HTTP/WebSocket 或特定模型协议 |
-| **L1 浏览器协议** | [`packages/protocol`](./packages/protocol) | `DuplexAgent`、34 个浏览器行指令、`norm1000` 坐标换算、`DisplayFrameFence`、无障碍树裁剪、`VFS`、窗口账本、标准与宿主扩展组合（`createHostDuplexExtensions`） | Node.js 专属模块（必须保证能在浏览器侧边栏与服务端网关同构运行） |
-| **L2 网关与接入** | [`packages/omni-gateway`](./packages/omni-gateway) | WebSocket/HTTP 会话桥接、`.ts`/`.mjs` 扩展自动发现与内存编译加载器、多模型后端适配器、SDK、YAML 工作流、MCP | 在会话层手写本该放进 `protocol` 扩展的业务指令分支或安全正则 |
-| **L3 浏览器端** | [`packages/chrome-extension`](./packages/chrome-extension) | CDP 截屏与键鼠派发、9 步无障碍树采集、双光标移动、逐字上屏、Shadow DOM 视觉标注与 `confirm` 倒计时圆环 | 绕过 `DuplexAgent` 私自拼装另一套扩展与会话状态逻辑 |
+| **L1 浏览器协议** | [`packages/protocol`](./packages/protocol) | `DuplexAgent`、同构会话协调器 `HostSessionCoordinator`、34 个浏览器行指令、`norm1000` 坐标换算、`DisplayFrameFence`、无障碍树裁剪、`VFS`、窗口账本、标准与宿主扩展组合（`createHostDuplexExtensions` / `uiGroundingScaffoldExtension`） | Node.js 专属模块（必须保证能在浏览器侧边栏与服务端网关同构运行） |
+| **L2 网关与接入** | [`packages/omni-gateway`](./packages/omni-gateway) | WebSocket/HTTP 会话桥接、`.ts`/`.mjs` 扩展自动发现与内存编译加载器、多模型后端适配器、SDK、YAML 工作流、MCP | 在会话层手写本该放进 `protocol` 的会话状态机、指令分支或安全正则 |
+| **L3 浏览器端** | [`packages/chrome-extension`](./packages/chrome-extension) | CDP 截屏与键鼠派发、9 步无障碍树采集、补偿型页面锚点提取（`ui-grounding-collector.ts`）、双光标移动、逐字上屏、Shadow DOM 视觉标注与 `confirm` 倒计时圆环 | 绕过 `HostSessionCoordinator` 私自拼装另一套扩展与会话状态逻辑 |
 
 ---
 

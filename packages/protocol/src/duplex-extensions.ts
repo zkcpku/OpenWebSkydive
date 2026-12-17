@@ -607,6 +607,72 @@ export function causalSpanExtension(opts: CausalSpanExtensionOptions): DuplexExt
   });
 }
 
+export interface UiGroundingScaffoldOptions {
+  /** Custom extension identifier (default: `"compensatory:ui-grounding"`). */
+  name?: string;
+}
+
+/**
+ * 8. `uiGroundingScaffoldExtension` ([补偿型部件 / Compensatory Scaffold] — `design.md` Rule 6):
+ * Decouples small-model DOM coordinate anchor hints (`uiGrounding`) from the core session loop
+ * so strong native-grounding VLMs can turn it off cleanly (`--no-ui-grounding` or `/grounding off`)
+ * via zero-token `appendEntry` state + `0 ms` `bus.on("payload")` wire projection.
+ */
+export function uiGroundingScaffoldExtension(
+  opts: UiGroundingScaffoldOptions = {}
+): DuplexExtension {
+  const extName = opts.name ?? "compensatory:ui-grounding";
+  const UI_GROUNDING_HEADER_RE = /\n\[UI Grounding — [^\]]*\]:\n[\s\S]*?(?=\n\n|$)/;
+
+  return defineDuplexExtension((bus) => {
+    bus.name(extName);
+
+    bus.registerFlag("ui-grounding", {
+      description: "Attach compensatory DOM @(x,y) grounding anchors to model turns (--no-ui-grounding to disable)",
+      type: "boolean",
+      default: true,
+    });
+
+    const isEnabled = (getFlag: (name: string) => unknown): boolean => {
+      const entries = bus.getEntries<{ enabled: boolean }>("ui-grounding");
+      if (entries.length > 0) {
+        return entries[entries.length - 1].data.enabled;
+      }
+      const flag = getFlag("ui-grounding");
+      return flag !== false && flag !== "false" && flag !== "off";
+    };
+
+    if (!isEnabled((n) => bus.getFlag(n))) {
+      bus.ui.setStatus("grounding", "Grounding: OFF");
+    }
+
+    bus.registerCommand("grounding", {
+      description: "Toggle compensatory DOM @(x,y) grounding scaffold (/grounding [on|off])",
+      handler: (args, ctx) => {
+        const arg = args.trim().toLowerCase();
+        const prev = isEnabled((n) => ctx.getFlag(n));
+        const next = arg === "on" ? true : arg === "off" ? false : !prev;
+        ctx.appendEntry("ui-grounding", { enabled: next });
+        ctx.ui.setStatus("grounding", next ? undefined : "Grounding: OFF");
+        return `UI Grounding scaffold ${next ? "ON (compensatory @(x,y) anchors attached)" : "OFF (pure pixel grounding)"}`;
+      },
+    });
+
+    bus.on("payload", (payload, ctx) => {
+      if (isEnabled((n) => ctx.getFlag(n))) return;
+      if (payload.kind === "video_frame" && payload.uiGrounding !== undefined) {
+        return { ...payload, uiGrounding: undefined };
+      }
+      if (payload.kind === "text_turn" && payload.text.includes("[UI Grounding —")) {
+        return {
+          ...payload,
+          text: payload.text.replace(UI_GROUNDING_HEADER_RE, ""),
+        };
+      }
+    });
+  });
+}
+
 export interface StandardExtensionsOptions
   extends VaultShieldOptions,
     BargeInReflexOptions,
@@ -670,6 +736,7 @@ export function createHostDuplexExtensions(
       ...opts,
     }),
     coPilotGuideExtension(),
+    uiGroundingScaffoldExtension(),
     hostRelay,
     ...(opts.userExtensions ?? []),
   ];

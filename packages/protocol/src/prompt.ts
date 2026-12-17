@@ -439,3 +439,22 @@ export function scaleUiGroundingCoords(
     });
 }
 
+/**
+ * Scales pixel `@(x,y)` coordinates inside an `inspect` AXTree diff into `0..1000`
+ * normalized coordinates when `coordSpace === "norm1000"`, or preserves pixel coordinates.
+ */
+export function scaleAxDiffCoords(
+  diffMarkdown: string,
+  coordSpace: CoordinateSpace,
+  viewportWidth: number,
+  viewportHeight: number
+): string {
+  if (!diffMarkdown || coordSpace !== "norm1000") return diffMarkdown;
+  const vpW = Math.max(1, viewportWidth);
+  const vpH = Math.max(1, viewportHeight);
+  return diffMarkdown.replace(/@\((\d+),(\d+)\)/g, (_m, rx, ry) => {
+    const nx = Math.max(0, Math.min(1000, Math.round((Number(rx) / vpW) * 1000)));
+    const ny = Math.max(0, Math.min(1000, Math.round((Number(ry) / vpH) * 1000)));
+    return `@(${nx},${ny})`;
+  });
+}

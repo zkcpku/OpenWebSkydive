@@ -1,6 +1,8 @@
 import {
   CoSpeechClauseDetector,
   SKYDIVE_DSL_EBNF_GRAMMAR,
+  base64ToBytes,
+  encodePcm16ToWavBase64,
   type OmniSessionConfig,
 } from "@openskydive/protocol";
 import type {
@@ -10,26 +12,6 @@ import type {
   OmniRealtimeAdapter,
   VideoFramePacket,
 } from "./types.js";
-
-function encodePcmFramesToWavBase64(pcmFrames: Uint8Array[], sampleRate: number): string {
-  const totalBytes = pcmFrames.reduce((acc, f) => acc + f.byteLength, 0);
-  const header = Buffer.alloc(44);
-  const byteRate = sampleRate * 2; // mono 16-bit
-  header.write("RIFF", 0);
-  header.writeUInt32LE(36 + totalBytes, 4);
-  header.write("WAVE", 8);
-  header.write("fmt ", 12);
-  header.writeUInt32LE(16, 16);
-  header.writeUInt16LE(1, 20); // PCM
-  header.writeUInt16LE(1, 22); // Mono
-  header.writeUInt32LE(sampleRate, 24);
-  header.writeUInt32LE(byteRate, 28);
-  header.writeUInt16LE(2, 32); // BlockAlign
-  header.writeUInt16LE(16, 34); // BitsPerSample
-  header.write("data", 36);
-  header.writeUInt32LE(totalBytes, 40);
-  return Buffer.concat([header, ...pcmFrames.map((f) => Buffer.from(f.buffer, f.byteOffset, f.byteLength))]).toString("base64");
-}
 
 interface HistoryTurn {
   role: "user" | "assistant";
@@ -90,14 +72,13 @@ export class OpenAICompatSseAdapter implements OmniRealtimeAdapter {
 
   pushAudioChunk(audio: AudioChunkPacket): void {
     this.audioSampleRate = audio.sampleRate || 16000;
-    const pcm = Buffer.from(audio.pcm16Base64, "base64");
     const slice = this.clauseDetector.pushFrame(
-      new Uint8Array(pcm.buffer, pcm.byteOffset, pcm.byteLength),
+      base64ToBytes(audio.pcm16Base64),
       audio.durationMs,
       audio.rms
     );
     if (slice) {
-      const wavB64 = encodePcmFramesToWavBase64(slice.pcmFrames, this.audioSampleRate);
+      const wavB64 = encodePcm16ToWavBase64(slice.pcmFrames, this.audioSampleRate);
       this.enqueueOrDispatchAudioClause(wavB64);
     }
   }
@@ -105,7 +86,7 @@ export class OpenAICompatSseAdapter implements OmniRealtimeAdapter {
   commitAudio(): void {
     const slice = this.clauseDetector.flush();
     if (!slice) return;
-    const wavB64 = encodePcmFramesToWavBase64(slice.pcmFrames, this.audioSampleRate);
+    const wavB64 = encodePcm16ToWavBase64(slice.pcmFrames, this.audioSampleRate);
     this.enqueueOrDispatchAudioClause(wavB64);
   }
 
