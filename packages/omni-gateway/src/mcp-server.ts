@@ -121,13 +121,26 @@ export const OPENSKYDIVE_MCP_TOOLS = [
       properties: {
         action: {
           type: "string",
-          enum: ["status", "reload", "command"],
+          enum: ["status", "reload", "command", "set_verbs", "set_flag"],
           description:
-            "Inspect mounted extensions ('status'), hot-reload ('reload'), or execute a slash command ('command')",
+            "Inspect mounted extensions ('status'), hot-reload ('reload'), execute a slash command ('command'), update active verbs ('set_verbs'), or set an extension flag ('set_flag')",
         },
         command: {
           type: "string",
           description: "Slash command to execute when action='command' (e.g. '/guide on' or '/pins')",
+        },
+        verbs: {
+          type: ["array", "null"],
+          items: { type: "string" },
+          description: "Active verb whitelist (or null for all verbs) when action='set_verbs'",
+        },
+        flag: {
+          type: "string",
+          description: "Extension flag name when action='set_flag' (e.g. 'guide')",
+        },
+        value: {
+          type: ["boolean", "string"],
+          description: "Extension flag value when action='set_flag'",
         },
       },
     },
@@ -245,7 +258,29 @@ export async function handleMcpJsonRpcRequest(
             } else if (args.action === "command") {
               const cmdRes = await agent.executeCommand(String(args.command ?? ""));
               textResult = JSON.stringify({ ok: cmdRes.handled, ...cmdRes });
+            } else if (args.action === "set_verbs") {
+              const nextVerbs = Array.isArray(args.verbs)
+                ? args.verbs.map((v: unknown) => String(v).trim()).filter(Boolean)
+                : null;
+              const diag = await agent.setActiveVerbs(nextVerbs);
+              textResult = JSON.stringify({
+                ok: true,
+                activeVerbs: diag.activeVerbs,
+                customVerbs: diag.customVerbs,
+              });
+            } else if (args.action === "set_flag") {
+              const flagName = String(args.flag ?? "").trim();
+              if (!flagName || (typeof args.value !== "boolean" && typeof args.value !== "string")) {
+                throw new Error("set_flag requires non-empty 'flag' and boolean/string 'value'");
+              }
+              const diag = await agent.setFlag(flagName, args.value);
+              textResult = JSON.stringify({
+                ok: true,
+                flags: diag.flags,
+                statuses: diag.statuses,
+              });
             } else {
+              await agent.start();
               textResult = JSON.stringify({
                 ok: true,
                 loadedPaths: agent.loadedExtensionPaths(),

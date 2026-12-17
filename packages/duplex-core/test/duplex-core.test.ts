@@ -1033,5 +1033,78 @@ test("Domain 10 (pi Extension Flag Registry Parity): registerFlag, getFlag, bool
   bus.dispose();
 });
 
+test("Domain 11 (Full-Duplex Intent Delivery Triad vs pi steer/followUp): coSpeak simultaneous stream, quiescent followUp after async effect, & steer abort", async () => {
+  type TriadPercept = { text: string };
+  type TriadAction = { kind: string };
+
+  const ingested: Array<{ text: string; epoch: number }> = [];
+  const drainedFollowUps: string[] = [];
+  let resolveSlowVerb: (() => void) | null = null;
+
+  const bus = new DuplexBus<TriadPercept, TriadAction>({
+    onFollowUpDrained: (p) => drainedFollowUps.push(p.text),
+    extensions: [
+      defineCoreExtension<TriadPercept, TriadAction>((b) => {
+        b.name("ext:triad");
+        b.onPercept((p, ctx) => {
+          ingested.push({ text: p.text, epoch: ctx.epoch });
+          return p;
+        });
+        b.registerVerb({
+          verb: "probe",
+          syntax: "probe",
+          parse: () => ({ action: { kind: "probe" } }),
+          execute: async () => {
+            await new Promise<void>((r) => {
+              resolveSlowVerb = r;
+            });
+          },
+        });
+      }),
+    ],
+  });
+
+  // 1. Start streaming `probe\n` -> `streamActive === true` & `inFlightEffects === 1`
+  bus.feed("probe\n");
+  assert.equal(bus.isQuiescent, false);
+
+  // 2. `coSpeak` delivers immediately on S_in(t) WITHOUT interrupting epoch or queueing!
+  const coRes = bus.coSpeak({ text: "co-speech: also fill memo" });
+  assert.equal(coRes.queued, false);
+  assert.equal(coRes.epoch, 1);
+  assert.deepEqual(ingested, [{ text: "co-speech: also fill memo", epoch: 1 }]);
+
+  // 3. `followUp` queues while stream + async `probe` effect are active
+  const fu1 = bus.followUp({ text: "follow-up: verify total after completion" });
+  assert.equal(fu1.queued, true);
+  assert.equal(bus.diagnostics().followUpQueued, 1);
+
+  // `flush()` ends token stream, but `inFlightEffects === 1` (`probe` still running), so follow-up waits!
+  bus.flush();
+  await Promise.resolve();
+  assert.equal(bus.diagnostics().inFlightEffects, 1);
+  assert.equal(drainedFollowUps.length, 0, "followUp waits until in-flight async verb effect settles");
+
+  // Resolve `probe` -> `inFlightEffects` drops to 0 -> `isQuiescent` becomes true -> `followUp` drains!
+  resolveSlowVerb!();
+  await new Promise((r) => setTimeout(r, 10));
+  assert.equal(bus.isQuiescent, true);
+  assert.deepEqual(drainedFollowUps, ["follow-up: verify total after completion"]);
+
+  // 4. `steer` (`mode: "interrupt"`) preempts in 0ms (`epoch` 1 -> 2) and discards stale queued follow-ups!
+  bus.feed("probe"); // partial un-terminated line -> `!isQuiescent`
+  bus.followUp({ text: "stale follow-up that must die on steer" });
+  assert.equal(bus.diagnostics().followUpQueued, 1);
+
+  const steerRes = bus.steer({ text: "steer: abort and click back" }, "user_correction");
+  assert.equal(steerRes.epoch, 2);
+  assert.equal(bus.diagnostics().followUpQueued, 0, "Stale follow-up cleared on steer preempt");
+  assert.equal(ingested[ingested.length - 1]?.text, "steer: abort and click back");
+  assert.equal(ingested[ingested.length - 1]?.epoch, 2);
+
+  bus.dispose();
+});
+
+
 
 

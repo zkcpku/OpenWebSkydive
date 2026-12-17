@@ -152,14 +152,27 @@ export class AgentOverChromeBridge {
   }
 
   /**
-   * Returns `DuplexAgent` kernel diagnostics for the bound (or latest) browser session.
+   * Returns `DuplexAgent` kernel diagnostics for the bound (or latest) browser session,
+   * falling back to the headless Gateway kernel when no browser tab is connected yet.
    */
   getDuplexDiagnostics(): DuplexDiagnostics | null {
-    const sessions = this.server?.listSessions() ?? [];
-    const match = this.boundSessionId
-      ? sessions.find((s) => s.sessionId === this.boundSessionId)
-      : sessions[sessions.length - 1];
-    return match?.duplexKernel ?? null;
+    return this.server?.getDiagnostics(this.boundSessionId ?? undefined) ?? null;
+  }
+
+  /**
+   * Dynamically restricts or restores (`null`) active DSL verbs across live sessions & headless kernel.
+   */
+  async setActiveVerbs(verbs: readonly string[] | null): Promise<DuplexDiagnostics> {
+    const srv = await this.ensureServer();
+    return srv.setActiveVerbs(verbs, this.boundSessionId ?? undefined);
+  }
+
+  /**
+   * Updates a registered `DuplexExtension` flag at runtime (`--guide`, `--profile`, etc.).
+   */
+  async setFlag(name: string, value: DuplexFlagValue): Promise<DuplexDiagnostics> {
+    const srv = await this.ensureServer();
+    return srv.setFlag(name, value, this.boundSessionId ?? undefined);
   }
 
   /**
@@ -528,6 +541,14 @@ export class AgentOverChromeBridge {
   async aiAct(instruction: string): Promise<void> {
     const srv = await this.ensureServer();
     await srv.submitPrompt(instruction, this.boundSessionId ?? undefined);
+  }
+
+  /**
+   * Queues a non-interrupting follow-up instruction to run once the current stream & verbs reach quiescence (`pi.followUp` counterpart).
+   */
+  async aiFollowUp(instruction: string): Promise<{ sessionId: string; queued: boolean; epoch: number }> {
+    const srv = await this.ensureServer();
+    return srv.followUp(instruction, this.boundSessionId ?? undefined);
   }
 
   /**

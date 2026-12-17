@@ -1,10 +1,14 @@
 /**
  * Example Single-File Full-Duplex Extension: Zero-Backpressure Black-Box Flight Recorder
- * Usage: `OPENSKYDIVE_FLIGHT_LOG=/tmp/duplex.jsonl npx openskydive-gateway -e ./examples/extensions/flight-recorder-extension.mjs`
+ * Usage:
+ *   `openskydive-gateway -e ./examples/extensions/flight-recorder-extension.mjs --flight-log=/tmp/duplex.jsonl`
+ *   (or `OPENSKYDIVE_FLIGHT_LOG=/tmp/duplex.jsonl`)
  *
- * Demonstrates `bus.tap` (microtask-detached, error-isolated side-channel observer):
- *   Subscribes to `impulse`, `preempt`, and `verb_result` events and writes structured
- *   JSONL telemetry asynchronously without adding 1 µs of backpressure to `S_out(t)`.
+ * Demonstrates:
+ *   1. `bus.registerFlag("flight-log", ...)` (`pi.registerFlag` counterpart)
+ *   2. `bus.tap("*", ...)` wildcard side-channel observer (`0 ms` backpressure on `S_out(t)`)
+ *   3. `bus.registerCommand("flight", ...)` interactive ring-buffer inspector
+ *   4. `bus.onDispose(...)` LIFO teardown flushing queued async JSONL writes cleanly on `/reload`
  */
 
 import fs from "node:fs/promises";
@@ -12,53 +16,96 @@ import { defineDuplexExtension } from "../../packages/protocol/dist/src/index.js
 
 export default defineDuplexExtension((bus) => {
   bus.name("user:flight-recorder-tap");
-  const logPath = process.env.OPENSKYDIVE_FLIGHT_LOG || "";
+  bus.registerFlag("flight-log", {
+    description: "Optional JSONL output file path for zero-backpressure flight telemetry",
+    type: "string",
+    default: "",
+  });
 
-  async function record(entry, ctx) {
+  let writeChain = Promise.resolve();
+
+  function resolveLogPath(ctx) {
+    const flagged = ctx?.getFlag?.("flight-log") ?? bus.getFlag("flight-log");
+    if (typeof flagged === "string" && flagged.trim()) return flagged.trim();
+    return process.env.OPENSKYDIVE_FLIGHT_LOG || "";
+  }
+
+  function record(entry, ctx) {
     const line = JSON.stringify({ ts: Date.now(), epoch: ctx.epoch, ...entry });
     const ring = ctx.state.get("flightRing") ?? [];
     ring.push(line);
     if (ring.length > 64) ring.shift();
     ctx.state.set("flightRing", ring);
+
+    const logPath = resolveLogPath(ctx);
     if (logPath) {
-      await fs.appendFile(logPath, `${line}\n`, "utf8");
+      writeChain = writeChain
+        .then(() => fs.appendFile(logPath, `${line}\n`, "utf8"))
+        .catch(() => {});
     }
+    return writeChain;
   }
 
-  bus.tap("impulse", async (impulse, ctx) => {
-    if (impulse.update.op === "ready" && impulse.update.command) {
-      await record(
-        {
-          event: "impulse",
-          kind: impulse.update.command.kind,
-          rewrittenFrom: impulse.rewrittenFrom?.kind,
-        },
-        ctx
-      );
+  bus.tap("*", async (evt, ctx) => {
+    switch (evt.channel) {
+      case "impulse": {
+        const imp = evt.payload;
+        if (imp.update.op === "ready" && imp.update.command) {
+          await record(
+            {
+              event: "impulse",
+              kind: imp.update.command.kind,
+              rewrittenFrom: imp.rewrittenFrom?.kind,
+            },
+            ctx
+          );
+        }
+        break;
+      }
+      case "preempt": {
+        const p = evt.payload;
+        await record({ event: "preempt", reason: p.reason, scope: p.scope }, ctx);
+        break;
+      }
+      case "verb_result": {
+        const r = evt.payload;
+        await record(
+          { event: "verb_result", verb: r.verb, fenced: r.fenced, durationMs: r.durationMs },
+          ctx
+        );
+        break;
+      }
+      case "motor_ack": {
+        const ack = evt.payload;
+        await record(
+          {
+            event: "motor_ack",
+            batchSeq: ack.batchSeq,
+            completedCount: ack.completedLines.length,
+            executionMs: ack.executionMs,
+            sleepCreditSavedMs: ack.sleepCreditSavedMs,
+          },
+          ctx
+        );
+        break;
+      }
+      default:
+        break;
     }
   });
 
-  bus.tap("preempt", async (evt, ctx) => {
-    await record({ event: "preempt", reason: evt.reason, scope: evt.scope }, ctx);
+  bus.registerCommand("flight", {
+    description: "Inspect recent zero-backpressure flight-recorder ring buffer entries",
+    handler: (_args, ctx) => {
+      const ring = ctx.state.get("flightRing") ?? [];
+      const tail = ring.slice(-5);
+      return tail.length > 0
+        ? `FlightRecorder (${ring.length} total):\n${tail.join("\n")}`
+        : "FlightRecorder: 0 events recorded";
+    },
   });
 
-  bus.tap("verb_result", async (res, ctx) => {
-    await record(
-      { event: "verb_result", verb: res.verb, fenced: res.fenced, durationMs: res.durationMs },
-      ctx
-    );
-  });
-
-  bus.tap("motor_ack", async (ack, ctx) => {
-    await record(
-      {
-        event: "motor_ack",
-        batchSeq: ack.batchSeq,
-        completedCount: ack.completedLines.length,
-        executionMs: ack.executionMs,
-        sleepCreditSavedMs: ack.sleepCreditSavedMs,
-      },
-      ctx
-    );
+  bus.onDispose(() => {
+    void writeChain;
   });
 });

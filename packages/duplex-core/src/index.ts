@@ -218,6 +218,24 @@ export interface DuplexFlagConflict {
   ignored: string;
 }
 
+/**
+ * Full-Duplex Intent Delivery Triad (contrasting with half-duplex `pi` `steer()` / `followUp()`):
+ * - `"co-speech"`: simultaneous injection onto `S_in(t)` while `S_out(t)` keeps streaming (zero preempt, zero turn wait).
+ * - `"interrupt"`: `0 ms` causal `epoch++` preempt + immediate corrective injection (clears pending follow-ups).
+ * - `"follow-up"`: queues until `S_out(t)` reaches quiescence (`flush()` + zero in-flight verb effects), or runs immediately if already quiescent.
+ */
+export type DuplexDeliveryMode = "co-speech" | "interrupt" | "follow-up";
+export type DuplexQueueMode = "one-at-a-time" | "all";
+
+export interface DuplexDeliverResult<TPercept> {
+  mode: DuplexDeliveryMode;
+  accepted: boolean;
+  queued: boolean;
+  percept: TPercept | null;
+  epoch: number;
+  droppedBy?: string;
+}
+
 export interface CoreBusContext<TPercept, TAction, TPreview = unknown> {
   readonly epoch: number;
   readonly generation: number;
@@ -232,6 +250,10 @@ export interface CoreBusContext<TPercept, TAction, TPreview = unknown> {
     accepted: boolean;
     fenced: boolean;
   };
+  /** Corrective `0 ms` preempt (`epoch++`) + immediate percept injection (`pi` `deliverAs: "steer"` counterpart). */
+  steer: (percept: TPercept, reason?: string) => DuplexDeliverResult<TPercept>;
+  /** Queues percept until `S_out(t)` reaches quiescence, or delivers immediately if idle (`pi` `deliverAs: "followUp"` counterpart). */
+  followUp: (percept: TPercept) => DuplexDeliverResult<TPercept>;
   emitDsl: (dslScript: string) => StreamActionUpdate<TAction, TPreview>[];
   /** Appends an immutable event-sourced state record without entering the LLM context (`pi.appendEntry` counterpart). */
   appendEntry: <TData = unknown>(customType: string, data: TData) => DuplexJournalEntry<TData>;
@@ -482,6 +504,10 @@ export class PrefixVerbStreamParser<TAction, TPreview = unknown> {
 
   clearVerbs(): void {
     this.verbs.clear();
+  }
+
+  get hasPendingLine(): boolean {
+    return this.insideThink || this.openTagHoldBuf.length > 0 || this.lineBuf.trim().length > 0;
   }
 
   parseLine(
@@ -1504,8 +1530,11 @@ export interface DuplexBusOptions<TPercept, TAction, TPreview = unknown> {
   flags?: Record<string, DuplexFlagValue>;
   /** Optional JSONL-serialized event-sourced journal entries loaded before extensions mount (`pi --continue` counterpart). */
   initialEntriesJsonl?: string;
+  /** Controls how quiescent `followUp()` items drain (`"one-at-a-time"` default, matching `pi` `AgentOptions.followUpMode`). */
+  followUpMode?: DuplexQueueMode;
   extensions?: CoreExtension<TPercept, TAction, TPreview>[];
   onActionUpdates?: (updates: StreamActionUpdate<TAction, TPreview>[], epoch: number) => void;
+  onFollowUpDrained?: (percept: TPercept, epoch: number) => void;
   onTapError?: (channel: CoreTapChannel, error: unknown, extensionName: string) => void;
   onExtensionError?: (hook: string, error: unknown, extensionName: string) => void;
 }
@@ -1513,6 +1542,9 @@ export interface DuplexBusOptions<TPercept, TAction, TPreview = unknown> {
 export interface DuplexBusDiagnostics extends DuplexKernelStats {
   seq: number;
   motorAcks: number;
+  inFlightEffects: number;
+  followUpQueued: number;
+  quiescent: boolean;
   verbs: string[];
   verbConflicts: DuplexVerbConflict[];
 }
@@ -1524,6 +1556,11 @@ export class DuplexBus<TPercept, TAction, TPreview = unknown> {
   private impulseSeq = 0;
   private macroSeq = 0;
   private motorAckCount = 0;
+  private streamActive = false;
+  private inFlightEffects = 0;
+  private drainingFollowUps = false;
+  private followUpQueue: Array<{ percept: TPercept; generation: number }> = [];
+  public followUpMode: DuplexQueueMode;
   readonly kernel: DuplexKernelEngine<
     TPercept,
     CoreImpulse<TAction, TPreview>,
@@ -1547,6 +1584,7 @@ export class DuplexBus<TPercept, TAction, TPreview = unknown> {
 
   constructor(opts: DuplexBusOptions<TPercept, TAction, TPreview> = {}) {
     this.opts = opts;
+    this.followUpMode = opts.followUpMode ?? "one-at-a-time";
     this.kernel = new DuplexKernelEngine({
       ui: opts.ui,
       flags: opts.flags,
@@ -1759,6 +1797,34 @@ export class DuplexBus<TPercept, TAction, TPreview = unknown> {
         const res = this.ingest(percept);
         return { accepted: res.accepted, fenced: false };
       },
+      steer: (percept, reason) => {
+        if (isGenerationStale()) {
+          return {
+            mode: "interrupt",
+            accepted: false,
+            queued: false,
+            percept: null,
+            epoch: this.kernel.epoch,
+            droppedBy: "generation_fenced",
+          };
+        }
+        const res = this.steer(percept, reason);
+        activeEpoch = this.kernel.epoch;
+        return res;
+      },
+      followUp: (percept) => {
+        if (isGenerationStale()) {
+          return {
+            mode: "follow-up",
+            accepted: false,
+            queued: false,
+            percept: null,
+            epoch: this.kernel.epoch,
+            droppedBy: "generation_fenced",
+          };
+        }
+        return this.followUp(percept);
+      },
       emitDsl: (dslScript) => {
         if (isGenerationStale() || activeEpoch !== this.kernel.epoch) return [];
         return this.emitDsl(dslScript, { sourceEpoch: activeEpoch });
@@ -1797,6 +1863,107 @@ export class DuplexBus<TPercept, TAction, TPreview = unknown> {
     return this.routeParsed(parsedItems, epoch);
   }
 
+  get isQuiescent(): boolean {
+    return !this.streamActive && !this.parser.hasPendingLine && this.inFlightEffects === 0;
+  }
+
+  clearFollowUpQueue(): TPercept[] {
+    const items = this.followUpQueue.map((q) => q.percept);
+    this.followUpQueue = [];
+    return items;
+  }
+
+  private drainFollowUpsIfQuiescent(): void {
+    if (this.drainingFollowUps || !this.isQuiescent || this.followUpQueue.length === 0) {
+      return;
+    }
+    this.drainingFollowUps = true;
+    try {
+      while (this.isQuiescent && this.followUpQueue.length > 0) {
+        const next = this.followUpQueue.shift()!;
+        const res = this.ingest(next.percept);
+        if (res.accepted && res.percept !== null) {
+          this.opts.onFollowUpDrained?.(res.percept, this.kernel.epoch);
+        }
+        if (this.followUpMode === "one-at-a-time") {
+          break;
+        }
+      }
+    } finally {
+      this.drainingFollowUps = false;
+    }
+  }
+
+  /**
+   * Unified Full-Duplex Intent Delivery (`co-speech` | `interrupt` | `follow-up`).
+   */
+  deliver(
+    percept: TPercept,
+    opts?: { mode?: DuplexDeliveryMode; reason?: string }
+  ): DuplexDeliverResult<TPercept> {
+    const mode = opts?.mode ?? "co-speech";
+    if (mode === "interrupt") {
+      this.preempt(opts?.reason ?? "steer");
+      const res = this.ingest(percept);
+      return {
+        mode,
+        accepted: res.accepted,
+        queued: false,
+        percept: res.percept,
+        epoch: this.kernel.epoch,
+        droppedBy: res.droppedBy,
+      };
+    }
+    if (mode === "follow-up") {
+      if (this.isQuiescent && this.followUpQueue.length === 0) {
+        const res = this.ingest(percept);
+        if (res.accepted && res.percept !== null) {
+          this.opts.onFollowUpDrained?.(res.percept, this.kernel.epoch);
+        }
+        return {
+          mode,
+          accepted: res.accepted,
+          queued: false,
+          percept: res.percept,
+          epoch: this.kernel.epoch,
+          droppedBy: res.droppedBy,
+        };
+      }
+      this.followUpQueue.push({ percept, generation: this.kernel.generation });
+      return {
+        mode,
+        accepted: true,
+        queued: true,
+        percept,
+        epoch: this.kernel.epoch,
+      };
+    }
+    const res = this.ingest(percept);
+    return {
+      mode: "co-speech",
+      accepted: res.accepted,
+      queued: false,
+      percept: res.percept,
+      epoch: this.kernel.epoch,
+      droppedBy: res.droppedBy,
+    };
+  }
+
+  /** Simultaneous co-speech injection onto `S_in(t)` without interrupting `S_out(t)`. */
+  coSpeak(percept: TPercept): DuplexDeliverResult<TPercept> {
+    return this.deliver(percept, { mode: "co-speech" });
+  }
+
+  /** Corrective `0 ms` preempt (`epoch++`) + immediate injection (`pi` `steer()` counterpart). */
+  steer(percept: TPercept, reason = "steer"): DuplexDeliverResult<TPercept> {
+    return this.deliver(percept, { mode: "interrupt", reason });
+  }
+
+  /** Quiescent continuation queued until `S_out(t)` + in-flight effects settle (`pi` `followUp()` counterpart). */
+  followUp(percept: TPercept): DuplexDeliverResult<TPercept> {
+    return this.deliver(percept, { mode: "follow-up" });
+  }
+
   ingest(percept: TPercept): { accepted: boolean; percept: TPercept | null; droppedBy?: string } {
     const epoch = this.kernel.epoch;
     const ctx = this.createContext(epoch);
@@ -1815,14 +1982,20 @@ export class DuplexBus<TPercept, TAction, TPreview = unknown> {
     if (opts?.sourceEpoch !== undefined && opts.sourceEpoch < this.kernel.epoch) {
       return [];
     }
+    if (tokenDelta.length > 0) {
+      this.streamActive = true;
+    }
     const epoch = this.kernel.epoch;
     const parsedItems = this.parser.feed(tokenDelta, epoch);
     return this.routeParsed(parsedItems, epoch);
   }
 
   flush(): StreamActionUpdate<TAction, TPreview>[] {
+    this.streamActive = false;
     const epoch = this.kernel.epoch;
-    return this.routeParsed(this.parser.flush(epoch), epoch);
+    const out = this.routeParsed(this.parser.flush(epoch), epoch);
+    this.drainFollowUpsIfQuiescent();
+    return out;
   }
 
   /**
@@ -1976,6 +2149,8 @@ export class DuplexBus<TPercept, TAction, TPreview = unknown> {
           if (effectCtx.isStale()) {
             settled = true;
             cleanup();
+            this.inFlightEffects = Math.max(0, this.inFlightEffects - 1);
+            this.drainFollowUpsIfQuiescent();
             this.kernel.emitTap(
               "effect",
               { verb: spec.verb, epoch: boundEpoch, fenced: true, durationMs: 0 },
@@ -2061,8 +2236,11 @@ export class DuplexBus<TPercept, TAction, TPreview = unknown> {
           } finally {
             settled = true;
             cleanup();
+            this.inFlightEffects = Math.max(0, this.inFlightEffects - 1);
+            this.drainFollowUpsIfQuiescent();
           }
         };
+        this.inFlightEffects += 1;
         if (spec.executionMode === "sequential") {
           const verbKey = spec.verb.trim().toLowerCase();
           const prev = this.verbSequentialTails.get(verbKey) ?? Promise.resolve();
@@ -2081,6 +2259,8 @@ export class DuplexBus<TPercept, TAction, TPreview = unknown> {
   }
 
   preempt(reason: string): CorePreemptEvent<TAction, TPreview> {
+    this.streamActive = false;
+    this.followUpQueue = [];
     const { previousEpoch, epoch } = this.kernel.advanceEpoch(reason);
     const cancelledUpdates = this.parser.cancelInFlight(reason, epoch);
     const evt: CorePreemptEvent<TAction, TPreview> = {
@@ -2137,6 +2317,9 @@ export class DuplexBus<TPercept, TAction, TPreview = unknown> {
       ...this.kernel.stats(),
       seq: this.impulseSeq,
       motorAcks: this.motorAckCount,
+      inFlightEffects: this.inFlightEffects,
+      followUpQueued: this.followUpQueue.length,
+      quiescent: this.isQuiescent,
       verbs: [...this.verbSpecs.keys()],
       verbConflicts: this.verbConflicts.map((c) => ({
         verb: c.verb,

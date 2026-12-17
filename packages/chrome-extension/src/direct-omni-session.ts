@@ -372,6 +372,18 @@ export class BrowserOmniRuntime {
       extensions: this.buildDirectExtensions(),
       onThinkingDelta: (delta) => this.onEvent({ type: "transcript.delta", role: "thinking", delta }),
       onMotorUpdates: (updates) => this.dispatchDirectUpdates(updates),
+      onFollowUpDrained: (percept) => {
+        if (percept.kind === "steering_text" && percept.text.trim()) {
+          this.turnStartWallMs = Date.now();
+          this.reportedTurnTtft = false;
+          this.timing.onUserSubmit(this.turnStartWallMs);
+          this.timing.onInputAccepted();
+          this.onEvent({ type: "transcript.delta", role: "user", delta: percept.text });
+          this.ledger.appendText("user_text", percept.text);
+          const enriched = `${this.buildMetadataHeader()}\n\nUser request:\n${percept.text}`;
+          this.dispatchTextToDirectBackend(enriched, percept.text);
+        }
+      },
     });
     const syncUpstream = () => {
       this.syncDirectUpstreamPrompt();
@@ -1253,6 +1265,10 @@ export class BrowserOmniRuntime {
 
     const enriched = `${this.buildMetadataHeader()}\n\nUser request:\n${steerText}`;
     this.dispatchTextToDirectBackend(enriched, steerText);
+  }
+
+  followUpText(text: string) {
+    return this.kernel.followUp(text);
   }
 
   onCommandResults(res: Extract<BgToPanelEvent, { type: "panel.commandResults" }>): void {

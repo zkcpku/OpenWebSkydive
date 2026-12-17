@@ -1612,6 +1612,15 @@ export class StreamingDslParser {
     Object.assign(this.opts, ctx, { customVerbs: this.customVerbMap });
   }
 
+  get hasPendingLine(): boolean {
+    return (
+      this.insideThinkTag ||
+      this.openTagHoldBuf.length > 0 ||
+      this.patchLines !== null ||
+      this.lineBuffer.trim().length > 0
+    );
+  }
+
   feed(
     tokenDelta: string,
     inputFrameCaptureTs: number,

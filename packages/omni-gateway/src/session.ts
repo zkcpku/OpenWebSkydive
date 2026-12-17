@@ -183,6 +183,19 @@ export class SkydiveGatewaySession {
       onMotorUpdates: (updates) => {
         this.routeKernelUpdatesToClient(updates);
       },
+      onFollowUpDrained: (percept) => {
+        if (percept.kind === "steering_text" && percept.text.trim()) {
+          this.turnStartWallMs = Date.now();
+          this.reportedTurnTtft = false;
+          this.kernel.timing.onUserSubmit(this.turnStartWallMs);
+          this.kernel.timing.onInputAccepted();
+          this.send({ type: "transcript.delta", role: "user", delta: percept.text });
+          this.kernel.ledger.appendText("user_text", percept.text);
+          this.checkAutoWindowCompaction();
+          const enriched = `${this.buildDynamicMetadataHeader()}\n\nUser request:\n${percept.text}`;
+          this.adapter?.pushTextTurn(enriched, "user");
+        }
+      },
     });
     const syncSessionGrammar = () => {
       this.adapter?.updateSessionInstructions?.(
@@ -887,6 +900,11 @@ export class SkydiveGatewaySession {
       submissionId: `bridge_${Date.now()}`,
       text,
     });
+  }
+
+  followUpExternal(text: string): { queued: boolean; epoch: number } {
+    const res = this.kernel.followUp(text);
+    return { queued: res.queued, epoch: res.epoch };
   }
 
   preemptExternal(reason = "external_bridge_preempt"): void {

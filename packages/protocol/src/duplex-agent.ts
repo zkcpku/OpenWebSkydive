@@ -4,12 +4,15 @@ import {
   type DuplexCommandInfo,
   type DuplexCommandResult,
   type DuplexCommandSpec,
+  type DuplexDeliverResult,
+  type DuplexDeliveryMode,
   type DuplexEventBus,
   type DuplexFlagConflict,
   type DuplexFlagInfo,
   type DuplexFlagSpec,
   type DuplexFlagValue,
   type DuplexJournalEntry,
+  type DuplexQueueMode,
   type DuplexUIBindings,
   type DuplexUIFacade,
   type DuplexVerbConflict,
@@ -227,6 +230,15 @@ export interface DuplexHookContext {
     percept: DuplexPercept,
     opts?: { allowAcrossEpochs?: boolean }
   ) => { accepted: boolean; fenced: boolean };
+  /** Corrective `0 ms` preempt (`epoch++`) + immediate percept/text injection (`pi` `deliverAs: "steer"` counterpart). */
+  steer: (
+    perceptOrText: DuplexPercept | string,
+    reason?: string
+  ) => DuplexDeliverResult<DuplexPercept>;
+  /** Queues percept/text until `S_out(t)` + async verbs settle, or delivers immediately if quiescent (`pi` `deliverAs: "followUp"` counterpart). */
+  followUp: (
+    perceptOrText: DuplexPercept | string
+  ) => DuplexDeliverResult<DuplexPercept>;
   /**
    * Emits composite motor / Liquid-Glass visual DSL lines onto `S_out(t)`.
    * Automatically causal-epoch-fenced (`returns []` if `epoch` advanced) and
@@ -431,12 +443,15 @@ export interface DuplexAgentOptions {
   flags?: Record<string, DuplexFlagValue>;
   /** Optional JSONL-serialized event-sourced journal entries loaded before extensions mount (`pi --continue` counterpart). */
   initialEntriesJsonl?: string;
+  /** Controls how quiescent `followUp()` items drain (`"one-at-a-time"` default, matching `pi` `AgentOptions.followUpMode`). */
+  followUpMode?: DuplexQueueMode;
   /** Optional mode-specific UI bindings (e.g. Chrome MV3 SidePanel notifications & status indicators). */
   ui?: DuplexUIBindings;
   /** Optional host-level extension bindings (e.g. `OmniGateway` `registerProvider` / `unregisterProvider`). */
   extensionHostBindings?: Record<string, unknown>;
   onThinkingDelta?: (delta: string) => void;
   onMotorUpdates?: (updates: CommandStreamUpdate[], epoch: number) => void;
+  onFollowUpDrained?: (percept: DuplexPercept, epoch: number) => void;
   onTapError?: (channel: TapChannel, error: unknown, extensionName: string) => void;
   onExtensionError?: (hook: string, error: unknown, extensionName: string) => void;
 }
@@ -475,6 +490,9 @@ export interface DuplexDiagnostics {
   errorsByExtension: Record<string, number>;
   entryCount: number;
   motorBatchesAcked: number;
+  inFlightVerbs: number;
+  followUpQueued: number;
+  quiescent: boolean;
   statuses: Record<string, string>;
   vfsDigest: string;
   windowId: number;
@@ -524,8 +542,15 @@ export class DuplexAgent {
   private verbSequentialTails = new Map<string, Promise<void>>();
   private macroSeq = 0;
   private motorAckCount = 0;
+  private streamActive = false;
+  private inFlightVerbs = 0;
+  private drainingFollowUps = false;
+  private followUpSeq = 0;
+  private followUpQueue: Array<{ percept: DuplexPercept; generation: number }> = [];
+  public followUpMode: DuplexQueueMode;
 
   constructor(opts: DuplexAgentOptions = {}) {
+    this.followUpMode = opts.followUpMode ?? "one-at-a-time";
     this.opts = {
       coordSpace: "norm1000",
       viewportWidth: 1280,
@@ -854,6 +879,34 @@ export class DuplexAgent {
         const res = this.ingestPercept(stamped);
         return { accepted: res.accepted, fenced: false };
       },
+      steer: (perceptOrText, reason) => {
+        if (isGenStale()) {
+          return {
+            mode: "interrupt",
+            accepted: false,
+            queued: false,
+            percept: null,
+            epoch: this.kernel.epoch,
+            droppedBy: "generation_fenced",
+          };
+        }
+        const res = this.steer(perceptOrText, reason);
+        activeEpoch = this.kernel.epoch;
+        return res;
+      },
+      followUp: (perceptOrText) => {
+        if (isGenStale()) {
+          return {
+            mode: "follow-up",
+            accepted: false,
+            queued: false,
+            percept: null,
+            epoch: this.kernel.epoch,
+            droppedBy: "generation_fenced",
+          };
+        }
+        return this.followUp(perceptOrText);
+      },
       emitDsl: (dslScript, emitOpts) => {
         if (isGenStale() || activeEpoch !== this.kernel.epoch) {
           return [];
@@ -975,6 +1028,122 @@ export class DuplexAgent {
     return res.updates;
   }
 
+  get isQuiescent(): boolean {
+    return !this.streamActive && !this.parser.hasPendingLine && this.inFlightVerbs === 0;
+  }
+
+  private normalizePerceptOrText(perceptOrText: DuplexPercept | string): DuplexPercept {
+    if (typeof perceptOrText === "string") {
+      return {
+        kind: "steering_text",
+        submissionId: `fu_${++this.followUpSeq}`,
+        text: perceptOrText,
+      };
+    }
+    return perceptOrText;
+  }
+
+  clearFollowUpQueue(): DuplexPercept[] {
+    const items = this.followUpQueue.map((q) => q.percept);
+    this.followUpQueue = [];
+    return items;
+  }
+
+  private drainFollowUpsIfQuiescent(): void {
+    if (this.drainingFollowUps || !this.isQuiescent || this.followUpQueue.length === 0) {
+      return;
+    }
+    this.drainingFollowUps = true;
+    try {
+      while (this.isQuiescent && this.followUpQueue.length > 0) {
+        const next = this.followUpQueue.shift()!;
+        const res = this.ingestPercept(next.percept);
+        if (res.accepted && res.percept !== null) {
+          this.opts.onFollowUpDrained?.(res.percept, this.kernel.epoch);
+        }
+        if (this.followUpMode === "one-at-a-time") {
+          break;
+        }
+      }
+    } finally {
+      this.drainingFollowUps = false;
+    }
+  }
+
+  /**
+   * Unified Full-Duplex Intent Delivery (`co-speech` | `interrupt` | `follow-up`).
+   */
+  deliver(
+    perceptOrText: DuplexPercept | string,
+    opts?: { mode?: DuplexDeliveryMode; reason?: string }
+  ): DuplexDeliverResult<DuplexPercept> {
+    const percept = this.normalizePerceptOrText(perceptOrText);
+    const mode = opts?.mode ?? "co-speech";
+    if (mode === "interrupt") {
+      this.preempt(opts?.reason ?? "steer");
+      const res = this.ingestPercept(percept);
+      return {
+        mode,
+        accepted: res.accepted,
+        queued: false,
+        percept: res.percept,
+        epoch: this.kernel.epoch,
+        droppedBy: res.droppedBy,
+      };
+    }
+    if (mode === "follow-up") {
+      if (this.isQuiescent && this.followUpQueue.length === 0) {
+        const res = this.ingestPercept(percept);
+        if (res.accepted && res.percept !== null) {
+          this.opts.onFollowUpDrained?.(res.percept, this.kernel.epoch);
+        }
+        return {
+          mode,
+          accepted: res.accepted,
+          queued: false,
+          percept: res.percept,
+          epoch: this.kernel.epoch,
+          droppedBy: res.droppedBy,
+        };
+      }
+      this.followUpQueue.push({ percept, generation: this.kernel.generation });
+      return {
+        mode,
+        accepted: true,
+        queued: true,
+        percept,
+        epoch: this.kernel.epoch,
+      };
+    }
+    const res = this.ingestPercept(percept);
+    return {
+      mode: "co-speech",
+      accepted: res.accepted,
+      queued: false,
+      percept: res.percept,
+      epoch: this.kernel.epoch,
+      droppedBy: res.droppedBy,
+    };
+  }
+
+  /** Simultaneous co-speech injection onto `S_in(t)` without interrupting `S_out(t)`. */
+  coSpeak(perceptOrText: DuplexPercept | string): DuplexDeliverResult<DuplexPercept> {
+    return this.deliver(perceptOrText, { mode: "co-speech" });
+  }
+
+  /** Corrective `0 ms` preempt (`epoch++`) + immediate injection (`pi` `steer()` counterpart). */
+  steer(
+    perceptOrText: DuplexPercept | string,
+    reason = "steer"
+  ): DuplexDeliverResult<DuplexPercept> {
+    return this.deliver(perceptOrText, { mode: "interrupt", reason });
+  }
+
+  /** Quiescent continuation queued until `S_out(t)` + in-flight verbs settle (`pi` `followUp()` counterpart). */
+  followUp(perceptOrText: DuplexPercept | string): DuplexDeliverResult<DuplexPercept> {
+    return this.deliver(perceptOrText, { mode: "follow-up" });
+  }
+
   /**
    * Ingests a sensory `DuplexPercept` on the afferent stream `S_in(t)`.
    * Runs synchronous `onPercept` filters and schedules detached `tap("percept")` observers.
@@ -1063,23 +1232,36 @@ export class DuplexAgent {
     }
 
     if (tokenDelta) {
+      this.streamActive = true;
       this.timing.onTokenDelta();
       this.ledger.appendText("assistant_dsl", tokenDelta);
     }
 
     const rawUpdates = this.parser.feed(tokenDelta, captureTs, tabGen);
-    return this.processParsedUpdates(rawUpdates);
+    const out = this.processParsedUpdates(rawUpdates);
+    if (
+      out.updates.some(
+        (u) => u.op === "ready" && (u.command?.kind === "idle" || u.command?.kind === "stop")
+      ) &&
+      !this.parser.hasPendingLine
+    ) {
+      this.streamActive = false;
+      this.drainFollowUpsIfQuiescent();
+    }
+    return out;
   }
 
   /**
    * Flushes any trailing un-terminated DSL line at clause/utterance completion.
    */
   flushTokens(opts?: { groundingCaptureTs?: number; tabGeneration?: number }): FeedTokensResult {
+    this.streamActive = false;
     const captureTs = opts?.groundingCaptureTs ?? this.currentFrame?.captureTs ?? Date.now();
     const tabGen = opts?.tabGeneration ?? this.currentFrame?.tabGeneration ?? this.fence.tabGeneration;
     const fenceCheck = this.fence.check(captureTs, tabGen);
     if (fenceCheck.stale) {
       this.parser.cancelInFlight("Stale flush discarded", captureTs, tabGen);
+      this.drainFollowUpsIfQuiescent();
       return {
         epoch: this.kernel.epoch,
         batchSeq: this.currentBatchSeq,
@@ -1090,7 +1272,9 @@ export class DuplexAgent {
       };
     }
     const rawUpdates = this.parser.flush(captureTs, tabGen);
-    return this.processParsedUpdates(rawUpdates);
+    const out = this.processParsedUpdates(rawUpdates);
+    this.drainFollowUpsIfQuiescent();
+    return out;
   }
 
   private processParsedUpdates(rawUpdates: CommandStreamUpdate[]): FeedTokensResult {
@@ -1286,6 +1470,8 @@ export class DuplexAgent {
       if (execCtx.isStale()) {
         settled = true;
         cleanup();
+        this.inFlightVerbs = Math.max(0, this.inFlightVerbs - 1);
+        this.drainFollowUpsIfQuiescent();
         this.kernel.emitTap(
           "verb_result",
           {
@@ -1381,9 +1567,12 @@ export class DuplexAgent {
       } finally {
         settled = true;
         cleanup();
+        this.inFlightVerbs = Math.max(0, this.inFlightVerbs - 1);
+        this.drainFollowUpsIfQuiescent();
       }
     };
 
+    this.inFlightVerbs += 1;
     if (spec.executionMode === "sequential") {
       const verbKey = spec.verb.trim().toLowerCase();
       const prev = this.verbSequentialTails.get(verbKey) ?? Promise.resolve();
@@ -1409,6 +1598,8 @@ export class DuplexAgent {
       invokeOnMotorUpdates?: boolean;
     }
   ): PreemptEvent {
+    this.streamActive = false;
+    this.followUpQueue = [];
     const { previousEpoch, epoch } = this.kernel.advanceEpoch(reason);
 
     const retireTs = opts?.retiredFrameTs ?? this.currentFrame?.captureTs;
@@ -1539,6 +1730,9 @@ export class DuplexAgent {
       errorsByExtension: k.errorsByExtension,
       entryCount: k.entryCount,
       motorBatchesAcked: this.motorAckCount,
+      inFlightVerbs: this.inFlightVerbs,
+      followUpQueued: this.followUpQueue.length,
+      quiescent: this.isQuiescent,
       statuses: k.statuses,
       vfsDigest: this.vfs.snapshotDigest(),
       windowId: this.ledger.windowId,

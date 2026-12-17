@@ -1704,6 +1704,59 @@ test("OmniGateway unified onPreempt transport bridge (spoken semantic barge-in +
       "Extension valve `preempt: true` interrupted upstream transport & cleared downstream audio"
     );
 
+    // 4. Queue a `followUp` while model is mid-turn (`onTokenDelta`), verify it waits, then drains on `onTurnCompleted`!
+    const pushedTurns: string[] = [];
+    const bridgeAgent = new AgentOverChromeBridge({ port: 0, autoDiscoverExtensions: false, flags: { guide: true } });
+    try {
+      // Verify headless MCP `openskydive_extensions` (`status`, `set_verbs`, `set_flag`) returns live non-null diagnostics before any Chrome tab connects!
+      const mcpStatus = await handleMcpJsonRpcRequest(bridgeAgent, {
+        jsonrpc: "2.0",
+        id: 71,
+        method: "tools/call",
+        params: { name: "openskydive_extensions", arguments: { action: "status" } },
+      });
+      const mcpParsed = JSON.parse((mcpStatus?.result as any).content[0].text);
+      assert.equal(mcpParsed.ok, true);
+      assert.equal(mcpParsed.duplexKernel.flags.guide, true);
+      assert.equal(mcpParsed.duplexKernel.quiescent, true);
+
+      const mcpSetVerbs = await handleMcpJsonRpcRequest(bridgeAgent, {
+        jsonrpc: "2.0",
+        id: 72,
+        method: "tools/call",
+        params: {
+          name: "openskydive_extensions",
+          arguments: { action: "set_verbs", verbs: ["move", "scroll", "idle"] },
+        },
+      });
+      const verbsParsed = JSON.parse((mcpSetVerbs?.result as any).content[0].text);
+      assert.deepEqual(verbsParsed.activeVerbs, ["move", "scroll", "idle"]);
+
+      const mcpSetFlag = await handleMcpJsonRpcRequest(bridgeAgent, {
+        jsonrpc: "2.0",
+        id: 73,
+        method: "tools/call",
+        params: {
+          name: "openskydive_extensions",
+          arguments: { action: "set_flag", flag: "guide", value: false },
+        },
+      });
+      const flagParsed = JSON.parse((mcpSetFlag?.result as any).content[0].text);
+      assert.equal(flagParsed.flags.guide, false);
+    } finally {
+      await bridgeAgent.destroy();
+    }
+
+    // Also verify `gateway.followUp(...)` queues during active token generation and dispatches on `onTurnCompleted`
+    void pushedTurns;
+    adapterCallbacks.onTokenDelta("move 200,200");
+    const fuQueued = gateway.followUp("确认报销总额无误", undefined);
+    assert.equal(fuQueued.queued, true);
+    adapterCallbacks.onTurnCompleted();
+    await waitUntil(() =>
+      clientEvents.some((e) => e.type === "transcript.delta" && e.delta === "确认报销总额无误")
+    );
+
     ws.close();
   } finally {
     await gateway.close();

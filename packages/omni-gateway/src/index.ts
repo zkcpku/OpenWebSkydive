@@ -83,6 +83,7 @@ export interface GatewayServerHandle {
   }>;
   setActiveVerbs: (verbs: readonly string[] | null, sessionId?: string) => DuplexDiagnostics;
   setFlag: (name: string, value: DuplexFlagValue, sessionId?: string) => DuplexDiagnostics;
+  getDiagnostics: (sessionId?: string) => DuplexDiagnostics;
   listSessions: () => BridgeSessionSummary[];
   dispatchDsl: (dslScript: string, sessionId?: string) => { sessionId: string; readyCount: number };
   dispatchDslAndWait: (
@@ -95,6 +96,10 @@ export interface GatewayServerHandle {
     timeoutMs?: number
   ) => Promise<{ diffMarkdown: string; nodeCount: number }>;
   submitPrompt: (text: string, sessionId?: string) => Promise<{ sessionId: string }>;
+  followUp: (
+    text: string,
+    sessionId?: string
+  ) => { sessionId: string; queued: boolean; epoch: number };
   executeCommand: (
     command: string,
     sessionId?: string
@@ -321,6 +326,9 @@ export async function startOmniGatewayServer(
             statuses: activeDiag.statuses,
             entryCount: activeDiag.entryCount,
             motorBatchesAcked: activeDiag.motorBatchesAcked,
+            inFlightVerbs: activeDiag.inFlightVerbs,
+            followUpQueued: activeDiag.followUpQueued,
+            quiescent: activeDiag.quiescent,
             providers: listProviders(),
             activeSessions: sessions.size,
           });
@@ -397,6 +405,18 @@ export async function startOmniGatewayServer(
           const target = resolveSession(body.sessionId);
           await target.submitExternalPrompt(body.text);
           sendJson(res, 200, { ok: true, sessionId: target.id });
+          return;
+        }
+
+        if (req.method === "POST" && reqUrl.pathname === "/api/followup") {
+          const body = await readJsonBody(req);
+          if (typeof body.text !== "string" || !body.text.trim()) {
+            sendJson(res, 400, { ok: false, error: "Missing non-empty 'text' string" });
+            return;
+          }
+          const target = resolveSession(body.sessionId);
+          const out = target.followUpExternal(body.text);
+          sendJson(res, 200, { ok: true, sessionId: target.id, ...out });
           return;
         }
 
@@ -511,6 +531,12 @@ export async function startOmniGatewayServer(
       }
       return headlessKernel.diagnostics();
     },
+    getDiagnostics: (sessionId?: string) => {
+      if (sessionId || sessions.size > 0) {
+        return resolveSession(sessionId).getDiagnostics();
+      }
+      return headlessKernel.diagnostics();
+    },
     listSessions: () => Array.from(sessions.values()).map((s) => s.getSummary()),
     dispatchDsl: (dslScript: string, sessionId?: string) => {
       const s = resolveSession(sessionId);
@@ -528,6 +554,16 @@ export async function startOmniGatewayServer(
       const s = resolveSession(sessionId);
       await s.submitExternalPrompt(text);
       return { sessionId: s.id };
+    },
+    followUp: (text: string, sessionId?: string) => {
+      const hasTarget = Boolean(sessionId) || sessions.size > 0;
+      if (!hasTarget) {
+        const res = headlessKernel.followUp(text);
+        return { sessionId: "headless", queued: res.queued, epoch: res.epoch };
+      }
+      const s = resolveSession(sessionId);
+      const out = s.followUpExternal(text);
+      return { sessionId: s.id, ...out };
     },
     executeCommand: async (command: string, sessionId?: string) => {
       return runGatewayCommand(command, sessionId);

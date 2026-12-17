@@ -1291,6 +1291,27 @@ test("DuplexAgent --guide CLI flag parity & 100% zero-regex spaceless multi-char
     assert.equal(cmds[6].points.length, 2);
   }
 
+  // 4. Full-Duplex Delivery Triad on `DuplexAgent` (`coSpeak` / `followUp` draining on `.` harmonic idle / `steer`)
+  const drainedTexts: string[] = [];
+  const triadAgent = new DuplexAgent({
+    onFollowUpDrained: (p) => {
+      if (p.kind === "steering_text") drainedTexts.push(p.text);
+    },
+  });
+  triadAgent.feedTokens("m320,240"); // partial line in flight -> `!isQuiescent`
+  assert.equal(triadAgent.isQuiescent, false);
+  const co = triadAgent.coSpeak("边说边补一句备注");
+  assert.equal(co.queued, false);
+  const fu = triadAgent.followUp("全部完成后截图");
+  assert.equal(fu.queued, true);
+  assert.equal(triadAgent.diagnostics().followUpQueued, 1);
+
+  // Harmonic 1-token `.` (`idle`) completes the active stream and drains `followUp` at quiescence!
+  triadAgent.feedTokens("\n.\n");
+  assert.equal(triadAgent.isQuiescent, true);
+  assert.deepEqual(drainedTexts, ["全部完成后截图"]);
+  triadAgent.dispose();
+
   agent.dispose();
 });
 

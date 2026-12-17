@@ -1330,6 +1330,7 @@ chrome.runtime.onMessage.addListener((msg) => {
     return diag;
   },
   getFlag: (name: string) => runtime?.getFlag(name),
+  followUpText: (text: string) => runtime?.followUpText(text) ?? null,
   getDuplexDiagnostics: () => runtime?.getDuplexDiagnostics() ?? null,
   getTimingSnapshot: () => runtime?.getTimingSnapshot() ?? latestTiming,
   getSessionTrace: () => buildTraceReport(),
