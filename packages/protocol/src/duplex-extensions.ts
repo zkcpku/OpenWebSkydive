@@ -274,6 +274,18 @@ export function workspaceStateExtension(cb: WorkspaceStateCallbacks = {}): Duple
       },
     });
 
+    bus.registerCommand("co", {
+      description: "Inject simultaneous co-speech instruction without preempting active stream (/co <text>)",
+      handler: (args, ctx) => {
+        const text = args.trim();
+        if (!text) return "Usage: /co <instruction>";
+        const res = ctx.coSpeak(text);
+        return res.accepted
+          ? `Co-speech delivered simultaneously (epoch #${res.epoch}, zero preempt): "${text}"`
+          : `Co-speech dropped (${res.droppedBy ?? "filtered"}, epoch #${res.epoch})`;
+      },
+    });
+
     // Sync VFS UI/Gateway state automatically whenever an extension hook or custom verb mutates `ctx.vfs`
     bus.tap("percept", (_p, ctx) => {
       if (ctx.vfs.mutationCount !== lastSyncedMutations) {

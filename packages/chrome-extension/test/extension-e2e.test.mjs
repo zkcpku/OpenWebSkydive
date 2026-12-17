@@ -1035,7 +1035,7 @@ test("Real Chromium MV3 Extension E2E: CDP Screencast, 9-step AXTree inspect, Du
     const chatAfterSlash = await panelPage.locator("#pane-chat").textContent();
     assert.match(
       chatAfterSlash ?? "",
-      /\[DuplexBus epoch=#\d+ gen=#1\].*activeVerbs=\[all\].*commands=\[\/compact, \/followup, \/guide, \/pins\].*\[\/guide\] Guide Mode STRICT.*activeVerbs=\[move,scroll,draw,say,idle,pin\].*\[\/guide\] Guide Mode OFF.*\[\/pins\].*MV3 Duplex Pin.*\[\/compact\] Window #\d+ -> #\d+ compacted.*\[DuplexBus \/reload\] Hot-reloaded.*gen=#2 fenced & VFS preserved/s,
+      /\[DuplexBus epoch=#\d+ gen=#1\].*activeVerbs=\[all\].*commands=\[\/compact, \/followup, \/co, \/guide, \/pins\].*\[\/guide\] Guide Mode STRICT.*activeVerbs=\[move,scroll,draw,say,idle,pin\].*\[\/guide\] Guide Mode OFF.*\[\/pins\].*MV3 Duplex Pin.*\[\/compact\] Window #\d+ -> #\d+ compacted.*\[DuplexBus \/reload\] Hot-reloaded.*gen=#2 fenced & VFS preserved/s,
       `Expected /extensions, /guide, /pins, /compact, and /reload slash commands to execute cleanly in #pane-chat, got: ${chatAfterSlash}`
     );
     assert.match(

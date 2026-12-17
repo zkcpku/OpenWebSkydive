@@ -93,4 +93,17 @@ pnpm eval:duplex-live  # Live local Qwen3-VL-4B zero-shot custom `pin` verb + ch
 npx openskydive-gateway --port 8787 -e ./examples/extensions/deferred-verbs-extension.ts
 ```
 
-Inside the Chrome MV3 SidePanel steering bar, type `/help` to list all built-in and extension slash commands, `/extensions` to inspect live `DuplexKernelEngine` diagnostics (`epoch`, `generation`, `activeVerbs`, valve latency, isolated fault counters), `/verbs [all | v1,v2,...]` to dynamically inspect or restrict active DSL verbs with live EBNF sync, `/guide on | strict | off` to toggle built-in `core:co-pilot-guide` Co-Pilot Guide Mode out of the box, `/compact [focus]` for zero-blocking window compaction, or `/reload` to hot-swap extensions while preserving `VirtualFileSystem` memory and `epoch`.
+Inside the Chrome MV3 SidePanel steering bar, type `/help` to list all built-in and extension slash commands, `/co <text>` for zero-preempt simultaneous co-speech injection, `/followup <text>` to queue quiescent follow-up tasks, `/extensions` to inspect live `DuplexKernelEngine` diagnostics (`epoch`, `generation`, `activeVerbs`, valve latency, isolated fault counters), `/verbs [all | v1,v2,...]` to dynamically inspect or restrict active DSL verbs with live EBNF sync, `/guide on | strict | off` to toggle built-in `core:co-pilot-guide` Co-Pilot Guide Mode out of the box, `/compact [focus]` for zero-blocking window compaction, or `/reload` to hot-swap extensions while preserving `VirtualFileSystem` memory and `epoch`.
+
+---
+
+## 4. Self-Bootstrapped Core Extensions (`duplex-extensions.ts`)
+
+Every built-in browser capability runs on the exact same `DuplexExtension` bus via 7 self-contained extensions:
+1. `core:vault-shield` (`onPercept`): shields `1Password`, `Bitwarden`, password managers, and incognito windows with `0 ms` epoch preemption.
+2. `core:frame-dedupe` (`onPercept`): `O(1)` strided FNV-1a fingerprinting to mark static frames while preserving SPA `uiGrounding` updates.
+3. `core:barge-in-reflex` (`onPercept`): detects Chinese/English semantic abort phrases (`"不对"`, `"停一下"`, `"cancel"`) and triggers `0 ms` transport + physical CDP interruption via `onPreempt`.
+4. `core:guardian-valve` (`onImpulse`): blocks `javascript:` / credential exfiltration URLs and transmutes high-risk raw `click` impulses into `confirm` countdown rings (`< 0.1 ms`).
+5. `core:workspace-state` (`onImpulse` + `registerCommand` + `tap`): manages `task.*` spoken task handles, `vfs.*` / `*** Begin Patch` VFS files, `context.new` window compaction, and built-in `/compact`, `/followup`, and `/co` commands.
+6. `core:co-pilot-guide` (`registerFlag` + `registerCommand` + `onModelPayload` + `onImpulse` + `setActiveVerbs`): `--guide` / `/guide on|strict|off` co-pilot mode with ephemeral outbound `[CO-PILOT GUIDE MODE]` wire projection, `< 0.05 ms` `click -> circle` transmutation, and strict EBNF verb pruning.
+7. `core:causal-spans` (`tap('*')`): vendor-neutral causal epoch span tracer (`DuplexSpanRecord` with `traceId = "skydive:epoch:N"`, `preNewlineHeadStartMs` pre-`\n` flight telemetry, Action Transmutation, and `motor_ack` proprioception).

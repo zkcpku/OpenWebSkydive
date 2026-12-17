@@ -234,6 +234,10 @@ export interface DuplexHookContext {
     percept: DuplexPercept,
     opts?: { allowAcrossEpochs?: boolean }
   ) => { accepted: boolean; fenced: boolean };
+  /** Simultaneous co-speech percept/text injection onto `S_in(t)` without interrupting `S_out(t)` (`0 ms` zero-preempt). */
+  coSpeak: (
+    perceptOrText: DuplexPercept | string
+  ) => DuplexDeliverResult<DuplexPercept>;
   /** Corrective `0 ms` preempt (`epoch++`) + immediate percept/text injection (`pi` `deliverAs: "steer"` counterpart). */
   steer: (
     perceptOrText: DuplexPercept | string,
@@ -490,6 +494,7 @@ export interface DuplexAgentOptions {
   extensionHostBindings?: Record<string, unknown>;
   onThinkingDelta?: (delta: string) => void;
   onMotorUpdates?: (updates: CommandStreamUpdate[], epoch: number) => void;
+  onCoSpeakDelivered?: (percept: DuplexPercept, epoch: number) => void;
   onFollowUpDrained?: (percept: DuplexPercept, epoch: number) => void;
   onTapError?: (channel: TapChannel, error: unknown, extensionName: string) => void;
   onExtensionError?: (hook: string, error: unknown, extensionName: string) => void;
@@ -702,13 +707,17 @@ export class DuplexAgent {
    * (`computer.command.results`) onto `events` and detached `tap("motor_ack")` observers (`0 ms` stall).
    */
   ackMotorBatch(ack: Omit<DuplexMotorAck, "epoch">): DuplexMotorAck {
+    const epoch = this.kernel.epoch;
+    const boundGen = this.kernel.generation;
     const fullAck: DuplexMotorAck = {
       ...ack,
-      epoch: this.kernel.epoch,
+      epoch,
     };
     this.motorAckCount += 1;
     this.events.emit("motor:batch_executed", fullAck);
-    this.kernel.emitTap("motor_ack", fullAck, this.createHookContext(this.kernel.epoch));
+    this.kernel.emitTap("motor_ack", fullAck, (extName) =>
+      this.createHookContext(epoch, boundGen, extName)
+    );
     return fullAck;
   }
 
@@ -802,7 +811,10 @@ export class DuplexAgent {
       tokenPosition: this.ledger.tokenPosition,
       requestedNote: customNote,
     };
-    const extNotes = this.kernel.runCompactMutators(evt, this.createHookContext(this.kernel.epoch));
+    const boundGen = this.kernel.generation;
+    const extNotes = this.kernel.runCompactMutators(evt, (extName) =>
+      this.createHookContext(this.kernel.epoch, boundGen, extName)
+    );
     const combined = [customNote?.trim(), ...extNotes].filter(Boolean).join(" | ");
     const summary = this.ledger.resetWindow(combined || undefined);
     this.events.emit("window:compacted", summary);
@@ -814,7 +826,10 @@ export class DuplexAgent {
   }
 
   executeCommand(rawInput: string): Promise<DuplexCommandResult> {
-    return this.kernel.executeCommand(rawInput, this.createHookContext(this.kernel.epoch));
+    const boundGen = this.kernel.generation;
+    return this.kernel.executeCommand(rawInput, (extName) =>
+      this.createHookContext(this.kernel.epoch, boundGen, extName)
+    );
   }
 
   /**
@@ -924,6 +939,19 @@ export class DuplexAgent {
           percept.kind === "feedback" ? { ...percept, epoch: activeEpoch } : percept;
         const res = this.ingestPercept(stamped);
         return { accepted: res.accepted, fenced: false };
+      },
+      coSpeak: (perceptOrText) => {
+        if (isGenStale()) {
+          return {
+            mode: "co-speech",
+            accepted: false,
+            queued: false,
+            percept: null,
+            epoch: this.kernel.epoch,
+            droppedBy: "generation_fenced",
+          };
+        }
+        return this.coSpeak(perceptOrText);
       },
       steer: (perceptOrText, reason) => {
         if (isGenStale()) {
@@ -1095,9 +1123,9 @@ export class DuplexAgent {
   prepareModelPayload<TPayload extends DuplexModelPayload = DuplexModelPayload>(
     payload: TPayload
   ): TPayload | null {
-    return this.kernel.runModelPayloadMutators(
-      payload,
-      this.createHookContext(this.kernel.epoch)
+    const boundGen = this.kernel.generation;
+    return this.kernel.runModelPayloadMutators(payload, (extName) =>
+      this.createHookContext(this.kernel.epoch, boundGen, extName)
     );
   }
 
@@ -1185,6 +1213,9 @@ export class DuplexAgent {
       };
     }
     const res = this.ingestPercept(percept, { deliveryMode: "co-speech" });
+    if (res.accepted && res.percept !== null) {
+      this.opts.onCoSpeakDelivered?.(res.percept, this.kernel.epoch);
+    }
     return {
       mode: "co-speech",
       accepted: res.accepted,
@@ -1221,14 +1252,11 @@ export class DuplexAgent {
     percept: DuplexPercept,
     opts?: { deliveryMode?: DuplexDeliveryMode }
   ): IngestPerceptResult {
-    const epoch = this.kernel.epoch;
-    const ctx = this.createHookContext(
-      epoch,
-      this.kernel.generation,
-      "runtime",
-      opts?.deliveryMode ?? "co-speech"
-    );
-    const filtered = this.kernel.runFilters(percept, ctx);
+    const boundGen = this.kernel.generation;
+    const deliveryMode = opts?.deliveryMode ?? "co-speech";
+    const ctxFactory = (extName: string) =>
+      this.createHookContext(this.kernel.epoch, boundGen, extName, deliveryMode);
+    const filtered = this.kernel.runFilters(percept, ctxFactory);
     if (!filtered.accepted || !filtered.percept) {
       return filtered;
     }
@@ -1265,7 +1293,7 @@ export class DuplexAgent {
         break;
     }
 
-    this.kernel.emitTap("percept", current, ctx);
+    this.kernel.emitTap("percept", current, ctxFactory);
     return { accepted: true, percept: current };
   }
 
@@ -1380,7 +1408,16 @@ export class DuplexAgent {
       toKind: string;
       reason?: string;
     }> = [];
-    const ctx = this.createHookContext(epoch);
+    const boundGen = this.kernel.generation;
+    const ctxCache = new Map<string, DuplexHookContext>();
+    const getExtCtx = (extName: string) => {
+      let cached = ctxCache.get(extName);
+      if (!cached) {
+        cached = this.createHookContext(epoch, boundGen, extName);
+        ctxCache.set(extName, cached);
+      }
+      return cached;
+    };
     const blockedIds = new Set<string>();
 
     for (const upd of rawUpdates) {
@@ -1409,7 +1446,7 @@ export class DuplexAgent {
         emittedAtMs: Date.now(),
       };
 
-      const valveOut = this.kernel.runValves(impulse, ctx, (nextCmd, reason) => {
+      const valveOut = this.kernel.runValves(impulse, getExtCtx, (nextCmd, reason) => {
         if (impulse.update.command) {
           const prevCmd = impulse.update.command;
           impulse.rewrittenFrom = impulse.rewrittenFrom ?? prevCmd;
@@ -1451,7 +1488,7 @@ export class DuplexAgent {
 
       acceptedUpdates.push(impulse.update);
       impulses.push(impulse);
-      this.kernel.emitTap("impulse", impulse, ctx);
+      this.kernel.emitTap("impulse", impulse, getExtCtx);
 
       // Dispatch custom extension verb execution non-blockingly when `ready`
       if (impulse.update.op === "ready" && impulse.update.command?.kind === "custom") {
@@ -1488,6 +1525,8 @@ export class DuplexAgent {
     const ownerName =
       this.verbOwners.get(spec.verb.trim().toLowerCase())?.name ?? "runtime";
     const hookCtx = this.createHookContext(boundEpoch, boundGeneration, ownerName);
+    const scopedCtxFactory = (extName: string) =>
+      this.createHookContext(boundEpoch, boundGeneration, extName);
     const execCtx: DuplexVerbExecutionContext = Object.assign(hookCtx, {
       commandId: update.id,
       inputFrameCaptureTs: update.inputFrameCaptureTs,
@@ -1498,7 +1537,6 @@ export class DuplexAgent {
         if (settled || isInvocationStale()) {
           return { accepted: false, fenced: true };
         }
-        const tapCtx = this.createHookContext(boundEpoch, boundGeneration);
         let finalOut: string | undefined = progressText;
         let suppressed = false;
         let accepted = true;
@@ -1514,7 +1552,7 @@ export class DuplexAgent {
               isError: false,
             },
             "output",
-            tapCtx
+            scopedCtxFactory
           );
           suppressed = patched.suppressed;
           finalOut = patched.value;
@@ -1539,14 +1577,13 @@ export class DuplexAgent {
             partial: true,
             suppressed: suppressed || undefined,
           },
-          tapCtx
+          scopedCtxFactory
         );
         return { accepted, fenced: false };
       },
     });
 
     const runVerb = async () => {
-      const tapCtx = this.createHookContext(boundEpoch, boundGeneration);
       if (execCtx.isStale()) {
         settled = true;
         cleanup();
@@ -1560,7 +1597,7 @@ export class DuplexAgent {
             fenced: true,
             durationMs: 0,
           },
-          tapCtx
+          scopedCtxFactory
         );
         return;
       }
@@ -1582,7 +1619,7 @@ export class DuplexAgent {
               isError: false,
             },
             "output",
-            tapCtx
+            scopedCtxFactory
           );
           suppressed = patched.suppressed;
           finalOut = patched.value;
@@ -1604,7 +1641,7 @@ export class DuplexAgent {
             output: suppressed ? undefined : finalOut,
             suppressed: suppressed || undefined,
           },
-          tapCtx
+          scopedCtxFactory
         );
       } catch (err: any) {
         settled = true;
@@ -1623,7 +1660,7 @@ export class DuplexAgent {
               error: errMsg,
             },
             "output",
-            tapCtx
+            scopedCtxFactory
           );
           if (!recovered.suppressed && typeof recovered.value === "string" && recovered.value.trim()) {
             execCtx.injectPercept({
@@ -1642,7 +1679,7 @@ export class DuplexAgent {
             durationMs: Math.max(0, Date.now() - startMs),
             error: errMsg,
           },
-          tapCtx
+          scopedCtxFactory
         );
       } finally {
         settled = true;
@@ -1718,9 +1755,10 @@ export class DuplexAgent {
       recoveryPrompt,
     };
 
-    const ctx = this.createHookContext(epoch);
-    this.kernel.notifyPreempt(evt, ctx);
-    this.kernel.emitTap("preempt", evt, ctx);
+    const boundGen = this.kernel.generation;
+    const ctxFactory = (extName: string) => this.createHookContext(epoch, boundGen, extName);
+    this.kernel.notifyPreempt(evt, ctxFactory);
+    this.kernel.emitTap("preempt", evt, ctxFactory);
     if (opts?.invokeOnMotorUpdates !== false && cancelledUpdates.length > 0) {
       this.opts.onMotorUpdates?.(cancelledUpdates, epoch);
     }
@@ -1763,7 +1801,10 @@ export class DuplexAgent {
       prompt += `\n\nACTIVE VERB SCOPE: Emit ONLY [${activeVerbs.join(", ")}]. All other verbs are temporarily disabled.`;
     }
 
-    return this.kernel.applyPromptMutators(prompt, this.createHookContext(this.kernel.epoch));
+    const boundGen = this.kernel.generation;
+    return this.kernel.applyPromptMutators(prompt, (extName) =>
+      this.createHookContext(this.kernel.epoch, boundGen, extName)
+    );
   }
 
   /**

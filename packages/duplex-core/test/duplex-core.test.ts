@@ -1373,6 +1373,133 @@ test("Domain 14 (500-Seed Differential Chunk-Split, CRLF & UTF-16 Surrogate Fuzz
   unit.bus.dispose();
 });
 
+test("Domain 15 (Action Transmutation Execute-Skip Safety, Per-Extension Source Attribution, & ctx.coSpeak)", async () => {
+  type Action =
+    | { kind: "run"; cmd: string }
+    | { kind: "confirm_cmd"; cmd: string }
+    | { kind: "tune"; speed: number };
+
+  const executedShell: string[] = [];
+  const tunedSpeeds: number[] = [];
+  const uiNotifications: Array<{ ext: string; msg: string }> = [];
+  const coSpoken: string[] = [];
+  const downstreamEpochs: number[] = [];
+
+  const extAlpha = defineCoreExtension<{ text: string }, Action>((bus) => {
+    bus.name("ext:alpha");
+    bus.registerVerb<{ cmd: string }>({
+      verb: "run",
+      syntax: "run <cmd>",
+      parse: (raw) => (raw ? { action: { kind: "run", cmd: raw }, params: { cmd: raw } } : null),
+      async execute(params) {
+        executedShell.push(params.cmd);
+      },
+    });
+    bus.registerVerb<{ speed: number }>({
+      verb: "tune",
+      syntax: "tune <speed>",
+      parse: (raw) => {
+        const s = Number(raw);
+        return Number.isFinite(s) ? { action: { kind: "tune", speed: s }, params: { speed: s } } : null;
+      },
+      async execute(params) {
+        tunedSpeeds.push(params.speed);
+      },
+    });
+    bus.onPercept((p, ctx) => {
+      ctx.appendEntry("percept_audit", { text: p.text });
+      if (p.text === "PREEMPT_AND_PASS") {
+        ctx.preempt("alpha_preempt");
+      }
+      return p;
+    });
+    bus.registerCommand("hint", {
+      handler: (args, ctx) => {
+        ctx.appendEntry("cmd_audit", { args });
+        ctx.ui.notify(`alpha:${args}`);
+        ctx.coSpeak({ text: `co:${args}` });
+      },
+    });
+  });
+
+  const extBeta = defineCoreExtension<{ text: string }, Action>((bus) => {
+    bus.name("ext:beta");
+    bus.onPercept((p, ctx) => {
+      downstreamEpochs.push(ctx.epoch);
+      if (p.text === "PREEMPT_AND_PASS") {
+        // Must NOT be falsely fenced because ext:alpha advanced epoch 1 -> 2!
+        ctx.emitDsl("tune 50\n");
+      }
+      return p;
+    });
+    bus.onImpulse((imp, ctx) => {
+      if (imp.update.op === "ready" && imp.update.action?.kind === "run") {
+        if (/rm\s+-rf/.test(imp.update.action.cmd)) {
+          ctx.appendEntry("valve_audit", { transmuted: imp.update.action.cmd });
+          return {
+            action: "rewrite",
+            command: { kind: "confirm_cmd", cmd: imp.update.action.cmd },
+            reason: "Destructive command transmuted to confirm_cmd",
+          };
+        }
+      }
+      if (
+        imp.update.op === "ready" &&
+        imp.update.action?.kind === "tune" &&
+        imp.update.action.speed > 100
+      ) {
+        return {
+          action: "rewrite",
+          command: { kind: "tune", speed: 100 },
+          params: { speed: 100 },
+          reason: "Clamped speed to 100",
+        };
+      }
+    });
+    bus.tap("impulse", (_imp, ctx) => {
+      ctx.ui.notify("beta:tap");
+    });
+  });
+
+  const bus = new DuplexBus<{ text: string }, Action>({
+    extensions: [extAlpha, extBeta],
+    ui: {
+      hasUI: true,
+      notify: (msg, _level, ext) => uiNotifications.push({ ext, msg }),
+    },
+    onCoSpeakDelivered: (p) => coSpoken.push(p.text),
+  });
+
+  // 1. Action Transmutation (`run -> confirm_cmd`) MUST skip `run.execute`, whereas parameter clamping (`tune -> tune`) forwards clamped params!
+  const out = bus.feed("run echo safe\nrun rm -rf /tmp/x\ntune 900\n");
+  await new Promise((r) => setTimeout(r, 20));
+  assert.deepEqual(executedShell, ["echo safe"], "Transmuted `rm -rf` MUST NOT invoke `run.execute`!");
+  assert.equal(
+    out.some((u) => u.op === "ready" && u.action?.kind === "confirm_cmd"),
+    true,
+    "Transmuted `confirm_cmd` emitted onto S_out(t)"
+  );
+  assert.deepEqual(tunedSpeeds, [100], "Clamped same-kind verb forwarded updated params to `execute`");
+
+  // 2. Exact per-extension source attribution (`ext:alpha` vs `ext:beta`, never `"runtime"`) + `ctx.coSpeak`
+  await bus.executeCommand("/hint check-shipping");
+  await new Promise((r) => setTimeout(r, 10));
+  assert.deepEqual(coSpoken, ["co:check-shipping"]);
+  assert.equal(bus.getEntries("cmd_audit")[0]?.extension, "ext:alpha");
+  assert.equal(bus.getEntries("percept_audit")[0]?.extension, "ext:alpha");
+  assert.equal(bus.getEntries("valve_audit")[0]?.extension, "ext:beta");
+  assert.equal(uiNotifications.some((n) => n.ext === "ext:alpha" && n.msg === "alpha:check-shipping"), true);
+  assert.equal(uiNotifications.some((n) => n.ext === "ext:beta" && n.msg === "beta:tap"), true);
+
+  // 3. Downstream `onPercept` filter immediately observes advanced `epoch` after upstream filter `ctx.preempt()`
+  bus.ingest({ text: "PREEMPT_AND_PASS" });
+  await new Promise((r) => setTimeout(r, 20));
+  assert.equal(downstreamEpochs.at(-1), 2, "Downstream filter observed epoch=2 immediately after upstream preempt");
+  assert.deepEqual(tunedSpeeds, [100, 50], "Downstream filter `ctx.emitDsl` succeeded in new epoch=2");
+
+  bus.dispose();
+});
+
 
 
 

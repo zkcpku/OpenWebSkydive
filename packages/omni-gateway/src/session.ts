@@ -183,6 +183,16 @@ export class SkydiveGatewaySession {
       onMotorUpdates: (updates) => {
         this.routeKernelUpdatesToClient(updates);
       },
+      onCoSpeakDelivered: (percept) => {
+        if (percept.kind === "steering_text" && percept.text.trim()) {
+          const coText = percept.text;
+          this.send({ type: "transcript.delta", role: "user", delta: coText });
+          this.kernel.ledger.appendText("user_text", coText);
+          this.checkAutoWindowCompaction();
+          const enriched = `${this.buildDynamicMetadataHeader()}\n\n[Co-speech continuation — keep current action stream intact]:\n${coText}`;
+          this.pushProjectedTextTurn(enriched, "user", coText);
+        }
+      },
       onFollowUpDrained: (percept) => {
         if (percept.kind === "steering_text" && percept.text.trim()) {
           this.turnStartWallMs = Date.now();
@@ -951,14 +961,6 @@ export class SkydiveGatewaySession {
     const prevMut = this.kernel.vfs.mutationCount;
     const res = this.kernel.coSpeak(text);
     if (this.kernel.vfs.mutationCount !== prevMut) this.broadcastVfsSnapshot();
-    if (res.accepted && res.percept && res.percept.kind === "steering_text" && res.percept.text.trim()) {
-      const coText = res.percept.text;
-      this.send({ type: "transcript.delta", role: "user", delta: coText });
-      this.kernel.ledger.appendText("user_text", coText);
-      this.checkAutoWindowCompaction();
-      const enriched = `${this.buildDynamicMetadataHeader()}\n\n[Co-speech continuation — keep current action stream intact]:\n${coText}`;
-      this.pushProjectedTextTurn(enriched, "user", coText);
-    }
     return { accepted: res.accepted, epoch: res.epoch };
   }
 

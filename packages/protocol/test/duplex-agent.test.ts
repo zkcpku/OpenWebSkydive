@@ -1401,6 +1401,28 @@ test("DuplexAgent --guide CLI flag parity & 100% zero-regex spaceless multi-char
     assert.deepEqual(runChunked(slices), baseline, `StreamingDslParser fuzz mismatch at iter ${iter}`);
   }
 
+  // 8. Built-in `/co` command (`coSpeak`), `onCoSpeakDelivered`, & exact extension journal attribution
+  const coDelivered: string[] = [];
+  const coAgent = new DuplexAgent({
+    extensions: [workspaceStateExtension(), coPilotGuideExtension()],
+    onCoSpeakDelivered: (p) => {
+      if (p.kind === "steering_text") coDelivered.push(p.text);
+    },
+  });
+  await coAgent.executeCommand("/guide on");
+  assert.equal(
+    coAgent.getEntries("guide-mode")[0]?.extension,
+    "core:co-pilot-guide",
+    "Command handler `ctx.appendEntry` attributes exact extension name (`core:co-pilot-guide`)"
+  );
+  coAgent.feedTokens("move 300,300");
+  const epochDuringMove = coAgent.epoch;
+  const coCmdRes = await coAgent.executeCommand("/co 顺便对比运费");
+  assert.equal(coCmdRes.handled, true);
+  assert.equal(coAgent.epoch, epochDuringMove, "/co preserves active causal epoch mid-stream");
+  assert.deepEqual(coDelivered, ["顺便对比运费"]);
+  coAgent.dispose();
+
   agent.dispose();
 });
 

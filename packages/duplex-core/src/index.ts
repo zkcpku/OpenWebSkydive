@@ -83,7 +83,20 @@ export type CoreValveDecision<TAction> =
   | undefined
   | { action: "allow" }
   | { action: "block"; reason: string; preempt?: boolean }
-  | { action: "rewrite"; command: TAction; reason?: string };
+  | {
+      action: "rewrite";
+      command: TAction;
+      reason?: string;
+      /** Optional rewritten `params` forwarded to `spec.execute` when clamping parameters of the same verb. */
+      params?: unknown;
+      /**
+       * Whether to skip `spec.execute` after rewriting (`true` skips, `false` runs).
+       * When omitted, `DuplexBus` automatically skips `spec.execute` if the rewritten action's
+       * discriminant (`kind` / `type` / `verb`) changed (e.g. Action Transmutation `run -> confirm_cmd`),
+       * and keeps `spec.execute` when clamping parameters of the same verb (`reach -> reach`).
+       */
+      skipExecute?: boolean;
+    };
 
 export interface CorePreemptEvent<TAction, TPreview = unknown> {
   epoch: number;
@@ -254,6 +267,8 @@ export interface CoreBusContext<TPercept, TAction, TPreview = unknown> {
     accepted: boolean;
     fenced: boolean;
   };
+  /** Simultaneous co-speech percept injection onto `S_in(t)` without interrupting `S_out(t)` (`0 ms` zero-preempt). */
+  coSpeak: (percept: TPercept) => DuplexDeliverResult<TPercept>;
   /** Corrective `0 ms` preempt (`epoch++`) + immediate percept injection (`pi` `deliverAs: "steer"` counterpart). */
   steer: (percept: TPercept, reason?: string) => DuplexDeliverResult<TPercept>;
   /** Queues percept until `S_out(t)` reaches quiescence, or delivers immediately if idle (`pi` `deliverAs: "followUp"` counterpart). */
@@ -790,6 +805,36 @@ interface ExtensionSourceMeta {
   name: string;
 }
 
+export type DuplexContextSource<TContext> = TContext | ((extensionName: string) => TContext);
+
+function resolveHookCtx<TContext>(
+  ctxOrFactory: DuplexContextSource<TContext>,
+  extensionName: string
+): TContext {
+  return typeof ctxOrFactory === "function"
+    ? (ctxOrFactory as (extensionName: string) => TContext)(extensionName)
+    : ctxOrFactory;
+}
+
+function didActionDiscriminantChange(prevAction: unknown, nextAction: unknown): boolean {
+  if (
+    !prevAction ||
+    typeof prevAction !== "object" ||
+    !nextAction ||
+    typeof nextAction !== "object"
+  ) {
+    return false;
+  }
+  for (const key of ["kind", "type", "verb"] as const) {
+    const prevTag = (prevAction as Record<string, unknown>)[key];
+    const nextTag = (nextAction as Record<string, unknown>)[key];
+    if (typeof prevTag === "string" || typeof nextTag === "string") {
+      return prevTag !== nextTag;
+    }
+  }
+  return false;
+}
+
 /**
  * Low-level Full-Duplex Extension & Causal Epoch Microkernel (`DuplexKernelEngine`).
  *
@@ -1297,11 +1342,11 @@ export class DuplexKernelEngine<
     }
   }
 
-  runCompactMutators<TInfo>(info: TInfo, ctx: TContext): string[] {
+  runCompactMutators<TInfo>(info: TInfo, ctx: DuplexContextSource<TContext>): string[] {
     const notes: string[] = [];
     for (const m of this.compactMutators) {
       try {
-        const out = m.fn(info, ctx);
+        const out = m.fn(info, resolveHookCtx(ctx, m.meta.name));
         if (typeof out === "string" && out.trim()) {
           notes.push(out.trim());
         }
@@ -1355,7 +1400,10 @@ export class DuplexKernelEngine<
     }));
   }
 
-  async executeCommand(rawInput: string, ctx: TContext): Promise<DuplexCommandResult> {
+  async executeCommand(
+    rawInput: string,
+    ctx: DuplexContextSource<TContext>
+  ): Promise<DuplexCommandResult> {
     const trimmed = rawInput.trim().replace(/^\/+/, "");
     if (!trimmed) return { handled: false, name: "" };
     const spaceIdx = trimmed.search(/\s/);
@@ -1367,7 +1415,7 @@ export class DuplexKernelEngine<
       resolved.find((c) => c.name === name) ?? resolved.find((c) => c.baseName === name);
     if (!entry) return { handled: false, name };
     try {
-      const out = await entry.handler(args, ctx);
+      const out = await entry.handler(args, resolveHookCtx(ctx, entry.ext));
       return {
         handled: true,
         name: entry.name,
@@ -1387,12 +1435,12 @@ export class DuplexKernelEngine<
 
   runFilters(
     percept: TPercept,
-    ctx: TContext
+    ctx: DuplexContextSource<TContext>
   ): { accepted: boolean; percept: TPercept | null; droppedBy?: string } {
     let cur: TPercept | null = percept;
     for (const f of this.filters) {
       try {
-        const next = f.fn(cur, ctx);
+        const next = f.fn(cur, resolveHookCtx(ctx, f.meta.name));
         if (next === null) return { accepted: false, percept: null, droppedBy: f.meta.name };
         if (next !== undefined) cur = next;
       } catch (err) {
@@ -1407,14 +1455,20 @@ export class DuplexKernelEngine<
 
   runValves(
     impulse: TImpulse,
-    ctx: TContext,
-    onRewrite: (nextCommand: TCommand, reason?: string) => void
+    ctx: DuplexContextSource<TContext>,
+    onRewrite: (
+      nextCommand: TCommand,
+      reason?: string,
+      meta?: { params?: unknown; skipExecute?: boolean }
+    ) => void
   ): { blockedReason?: string; preempt?: boolean } {
+    if (this.valves.length === 0) return {};
     for (const valve of this.valves) {
+      const valveCtx = resolveHookCtx(ctx, valve.meta.name);
       const t0 = nowMicros();
       let decision: CoreValveDecision<TCommand>;
       try {
-        decision = valve.fn(impulse, ctx);
+        decision = valve.fn(impulse, valveCtx);
       } catch (err: any) {
         const us = Math.max(0, nowMicros() - t0);
         this.valveCalls += 1;
@@ -1442,7 +1496,10 @@ export class DuplexKernelEngine<
         return { blockedReason: decision.reason, preempt: Boolean(decision.preempt) };
       }
       if (decision.action === "rewrite") {
-        onRewrite(decision.command, decision.reason);
+        onRewrite(decision.command, decision.reason, {
+          params: decision.params,
+          skipExecute: decision.skipExecute,
+        });
       }
     }
     return {};
@@ -1451,12 +1508,12 @@ export class DuplexKernelEngine<
   runVerbResultMutators<TResult, TEvent extends Record<string, any>>(
     initialEvent: TEvent,
     resultKey: keyof TEvent,
-    ctx: TContext
+    ctx: DuplexContextSource<TContext>
   ): { value: TResult | undefined; suppressed: boolean } {
     let curEvent = { ...initialEvent };
     for (const m of this.verbResultMutators) {
       try {
-        const out = m.fn(curEvent, ctx);
+        const out = m.fn(curEvent, resolveHookCtx(ctx, m.meta.name));
         if (out === null) {
           return { value: undefined, suppressed: true };
         }
@@ -1473,16 +1530,17 @@ export class DuplexKernelEngine<
   emitTap<K extends keyof TTapMap & string>(
     channel: K,
     payload: TTapMap[K],
-    ctx: TContext
+    ctx: DuplexContextSource<TContext>
   ): void {
     if (this.taps.length === 0) return;
     const matched = this.taps.filter((t) => t.channel === channel || t.channel === "*");
     if (matched.length === 0) return;
     for (const entry of matched) {
       const arg = entry.channel === "*" ? { channel, payload } : payload;
+      const tapCtx = resolveHookCtx(ctx, entry.meta.name);
       queueMicrotask(() => {
         try {
-          const out = entry.fn(arg, ctx);
+          const out = entry.fn(arg, tapCtx);
           if (out && typeof (out as Promise<void>).catch === "function") {
             (out as Promise<void>).catch((err) => {
               this.tapErrors += 1;
@@ -1497,11 +1555,11 @@ export class DuplexKernelEngine<
     }
   }
 
-  applyPromptMutators(prompt: string, ctx: TContext): string {
+  applyPromptMutators(prompt: string, ctx: DuplexContextSource<TContext>): string {
     let out = prompt;
     for (const m of this.promptMutators) {
       try {
-        out = m.fn(out, ctx);
+        out = m.fn(out, resolveHookCtx(ctx, m.meta.name));
       } catch (err) {
         this.recordExtensionError(m.meta.name, "onPrompt", err);
       }
@@ -1509,13 +1567,16 @@ export class DuplexKernelEngine<
     return out;
   }
 
-  runModelPayloadMutators<TPayload>(payload: TPayload, ctx: TContext): TPayload | null {
+  runModelPayloadMutators<TPayload>(
+    payload: TPayload,
+    ctx: DuplexContextSource<TContext>
+  ): TPayload | null {
     if (this.modelPayloadMutators.length === 0) return payload;
     let current: any = payload;
     for (const m of this.modelPayloadMutators) {
       let out: any;
       try {
-        out = m.fn(current, ctx);
+        out = m.fn(current, resolveHookCtx(ctx, m.meta.name));
       } catch (err) {
         this.recordExtensionError(m.meta.name, "onModelPayload", err);
         continue;
@@ -1535,10 +1596,10 @@ export class DuplexKernelEngine<
     return current as TPayload;
   }
 
-  notifyPreempt(evt: TPreempt, ctx: TContext): void {
+  notifyPreempt(evt: TPreempt, ctx: DuplexContextSource<TContext>): void {
     for (const l of this.preemptListeners) {
       try {
-        l.fn(evt, ctx);
+        l.fn(evt, resolveHookCtx(ctx, l.meta.name));
       } catch (err) {
         this.recordExtensionError(l.meta.name, "onPreempt", err);
       }
@@ -1595,6 +1656,7 @@ export interface DuplexBusOptions<TPercept, TAction, TPreview = unknown> {
   followUpMode?: DuplexQueueMode;
   extensions?: CoreExtension<TPercept, TAction, TPreview>[];
   onActionUpdates?: (updates: StreamActionUpdate<TAction, TPreview>[], epoch: number) => void;
+  onCoSpeakDelivered?: (percept: TPercept, epoch: number) => void;
   onFollowUpDrained?: (percept: TPercept, epoch: number) => void;
   onTapError?: (channel: CoreTapChannel, error: unknown, extensionName: string) => void;
   onExtensionError?: (hook: string, error: unknown, extensionName: string) => void;
@@ -1785,7 +1847,10 @@ export class DuplexBus<TPercept, TAction, TPreview = unknown> {
    * Executes zero-blocking compaction mutators across mounted extensions without stalling the live stream.
    */
   compact(note?: string): string {
-    const extNotes = this.kernel.runCompactMutators(note, this.createContext(this.kernel.epoch));
+    const boundGen = this.kernel.generation;
+    const extNotes = this.kernel.runCompactMutators(note, (extName) =>
+      this.createContext(this.kernel.epoch, boundGen, extName)
+    );
     const summary = [note?.trim(), ...extNotes].filter(Boolean).join(" | ");
     this.events.emit("window:compacted", { summary });
     return summary;
@@ -1796,7 +1861,10 @@ export class DuplexBus<TPercept, TAction, TPreview = unknown> {
   }
 
   executeCommand(rawInput: string): Promise<DuplexCommandResult> {
-    return this.kernel.executeCommand(rawInput, this.createContext(this.kernel.epoch));
+    const boundGen = this.kernel.generation;
+    return this.kernel.executeCommand(rawInput, (extName) =>
+      this.createContext(this.kernel.epoch, boundGen, extName)
+    );
   }
 
   reloadExtensions(extensions: CoreExtension<TPercept, TAction, TPreview>[]): this {
@@ -1864,6 +1932,19 @@ export class DuplexBus<TPercept, TAction, TPreview = unknown> {
         }
         const res = this.ingest(percept);
         return { accepted: res.accepted, fenced: false };
+      },
+      coSpeak: (percept) => {
+        if (isGenerationStale()) {
+          return {
+            mode: "co-speech",
+            accepted: false,
+            queued: false,
+            percept: null,
+            epoch: this.kernel.epoch,
+            droppedBy: "generation_fenced",
+          };
+        }
+        return this.coSpeak(percept);
       },
       steer: (percept, reason) => {
         if (isGenerationStale()) {
@@ -1950,7 +2031,10 @@ export class DuplexBus<TPercept, TAction, TPreview = unknown> {
   }
 
   prepareModelPayload<TPayload>(payload: TPayload): TPayload | null {
-    return this.kernel.runModelPayloadMutators(payload, this.createContext(this.kernel.epoch));
+    const boundGen = this.kernel.generation;
+    return this.kernel.runModelPayloadMutators(payload, (extName) =>
+      this.createContext(this.kernel.epoch, boundGen, extName)
+    );
   }
 
   clearFollowUpQueue(): TPercept[] {
@@ -2025,6 +2109,9 @@ export class DuplexBus<TPercept, TAction, TPreview = unknown> {
       };
     }
     const res = this.ingest(percept, { deliveryMode: "co-speech" });
+    if (res.accepted && res.percept !== null) {
+      this.opts.onCoSpeakDelivered?.(res.percept, this.kernel.epoch);
+    }
     return {
       mode: "co-speech",
       accepted: res.accepted,
@@ -2054,18 +2141,15 @@ export class DuplexBus<TPercept, TAction, TPreview = unknown> {
     percept: TPercept,
     opts?: { deliveryMode?: DuplexDeliveryMode }
   ): { accepted: boolean; percept: TPercept | null; droppedBy?: string } {
-    const epoch = this.kernel.epoch;
-    const ctx = this.createContext(
-      epoch,
-      this.kernel.generation,
-      "runtime",
-      opts?.deliveryMode ?? "co-speech"
-    );
-    const filtered = this.kernel.runFilters(percept, ctx);
+    const boundGen = this.kernel.generation;
+    const deliveryMode = opts?.deliveryMode ?? "co-speech";
+    const ctxFactory = (extName: string) =>
+      this.createContext(this.kernel.epoch, boundGen, extName, deliveryMode);
+    const filtered = this.kernel.runFilters(percept, ctxFactory);
     if (!filtered.accepted || filtered.percept === null) {
       return filtered;
     }
-    this.kernel.emitTap("percept", filtered.percept, ctx);
+    this.kernel.emitTap("percept", filtered.percept, ctxFactory);
     return filtered;
   }
 
@@ -2102,12 +2186,15 @@ export class DuplexBus<TPercept, TAction, TPreview = unknown> {
     ack: Omit<CoreMotorAck<TMeta>, "epoch"> & { epoch?: number }
   ): CoreMotorAck<TMeta> {
     const epoch = ack.epoch ?? this.kernel.epoch;
+    const boundGen = this.kernel.generation;
     const fullAck: CoreMotorAck<TMeta> = {
       ...ack,
       epoch,
     };
     this.motorAckCount += 1;
-    this.kernel.emitTap("motor_ack", fullAck, this.createContext(epoch));
+    this.kernel.emitTap("motor_ack", fullAck, (extName) =>
+      this.createContext(epoch, boundGen, extName)
+    );
     return fullAck;
   }
 
@@ -2121,7 +2208,16 @@ export class DuplexBus<TPercept, TAction, TPreview = unknown> {
   ): StreamActionUpdate<TAction, TPreview>[] {
     if (items.length === 0) return [];
     const accepted: StreamActionUpdate<TAction, TPreview>[] = [];
-    const ctx = this.createContext(epoch);
+    const boundGen = this.kernel.generation;
+    const ctxCache = new Map<string, CoreBusContext<TPercept, TAction, TPreview>>();
+    const getExtCtx = (extName: string) => {
+      let cached = ctxCache.get(extName);
+      if (!cached) {
+        cached = this.createContext(epoch, boundGen, extName);
+        ctxCache.set(extName, cached);
+      }
+      return cached;
+    };
     const blockedIds = new Set<string>();
 
     for (const item of items) {
@@ -2144,12 +2240,25 @@ export class DuplexBus<TPercept, TAction, TPreview = unknown> {
         seq: ++this.impulseSeq,
         update: item.update,
       };
+      let effectiveParams = item.params;
+      let skipExecute = false;
 
-      const valveOut = this.kernel.runValves(impulse, ctx, (nextCmd, reason) => {
+      const valveOut = this.kernel.runValves(impulse, getExtCtx, (nextCmd, reason, meta) => {
         if (impulse.update.action !== undefined) {
-          impulse.rewrittenFrom = impulse.rewrittenFrom ?? impulse.update.action;
+          const prevAction = impulse.update.action;
+          impulse.rewrittenFrom = impulse.rewrittenFrom ?? prevAction;
           impulse.rewriteReason = reason;
           impulse.update = { ...impulse.update, action: nextCmd };
+          if (meta?.params !== undefined) {
+            effectiveParams = meta.params;
+          } else if (effectiveParams === undefined || effectiveParams === prevAction) {
+            effectiveParams = nextCmd;
+          }
+          if (typeof meta?.skipExecute === "boolean") {
+            skipExecute = meta.skipExecute;
+          } else if (didActionDiscriminantChange(prevAction, nextCmd)) {
+            skipExecute = true;
+          }
         }
       });
 
@@ -2170,10 +2279,11 @@ export class DuplexBus<TPercept, TAction, TPreview = unknown> {
       }
 
       accepted.push(impulse.update);
-      this.kernel.emitTap("impulse", impulse, ctx);
+      this.kernel.emitTap("impulse", impulse, getExtCtx);
 
-      if (impulse.update.op === "ready" && item.spec?.execute) {
+      if (impulse.update.op === "ready" && item.spec?.execute && !skipExecute) {
         const spec = item.spec;
+        const execParams = effectiveParams ?? {};
         const boundEpoch = epoch;
         const boundGeneration = this.kernel.generation;
         const parentSignal = this.kernel.scopeSignal;
@@ -2187,6 +2297,8 @@ export class DuplexBus<TPercept, TAction, TPreview = unknown> {
         const ownerName =
           this.verbOwners.get(spec.verb.trim().toLowerCase())?.name ?? "runtime";
         const baseCtx = this.createContext(boundEpoch, boundGeneration, ownerName);
+        const scopedCtxFactory = (extName: string) =>
+          this.createContext(boundEpoch, boundGeneration, extName);
         const effectCtx: CoreEffectContext<TPercept, TAction, TPreview> = Object.assign(
           baseCtx,
           {
@@ -2197,7 +2309,6 @@ export class DuplexBus<TPercept, TAction, TPreview = unknown> {
               if (settled || isInvocationStale()) {
                 return { accepted: false, fenced: true };
               }
-              const tapCtx = this.createContext(boundEpoch, boundGeneration);
               let suppressed = false;
               let accepted = true;
               if (opts?.injectPercept) {
@@ -2209,13 +2320,13 @@ export class DuplexBus<TPercept, TAction, TPreview = unknown> {
                     verb: spec.verb,
                     actionId: impulse.update.id,
                     epoch: boundEpoch,
-                    params: item.params ?? {},
+                    params: execParams,
                     result: progress,
                     partial: true,
                     isError: false,
                   },
                   "result",
-                  tapCtx
+                  scopedCtxFactory
                 );
                 suppressed = patched.suppressed;
                 if (!suppressed && patched.value !== undefined) {
@@ -2234,14 +2345,13 @@ export class DuplexBus<TPercept, TAction, TPreview = unknown> {
                   partial: true,
                   suppressed,
                 },
-                tapCtx
+                scopedCtxFactory
               );
               return { accepted, fenced: false };
             },
           }
         );
         const runEffect = async () => {
-          const tapCtx = this.createContext(boundEpoch, boundGeneration);
           if (effectCtx.isStale()) {
             settled = true;
             cleanup();
@@ -2250,12 +2360,12 @@ export class DuplexBus<TPercept, TAction, TPreview = unknown> {
             this.kernel.emitTap(
               "effect",
               { verb: spec.verb, epoch: boundEpoch, fenced: true, durationMs: 0 },
-              tapCtx
+              scopedCtxFactory
             );
             return;
           }
           try {
-            const feedback = await spec.execute!(item.params ?? {}, effectCtx);
+            const feedback = await spec.execute!(execParams, effectCtx);
             settled = true;
             const fenced = effectCtx.isStale();
             let suppressed = false;
@@ -2268,13 +2378,13 @@ export class DuplexBus<TPercept, TAction, TPreview = unknown> {
                   verb: spec.verb,
                   actionId: impulse.update.id,
                   epoch: boundEpoch,
-                  params: item.params ?? {},
+                  params: execParams,
                   result: feedback as TPercept,
                   partial: false,
                   isError: false,
                 },
                 "result",
-                tapCtx
+                scopedCtxFactory
               );
               suppressed = patched.suppressed;
               if (!suppressed && patched.value !== undefined) {
@@ -2290,7 +2400,7 @@ export class DuplexBus<TPercept, TAction, TPreview = unknown> {
                 durationMs: Date.now() - startMs,
                 suppressed: suppressed || undefined,
               },
-              tapCtx
+              scopedCtxFactory
             );
           } catch (err: any) {
             settled = true;
@@ -2305,14 +2415,14 @@ export class DuplexBus<TPercept, TAction, TPreview = unknown> {
                   verb: spec.verb,
                   actionId: impulse.update.id,
                   epoch: boundEpoch,
-                  params: item.params ?? {},
+                  params: execParams,
                   result: undefined,
                   partial: false,
                   isError: true,
                   error: errMsg,
                 },
                 "result",
-                tapCtx
+                scopedCtxFactory
               );
               if (!recovered.suppressed && recovered.value !== undefined) {
                 effectCtx.injectPercept(recovered.value);
@@ -2327,7 +2437,7 @@ export class DuplexBus<TPercept, TAction, TPreview = unknown> {
                 durationMs: Date.now() - startMs,
                 error: errMsg,
               },
-              tapCtx
+              scopedCtxFactory
             );
           } finally {
             settled = true;
@@ -2366,9 +2476,10 @@ export class DuplexBus<TPercept, TAction, TPreview = unknown> {
       reason,
       cancelledUpdates,
     };
-    const ctx = this.createContext(epoch);
-    this.kernel.notifyPreempt(evt, ctx);
-    this.kernel.emitTap("preempt", evt, ctx);
+    const boundGen = this.kernel.generation;
+    const ctxFactory = (extName: string) => this.createContext(epoch, boundGen, extName);
+    this.kernel.notifyPreempt(evt, ctxFactory);
+    this.kernel.emitTap("preempt", evt, ctxFactory);
     if (cancelledUpdates.length > 0) {
       this.opts.onActionUpdates?.(cancelledUpdates, epoch);
     }
@@ -2387,7 +2498,10 @@ export class DuplexBus<TPercept, TAction, TPreview = unknown> {
       }
       prompt = prompt ? `${prompt}\n\n${lines.join("\n")}` : lines.join("\n");
     }
-    return this.kernel.applyPromptMutators(prompt, this.createContext(this.kernel.epoch));
+    const boundGen = this.kernel.generation;
+    return this.kernel.applyPromptMutators(prompt, (extName) =>
+      this.createContext(this.kernel.epoch, boundGen, extName)
+    );
   }
 
   buildEbnfGrammar(): string {
