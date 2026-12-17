@@ -6,13 +6,26 @@
 
 ## 1. 核心前提：从“切回合”退回“管双流”
 
-传统命令行 Agent（如 [`pi`](https://github.com/badlogic/pi-mono)）建立在“轮流说话、世界静止”的前提上：外层 `while (hasToolCalls)` 负责在用户、模型与工具之间切换回合。
+半双工 Coding Agent 有两种很成熟的主循环写法：一种是以 [Claude Agent SDK](https://code.claude.com/docs/en/agent-sdk/agent-loop) 为代表的阶段切面循环（外层 `while (true)` 按固定阶段推进，在回合前预取记忆、回合间注入 `<system-reminder>`、在 `PreToolUse` 里挂起等待审批）；另一种是以 [`pi` (`badlogic/pi-mono`)](https://github.com/badlogic/pi-mono) 为代表的单向事件时间线（`turn_start → toolcall_end → toolresult_end → turn_end`）。两者的共同前提都是“轮流说话、回合间隙世界静止”。
 
-接入实时麦克风与动态网页后，这个前提不再成立：用户说话时页面在动，话没说完光标就要先走，看苗头不对随时会插话喊停。因此本项目的核心动作只有一件事——**去掉外层回合切换器，只管两条并发管道与一个单调递增的 `epoch`**：
+接入实时麦克风与动态网页后，这个前提不再成立：用户说话时页面在动，话没说完光标就要先走，看苗头不对随时会插话喊停。因此本项目的核心改动是**去掉外层回合锁，只管两条并发管道与一个单调递增的 `epoch`**：
 
-- **输入管道（观察）**：语音子句、网页关键帧、执行回执随时进入，经同步过滤后送往模型；
-- **动作管道（执行）**：模型逐字符吐出单行指令，不等整段闭合即增量解析，经同步护栏检查后送往浏览器；
-- **`epoch`（单调递增的抢占序号）**：取代回合制里的 `turn_id`。平时补充说明（`coSpeak`）不改 `epoch`；一旦发生纠错打断（`steer`）或进入敏感页，`epoch` 立即加 `1`，所有携带旧 `epoch` 的半行指令、网络延迟分片与后台异步回调一律作废。
+<div align="center">
+  <img src="./docs/assets/duplex-agent-loop-zh.svg" width="100%" alt="OpenWebSkydive 全双工 Agent 循环与插座点位" />
+</div>
+
+- **输入管道（观察）**：语音子句、网页关键帧、执行回执随时进入，经同步过滤（`bus.on("input")`）与单次请求投影（`bus.on("payload")`）后送往模型。
+- **动作管道（执行）**：模型逐字符吐出单行指令，不等整段 JSON 闭合即增量产出 `begin / delta / ready`；遇到 `\n` 过同步阀门 `bus.on("action")`，浏览器键鼠走快轨，耗时自定义动词 `execute` 走后台慢轨。
+- **`epoch`（单调递增的抢占序号）**：取代回合制里的 `turn_id`。平时补充说明（`coSpeak`）不改 `epoch`；一旦发生纠错打断（`steer`）或进入敏感页，`epoch` 立即加 `1`，所有携带旧 `epoch` 的半行指令、网络延迟分片与后台异步回调自动丢弃。
+
+| 维度 | 阶段切面循环（如 Claude Agent SDK） | 单向事件流（如 `pi-mono`） | 全双工双流总线（`OpenWebSkydive`） |
+| :--- | :--- | :--- | :--- |
+| **推进单元** | `Turn`（`while (true)` 轮次，受 `maxTurns` 约束） | `turn_start ... turn_end` 事件闭环 | 单调递增 **`epoch`**（无外层 `while` 锁，`coSpeak` 同 `epoch` 叠加，`steer` 触发 `epoch++`） |
+| **流上传输物** | 5 类消息（`System` / `Assistant` / `User` / `StreamEvent` / `Result`） | 10 类线性生命周期事件 | 上行 `Percept` + 下行行指令四态（`begin → delta → ready / cancelled`）+ 物理回执 `motor_ack` |
+| **工具并发与触发** | 等 `tool_use` 块收齐；只读工具并发，写状态工具串行 | 等 `toolcall_end` 收齐参数后执行 | `\n` 即触发；浏览器动作走快轨，自定义动词 `execute` 走后台慢轨（可选 `sequential` 队列） |
+| **权限与高危确认** | `PreToolUse` / `canUseTool` 可 `await` 挂起循环等人工确认 | `on("tool_call")` 里可 `await confirm()` | 主干禁 `await`；`on("action")` 同步把 `click` 改写成前端 `confirm 4000` 倒计时环，并自动跳过原 `execute` |
+| **上下文与记忆** | 固定前缀缓存 + 回合间 `<system-reminder>` + `CLAUDE.md` + `PreCompact` | 拼装 `SOUL.md` 与历史，回合末写 JSONL 与 `MEMORY.md` | 开口预热视觉 `KV` + `on("payload")` 单次元数据投影（不写历史）+ `ContextLedger` 换窗 + `VFS` 跨窗文件 + `appendEntry` 零 Token 账本 |
+| **插座与观测** | 阶段切面 Hooks + OTel / Trace | `Agent.subscribe()` 统一订阅 | 主干同步阀门 **`bus.on(...)`**（禁 `Promise`）与微任务故障隔离旁路 **`bus.tap(...)`** 分离 |
 
 ---
 

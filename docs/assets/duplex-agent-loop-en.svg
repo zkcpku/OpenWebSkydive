@@ -1,0 +1,325 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 936" width="1280" height="936">
+  <defs>
+    <style>
+      .bg { fill: #0d1117; }
+      .panel { fill: #161b22; stroke: #30363d; stroke-width: 1.2; }
+      .editor { fill: #0f141b; stroke: #30363d; stroke-width: 1.3; }
+      .editor-bar { fill: #161b22; stroke: #30363d; stroke-width: 1.1; }
+      .scope-box { fill: #11161f; stroke: #388bfd; stroke-width: 1.5; stroke-dasharray: 7 5; }
+
+      .n-blue { fill: #13253e; stroke: #388bfd; stroke-width: 1.3; }
+      .n-sky { fill: #122936; stroke: #39c5cf; stroke-width: 1.3; }
+      .n-rose { fill: #2b1922; stroke: #f85149; stroke-width: 1.25; }
+      .n-purple { fill: #211936; stroke: #a371f7; stroke-width: 1.3; }
+      .n-amber { fill: #2c2012; stroke: #d29922; stroke-width: 1.4; }
+      .n-green { fill: #12281f; stroke: #2ea043; stroke-width: 1.3; }
+      .n-side { fill: #141d29; stroke: #58a6ff; stroke-width: 1.2; stroke-dasharray: 5 3; }
+      .n-rewrite { fill: #281d13; stroke: #d29922; stroke-width: 1.2; }
+      .n-standby { fill: #122b22; stroke: #3fb950; stroke-width: 1.4; }
+
+      .pill-g { fill: #12281f; stroke: #2ea043; stroke-width: 1.1; }
+      .pill-b { fill: #13253e; stroke: #388bfd; stroke-width: 1.1; }
+      .pill-p { fill: #211936; stroke: #a371f7; stroke-width: 1.1; }
+      .pill-y { fill: #2c2012; stroke: #d29922; stroke-width: 1.1; }
+      .pill-c { fill: #122936; stroke: #39c5cf; stroke-width: 1.1; }
+      .pill-r { fill: #2d161b; stroke: #f85149; stroke-width: 1.1; }
+      .pill-t { fill: #1f1930; stroke: #8957e5; stroke-width: 1.1; stroke-dasharray: 4 2; }
+
+      .title { font: 600 18.5px -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif; fill: #e6edf3; }
+      .subtitle { font: 400 12px -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif; fill: #8b949e; }
+      .sec-hdr { font: 600 12.8px -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif; fill: #e6edf3; }
+      .phase-lbl { font: 600 11px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; fill: #58a6ff; }
+      .scope-lbl { font: 600 11.5px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; fill: #79c0ff; }
+
+      .n-title { font: 600 11.5px -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif; fill: #f0f6fc; text-anchor: middle; }
+      .n-sub { font: 400 10.1px -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif; fill: #9ca3af; text-anchor: middle; }
+      .n-sub-mono { font: 500 9.9px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; fill: #a5d6ff; text-anchor: middle; }
+
+      .hook-main { font: 600 10.5px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; fill: #ffa657; }
+      .hook-red { font: 600 10.5px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; fill: #ff7b72; }
+      .hook-tap { font: 500 10.2px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; fill: #d2a8ff; }
+      .hook-note { font: 400 10.2px -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif; fill: #8b949e; }
+      .side-title { font: 600 11px -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif; fill: #79c0ff; }
+      .side-txt { font: 400 10.2px -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif; fill: #c9d1d9; }
+
+      .pill-txt { font: 600 10.1px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; fill: #e6edf3; text-anchor: middle; }
+      .ev-desc { font: 400 10.3px -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif; fill: #9ca3af; }
+      .phil-name { font: 600 11.2px -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif; fill: #79c0ff; }
+      .phil-name-g { font: 600 11.2px -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif; fill: #56d364; }
+      .phil-txt { font: 400 10.3px -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif; fill: #c9d1d9; }
+
+      .tab-title { font: 500 10.8px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; fill: #8b949e; }
+      .ln { font: 400 10px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; fill: #484f58; text-anchor: end; }
+      .code { font: 500 10.1px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; fill: #e6edf3; white-space: pre; }
+      .kw { fill: #ff7b72; }
+      .fn { fill: #d2a8ff; }
+      .str { fill: #a5d6ff; }
+      .ty { fill: #79c0ff; }
+      .cmt { fill: #8b949e; font-style: italic; }
+      .imono { font: 500 10px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; fill: #79c0ff; }
+      .imono-y { font: 500 10px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; fill: #e3b341; }
+      .imono-g { font: 500 10px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; fill: #56d364; }
+      .imono-r { font: 500 10px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; fill: #ff7b72; }
+    </style>
+
+    <marker id="arr-b" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M 0 1.5 L 8.5 5 L 0 8.5 z" fill="#58a6ff" />
+    </marker>
+    <marker id="arr-p" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M 0 1.5 L 8.5 5 L 0 8.5 z" fill="#a371f7" />
+    </marker>
+    <marker id="arr-y" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M 0 1.5 L 8.5 5 L 0 8.5 z" fill="#d29922" />
+    </marker>
+    <marker id="arr-g" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M 0 1.5 L 8.5 5 L 0 8.5 z" fill="#3fb950" />
+    </marker>
+  </defs>
+
+  <rect width="1280" height="936" rx="12" class="bg" />
+
+  <!-- Header -->
+  <text x="26" y="35" class="title">OpenWebSkydive Full-Duplex Agent Loop (DuplexBus / DuplexAgent)</text>
+  <text x="26" y="56" class="subtitle">No outer while-turn lock: concurrent percept and action streams, sync inline hooks, background effects fenced by epoch</text>
+
+  <!-- ==================== LEFT COLUMN (x=24..436) ==================== -->
+
+  <!-- L1: Real Source Snippet -->
+  <rect x="24" y="74" width="412" height="198" rx="8" class="editor" />
+  <path d="M 24 82 Q 24 74 32 74 L 428 74 Q 436 74 436 82 L 436 102 L 24 102 Z" class="editor-bar" />
+  <circle cx="40" cy="88" r="4.5" fill="#ff5f56" />
+  <circle cx="55" cy="88" r="4.5" fill="#ffbd2e" />
+  <circle cx="70" cy="88" r="4.5" fill="#27c93f" />
+  <text x="86" y="92" class="tab-title">packages/duplex-core/src/bus.ts &gt; DuplexBus</text>
+
+  <text x="46" y="121" class="ln">65</text>
+  <text x="46" y="138" class="ln">66</text>
+  <text x="46" y="155" class="ln">416</text>
+  <text x="46" y="172" class="ln">417</text>
+  <text x="46" y="189" class="ln">418</text>
+  <text x="46" y="206" class="ln">445</text>
+  <text x="46" y="223" class="ln">449</text>
+  <text x="46" y="240" class="ln">457</text>
+  <text x="46" y="257" class="ln">458</text>
+
+  <text x="55" y="121" class="code"><tspan class="kw">export class</tspan> <tspan class="ty">DuplexBus</tspan>&lt;<tspan class="ty">TPercept</tspan>, <tspan class="ty">TAction</tspan>&gt; {</text>
+  <text x="55" y="138" class="code">  <tspan class="cmt">// No while(true) turn lock: dual live entrypoints</tspan></text>
+  <text x="55" y="155" class="code">  <tspan class="fn">push</tspan>(percept: <tspan class="ty">TPercept</tspan>, mode = <tspan class="str">"co-speech"</tspan>) {</text>
+  <text x="55" y="172" class="code">    <tspan class="kw">if</tspan> (mode === <tspan class="str">"interrupt"</tspan>) <tspan class="kw">this</tspan>.<tspan class="fn">preempt</tspan>(); <tspan class="cmt">// epoch++</tspan></text>
+  <text x="55" y="189" class="code">    <tspan class="kw">return this</tspan>.kernel.<tspan class="fn">deliver</tspan>(percept, mode);</text>
+  <text x="55" y="206" class="code">  }</text>
+  <text x="55" y="223" class="code">  <tspan class="fn">feed</tspan>(tokenDelta: <tspan class="ty">string</tspan>, sourceEpoch?: <tspan class="ty">number</tspan>) {</text>
+  <text x="55" y="240" class="code">    <tspan class="kw">if</tspan> (sourceEpoch &lt; <tspan class="kw">this</tspan>.epoch) <tspan class="kw">return</tspan> [];</text>
+  <text x="55" y="257" class="code">    <tspan class="kw">return this</tspan>.<tspan class="fn">routeParsed</tspan>(<tspan class="kw">this</tspan>.parser.<tspan class="fn">feed</tspan>(tokenDelta));</text>
+
+  <!-- L2: Event & Socket Panorama -->
+  <rect x="24" y="284" width="412" height="384" rx="8" class="panel" />
+  <text x="40" y="307" class="sec-hdr">Full-Duplex Sockets &amp; Stream States (sync on · async tap)</text>
+
+  <line x1="44" y1="328" x2="44" y2="646" stroke="#30363d" stroke-width="1.4" />
+
+  <circle cx="44" cy="330" r="3.5" fill="#2ea043" />
+  <rect x="56" y="319" width="126" height="22" rx="4" class="pill-g" />
+  <text x="119" y="334" class="pill-txt">on("input")</text>
+  <text x="190" y="334" class="ev-desc">Dedupe frames, drop vault pages, toggle verbs</text>
+
+  <circle cx="44" cy="361" r="3.5" fill="#39c5cf" />
+  <rect x="56" y="350" width="126" height="22" rx="4" class="pill-c" />
+  <text x="119" y="365" class="pill-txt">on("compact")</text>
+  <text x="190" y="365" class="ev-desc">Roll context window and carry summary</text>
+
+  <circle cx="44" cy="392" r="3.5" fill="#388bfd" />
+  <rect x="56" y="381" width="126" height="22" rx="4" class="pill-b" />
+  <text x="119" y="396" class="pill-txt">on("prompt")</text>
+  <text x="190" y="396" class="ev-desc">Compose system prompt and EBNF grammar</text>
+
+  <circle cx="44" cy="423" r="3.5" fill="#388bfd" />
+  <rect x="56" y="412" width="126" height="22" rx="4" class="pill-b" />
+  <text x="119" y="427" class="pill-txt">on("payload")</text>
+  <text x="190" y="427" class="ev-desc">Per-call frame meta, not saved to history</text>
+
+  <circle cx="44" cy="454" r="3.5" fill="#a371f7" />
+  <rect x="56" y="443" width="126" height="22" rx="4" class="pill-p" />
+  <text x="119" y="458" class="pill-txt">action: begin</text>
+  <text x="190" y="458" class="ev-desc">Verb prefix recognized, pre-fly cursor before \n</text>
+
+  <circle cx="44" cy="485" r="3.5" fill="#a371f7" />
+  <rect x="56" y="474" width="126" height="22" rx="4" class="pill-p" />
+  <text x="119" y="489" class="pill-txt">action: delta</text>
+  <text x="190" y="489" class="ev-desc">Stream LiveTyping characters before line end</text>
+
+  <circle cx="44" cy="516" r="3.5" fill="#d29922" />
+  <rect x="56" y="505" width="126" height="22" rx="4" class="pill-y" />
+  <text x="119" y="520" class="pill-txt">on("action")</text>
+  <text x="190" y="520" class="ev-desc">Sync allow, block, or rewrite at \n safe point</text>
+
+  <circle cx="44" cy="547" r="3.5" fill="#2ea043" />
+  <rect x="56" y="536" width="126" height="22" rx="4" class="pill-g" />
+  <text x="119" y="551" class="pill-txt">on("verb_result")</text>
+  <text x="190" y="551" class="ev-desc">Trim or suppress async execute return values</text>
+
+  <circle cx="44" cy="578" r="3.5" fill="#f85149" />
+  <rect x="56" y="567" width="126" height="22" rx="4" class="pill-r" />
+  <text x="119" y="582" class="pill-txt">on("preempt")</text>
+  <text x="190" y="582" class="ev-desc">epoch++ cancels partial lines and cleans state</text>
+
+  <circle cx="44" cy="609" r="3.5" fill="#f85149" />
+  <rect x="56" y="598" width="126" height="22" rx="4" class="pill-r" />
+  <text x="119" y="613" class="pill-txt">on("dispose")</text>
+  <text x="190" y="613" class="ev-desc">LIFO cleanup of timers and handles on /reload</text>
+
+  <circle cx="44" cy="640" r="3.5" fill="#8957e5" />
+  <rect x="56" y="629" width="126" height="22" rx="4" class="pill-t" />
+  <text x="119" y="644" class="pill-txt">tap(channel)</text>
+  <text x="190" y="644" class="ev-desc">Fault-isolated microtask observer (spans, acks)</text>
+
+  <!-- L3: Three Agent Loop Philosophies -->
+  <rect x="24" y="680" width="412" height="236" rx="8" class="panel" />
+  <text x="40" y="703" class="sec-hdr">Three Agent Loop Design Philosophies</text>
+
+  <text x="40" y="727" class="phil-name">1. Claude Code (queryLoop Phase Hooks)</text>
+  <text x="40" y="745" class="phil-txt">An outer <tspan class="imono">while (true)</tspan> splits each turn into 6 phases. Memory runs</text>
+  <text x="40" y="762" class="phil-txt">pre-turn, attachments inject between turns, <tspan class="imono">PreToolUse</tspan> can <tspan class="imono">await</tspan>.</text>
+
+  <line x1="40" y1="774" x2="420" y2="774" stroke="#30363d" stroke-width="1" />
+
+  <text x="40" y="794" class="phil-name">2. pi-mono (Linear Event Timeline)</text>
+  <text x="40" y="812" class="phil-txt">Models each turn as <tspan class="imono">turn_start → toolcall_end → toolresult_end</tspan>,</text>
+  <text x="40" y="829" class="phil-txt">finishing the current tool batch before opening the next turn.</text>
+
+  <line x1="40" y1="841" x2="420" y2="841" stroke="#30363d" stroke-width="1" />
+
+  <text x="40" y="861" class="phil-name-g">3. OpenWebSkydive (Dual Streams + Sync Valves + epoch)</text>
+  <text x="40" y="879" class="phil-txt">Voice and video never pause between turns. Hooks stay synchronous,</text>
+  <text x="40" y="896" class="phil-txt">risky actions <tspan class="imono-y">rewrite</tspan> inline, and <tspan class="imono">epoch</tspan> drops stale async callbacks.</text>
+
+  <!-- ==================== RIGHT MAIN LOOP (x=452..1256) ==================== -->
+  <rect x="452" y="74" width="804" height="842" rx="14" class="scope-box" />
+  <text x="472" y="96" class="scope-lbl">Session Live Scope (epoch = k, generation = g)</text>
+
+  <!-- Continuous Return Loop Line on Left Gutter -->
+  <path d="M 676 862 L 676 894 L 478 894 L 478 144 L 502 144" fill="none" stroke="#58a6ff" stroke-width="1.6" marker-end="url(#arr-b)" />
+  <text x="484" y="530" class="hook-note" transform="rotate(-90 484 530)">Continuous percept &amp; feedback loop (no turn gap)</text>
+
+  <!-- Phase 1 -->
+  <text x="506" y="116" class="phase-lbl">Phase 1: Percept Ingress</text>
+
+  <rect x="506" y="123" width="340" height="44" rx="8" class="n-blue" />
+  <text x="676" y="142" class="n-title">① Speech KV Pre-Warm + 3 Delivery Modes</text>
+  <text x="676" y="158" class="n-sub-mono">coSpeak (concurrent) · steer (preempt) · followUp</text>
+  <circle cx="864" cy="138" r="4" fill="#f85149" />
+  <text x="875" y="142" class="hook-red">steer interrupt → epoch++ → on("preempt")</text>
+  <text x="875" y="158" class="hook-note">Aborts ctx.signal and discards partial parser lines</text>
+
+  <line x1="676" y1="167" x2="676" y2="185" stroke="#58a6ff" stroke-width="1.5" marker-end="url(#arr-b)" />
+
+  <rect x="506" y="187" width="340" height="44" rx="8" class="n-blue" />
+  <text x="676" y="206" class="n-title">② Sync Input Filter &amp; Active Verb Pruning</text>
+  <text x="676" y="222" class="n-sub">FNV-1a frame dedupe · vault page drop · setActiveVerbs</text>
+  <circle cx="864" cy="202" r="4" fill="#ffa657" />
+  <text x="875" y="206" class="hook-main">bus.on("input")  [sync &lt; 1 ms]</text>
+  <text x="875" y="222" class="hook-tap">◌ tap("percept") observer</text>
+
+  <line x1="676" y1="231" x2="676" y2="255" stroke="#58a6ff" stroke-width="1.5" marker-end="url(#arr-b)" />
+
+  <!-- Phase 2 -->
+  <text x="506" y="249" class="phase-lbl">Phase 2: Rolling Window &amp; Payload Projection</text>
+
+  <rect x="506" y="257" width="340" height="44" rx="8" class="n-sky" />
+  <text x="676" y="276" class="n-title">③ Non-Stalling Window Rollover &amp; VFS Notes</text>
+  <text x="676" y="292" class="n-sub">ContextLedger rollover · VFS files persist across windows</text>
+  <circle cx="864" cy="272" r="4" fill="#ffa657" />
+  <text x="875" y="276" class="hook-main">bus.on("compact")</text>
+  <text x="875" y="292" class="hook-note">appendEntry JSONL restores extension state (0 tokens)</text>
+
+  <line x1="676" y1="301" x2="676" y2="319" stroke="#58a6ff" stroke-width="1.5" marker-end="url(#arr-b)" />
+
+  <rect x="506" y="321" width="340" height="44" rx="8" class="n-rose" />
+  <text x="676" y="340" class="n-title">④ Build System Prompt + EBNF + Per-Call Header</text>
+  <text x="676" y="356" class="n-sub">Frame timestamp · open tabs · UI grounding · /guide hint</text>
+  <circle cx="864" cy="336" r="4" fill="#ffa657" />
+  <text x="875" y="340" class="hook-main">bus.on("prompt") · bus.on("payload")</text>
+  <text x="875" y="356" class="hook-note">Sync-only, projected per call without polluting history</text>
+
+  <line x1="676" y1="365" x2="676" y2="389" stroke="#a371f7" stroke-width="1.5" marker-end="url(#arr-p)" />
+
+  <!-- Phase 3 -->
+  <text x="506" y="383" class="phase-lbl">Phase 3: Streaming Model &amp; Incremental Line Parser</text>
+
+  <rect x="506" y="391" width="340" height="44" rx="8" class="n-purple" />
+  <text x="676" y="410" class="n-title">⑤ Multimodal Streaming Decode (Warm Prefix-KV)</text>
+  <text x="676" y="426" class="n-sub-mono">4-6 tok/line: click 428,312 · type cluster · .</text>
+  <text x="875" y="410" class="hook-note">Fires on 200 ms clause pause, cuts ~67-75% JSON tokens</text>
+  <text x="875" y="426" class="hook-note">Percepts in ① keep arriving while tokens stream out</text>
+
+  <line x1="676" y1="435" x2="676" y2="453" stroke="#a371f7" stroke-width="1.5" marker-end="url(#arr-p)" />
+
+  <rect x="506" y="455" width="340" height="44" rx="8" class="n-purple" />
+  <text x="676" y="474" class="n-title">⑥ Character-Code Line Parser (PrefixVerbStreamParser)</text>
+  <text x="676" y="490" class="n-sub-mono">Strips &lt;think&gt; · emits begin → delta → ready</text>
+  <text x="875" y="474" class="hook-note">Before \n: begin pre-flies cursor, delta streams typing</text>
+  <text x="875" y="490" class="hook-note">Folds CRLF and guards split UTF-16 surrogate pairs</text>
+
+  <line x1="676" y1="499" x2="676" y2="521" stroke="#d29922" stroke-width="1.5" marker-end="url(#arr-y)" />
+
+  <!-- Phase 4 -->
+  <text x="506" y="516" class="phase-lbl">Phase 4: Sync Action Valve &amp; Fast/Slow Split</text>
+
+  <!-- Node 7: Diamond Gate -->
+  <polygon points="676,523 836,559 676,595 516,559" class="n-amber" />
+  <text x="676" y="555" class="n-title">⑦ \n action passes on("action")?</text>
+  <text x="676" y="571" class="n-sub-mono">allow / rewrite / block</text>
+
+  <!-- Rewrite / Block Branch to Right -->
+  <line x1="836" y1="559" x2="872" y2="559" stroke="#d29922" stroke-width="1.5" marker-end="url(#arr-y)" />
+  <rect x="876" y="520" width="360" height="78" rx="7" class="n-rewrite" />
+  <circle cx="892" cy="539" r="4" fill="#ffa657" />
+  <text x="902" y="543" class="hook-main">bus.on("action")  [no await · ◌ tap("impulse")]</text>
+  <text x="890" y="562" class="side-txt"><tspan class="imono-y">rewrite</tspan>: turns risky <tspan class="imono">click</tspan> into <tspan class="imono-y">confirm 4000</tspan> countdown,</text>
+  <text x="890" y="580" class="side-txt">auto-skipping ⑧ <tspan class="imono-r">execute</tspan> when <tspan class="imono">kind</tspan> changes. <tspan class="imono-r">block</tspan> cancels.</text>
+
+  <!-- Allow Branch Down to Node 8 -->
+  <line x1="676" y1="595" x2="676" y2="623" stroke="#3fb950" stroke-width="1.5" marker-end="url(#arr-g)" />
+  <text x="686" y="613" class="hook-note">allow</text>
+
+  <rect x="506" y="625" width="340" height="48" rx="8" class="n-green" />
+  <text x="676" y="646" class="n-title">⑧ Browser Fast-Path Dispatch (epoch &amp; Frame Fence)</text>
+  <text x="676" y="663" class="n-sub">DisplayFrameFence drops stale-frame clicks · CDP · Shadow DOM</text>
+
+  <!-- Dashed Connector to Slow-Path Background Execute Box -->
+  <line x1="846" y1="649" x2="876" y2="649" stroke="#58a6ff" stroke-width="1.5" stroke-dasharray="5 3" marker-end="url(#arr-b)" />
+  <rect x="876" y="614" width="360" height="104" rx="8" class="n-side" />
+  <text x="892" y="635" class="side-title">Slow Path: Background verb.execute(params, ctx)</text>
+  <text x="892" y="654" class="side-txt">• Runs external I/O off-stream while ⑥ keeps parsing lines</text>
+  <text x="892" y="672" class="side-txt">• Bound to <tspan class="imono">ctx.signal</tspan> for instant cancel on preempt or reload</text>
+  <text x="892" y="690" class="side-txt">• Browser actuator emits physical <tspan class="imono-g">motor_ack</tspan> receipt</text>
+  <text x="892" y="707" class="hook-tap">◌ tap("motor_ack") · ◌ tap("effect")</text>
+
+  <!-- Arrows into Phase 5 Node 9 -->
+  <line x1="676" y1="673" x2="676" y2="739" stroke="#58a6ff" stroke-width="1.5" marker-end="url(#arr-b)" />
+  <path d="M 1056 718 L 1056 762 L 848 762" fill="none" stroke="#58a6ff" stroke-width="1.4" stroke-dasharray="5 3" marker-end="url(#arr-b)" />
+
+  <!-- Phase 5 -->
+  <text x="506" y="732" class="phase-lbl">Phase 5: Epoch Fence &amp; Quiescent Drain</text>
+
+  <rect x="506" y="741" width="340" height="46" rx="8" class="n-rose" />
+  <text x="676" y="761" class="n-title">⑨ Verify boundEpoch === epoch &amp; Re-Inject Result</text>
+  <text x="676" y="778" class="n-sub">Drops stale epoch/generation callbacks · feeds result into ①</text>
+  <circle cx="888" cy="780" r="4" fill="#ffa657" />
+  <text x="899" y="784" class="hook-main">bus.on("verb_result")  [trim or return null]</text>
+
+  <line x1="676" y1="787" x2="676" y2="813" stroke="#58a6ff" stroke-width="1.5" marker-end="url(#arr-b)" />
+
+  <rect x="506" y="815" width="340" height="47" rx="8" class="n-sky" />
+  <text x="676" y="835" class="n-title">⑩ Quiescent Safe Point (isQuiescent)</text>
+  <text x="676" y="852" class="n-sub">Drains queued followUp when stream, parser &amp; effects settle</text>
+
+  <!-- Standby Pill & Reload Hook on Right of Node 10 -->
+  <line x1="846" y1="838" x2="876" y2="838" stroke="#3fb950" stroke-width="1.5" marker-end="url(#arr-g)" />
+  <rect x="878" y="819" width="118" height="38" rx="19" class="n-standby" />
+  <text x="937" y="843" class="n-title">HOT STANDBY</text>
+
+  <circle cx="1014" cy="831" r="4" fill="#ffa657" />
+  <text x="1025" y="835" class="hook-main">bus.on("dispose")</text>
+  <text x="1025" y="852" class="hook-note">generation++ on /reload</text>
+</svg>

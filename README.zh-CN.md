@@ -116,12 +116,12 @@ vllm serve Qwen/Qwen3-VL-4B-Instruct --port 8099
 
 ---
 
-## 全双工架构与扩展设计（受 `pi` 与 `pi-agent-book` 启发）
+## 全双工架构与扩展设计（对比 `Claude Code` 与 `pi` 的循环哲学）
 
-[`pi` (`badlogic/pi-mono`)](https://github.com/badlogic/pi-mono) 与 [《Pi Agent 从入门到精通》(`pi-agent-book`)](https://github.com/Dante-dan/pi-agent-book) 展示了回合制 Coding Agent 如何靠极简循环与事件插座保持清晰。接上实时麦克风与动态网页后，运行前提从“轮流说话、世界静止”变成了**边听、边看、边动**：外层不再切回合，动作不能干等 JSON 右花括号 `}` 闭合，流上插座也不能靠 `await` 暂停世界等人工确认。
+半双工 Coding Agent（如 [Claude Agent SDK 的回合阶段循环](https://code.claude.com/docs/en/agent-sdk/agent-loop) 与 [`pi` (`badlogic/pi-mono`)](https://github.com/badlogic/pi-mono) / [《Pi Agent 从入门到精通》](https://github.com/Dante-dan/pi-agent-book) 的单向事件流）建立在“轮流说话、回合间隙世界静止”的前提上：记忆预取放回合前、附件注入放回合间、权限审批可以在 `PreToolUse` / `tool_call` 里 `await` 挂起循环。接上实时麦克风与动态网页后，语音和画面不再停下来等回合切换，因此本项目去掉了外层 `while` 回合锁，改成**上行感知流 + 下行动作流并发推进、主干插座同步零等待、后台慢任务靠 `epoch` 拦住过期回包**：
 
 <div align="center">
-  <img src="./docs/assets/duplex-paradigm-zh.svg" width="100%" alt="回合制循环与全双工事件总线对比" />
+  <img src="./docs/assets/duplex-agent-loop-zh.svg" width="100%" alt="OpenWebSkydive 全双工 Agent 循环与插座点位" />
 </div>
 
 参照 `pi-mono` 将通用内核与具体产品分离的做法，本项目将浏览器 **`DuplexAgent`** 构建在零第三方依赖的通用微内核 **`@openskydive/duplex-core`**（`packages/duplex-core/src/{types,stream-parser,kernel,bus,spans}.ts`）之上。架构取舍、分层红线与反模式清单见 **[`design.md`](./design.md)**；完整教学拆解、贯穿案例与配套练习见 **[《全双工 Agent 设计手册》](./docs/README.md)**（[English](./docs/README.en.md)）：
@@ -133,13 +133,13 @@ vllm serve Qwen/Qwen3-VL-4B-Instruct --port 8099
 - **[第五章　可观测性与评估：查世界，不听汇报](./docs/05-observability-and-eval.md)**（按 `epoch` 串联 `DuplexSpanRecord`、浏览器物理回执 `motor_ack`、跨领域复用与真实 DOM 验收）
 - 随手查阅：**[术语表](./docs/GLOSSARY.md)** · **[源码导读](./docs/SOURCES.md)**
 
-| 工程维度 | 回合制 ReAct 循环（如 `pi` Agent） | 全双工事件总线（`OpenWebSkydive DuplexAgent`） |
-| :--- | :--- | :--- |
-| **运行期输入** | 外层 `while` 切回合；运行中输入排队等工具批次结束 | 并发输入流 + 三种投递（`coSpeak` 边听边做 / `steer` 立即抢占 / `followUp` 空闲续接） |
-| **动作格式与解析** | JSON `Tool Call`（5 动作 `113 tok`，需等 `}` 闭合） | 流式行指令（**`28 tok` · 省 `75.2%`**，首字 `4 tok`）+ 逐字符解析器（`\n` 前提前移动光标） |
-| **扩展生命周期插座** | `pi.on(event, handler)`（可在回合间隙 `await` 确认） | 统一 **`bus.on(event, handler)`**：`input` 过滤、`payload` 改写、**`action` 禁 `await` 检查**（把 `click` 改写为 `confirm` 倒计时） |
-| **工具注册与状态** | `registerTool` / `registerCommand` / `appendEntry` | `registerVerb` 流式新动词 + `setActiveVerbs` 按需激活 + `appendEntry` 零 Token 状态恢复 + `tap` 旁路观察 |
-| **取消与热重载边界** | 轮次号 `turn_id` + `AbortController` | **`epoch++` 抢占作废** + `DisplayFrameFence` 旧帧拦截 + `generation++` `.ts`/`.mjs` 在线 `/reload` |
+| 工程维度 | 阶段切面循环（如 Claude Agent SDK） | 单向事件流（如 `pi-mono`） | 全双工双流总线（`OpenWebSkydive`） |
+| :--- | :--- | :--- | :--- |
+| **运行期输入与推进** | 外层 `while (true)` 切回合，回合间隙注入附件 | `turn_start → toolcall_end → turn_end` 单向推进 | 并发输入流 + 三路投递（`coSpeak` 并行 / `steer` 抢占 `epoch++` / `followUp` 空闲续接） |
+| **动作格式与解析** | JSON `tool_use` 块（等右括号闭合再调工具） | 等 `toolcall_end` 收齐参数（5 动作 `113 tok`） | 流式行指令（**`28 tok` · 省 `75.2%`**）+ 逐字符产出 `begin / delta / ready`（`\n` 前预移光标） |
+| **高危拦截与插座** | `PreToolUse` / `canUseTool` 可 `await` 挂起等审批 | `pi.on("tool_call")` 可在回合间隙 `await` 弹窗 | 主干 **`bus.on(...)` 禁 `await`**：`on("action")` 同步把 `click` 改写成 `confirm 4000` 倒计时并跳过原 `execute` |
+| **上下文、记忆与状态** | 前缀缓存 + `<system-reminder>` + `CLAUDE.md` + `AutoCompact` | `SOUL.md` + 会话 JSONL + `MEMORY.md` | 开口预热 `KV` + `on("payload")` 单次投影（不写历史）+ `VFS` 跨窗笔记 + `appendEntry` 零 Token 账本 |
+| **取消、重载与旁路观测** | `maxTurns` / `AbortController` + OTel Trace | 轮次 `AbortSignal` + `Agent.subscribe()` | **`epoch++` 丢弃旧回包** + `DisplayFrameFence` 拦旧帧点击 + `generation++` `/reload` + 故障隔离 `tap` |
 
 ### 30 行代码示例：注册新动词与拦截高危命令
 

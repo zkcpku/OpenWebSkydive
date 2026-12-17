@@ -67,12 +67,12 @@ cd OpenWebSkydive
 
 ---
 
-## Full-Duplex Architecture & Extensions (Inspired by `pi` & `pi-agent-book`)
+## Full-Duplex Architecture & Extensions (Compared with `Claude Code` & `pi`)
 
-[`pi` (`badlogic/pi-mono`)](https://github.com/badlogic/pi-mono) and [`pi-agent-book`](https://github.com/Dante-dan/pi-agent-book) show how clean a turn-based coding agent becomes when reduced to minimal primitives and event sockets. Connecting live voice and a moving browser viewport changes the runtime contract: instead of alternating `Input ⇄ Output` turns, the harness manages concurrent input and action streams without waiting for closing `}` braces or blocking on `await` inside stream hooks.
+Half-duplex coding agents such as the [Claude Agent SDK phase loop](https://code.claude.com/docs/en/agent-sdk/agent-loop) and [`pi` (`badlogic/pi-mono`)](https://github.com/badlogic/pi-mono) / [`pi-agent-book`](https://github.com/Dante-dan/pi-agent-book) assume the world pauses between turns: memory runs pre-turn, attachments inject between turns, and permission hooks (`PreToolUse` / `tool_call`) can `await` a prompt. Live audio and a moving browser viewport remove that between-turn gap, so OpenWebSkydive drops the outer `while` turn lock in favor of **concurrent percept and action streams, synchronous inline hooks (`bus.on`), and monotonic `epoch` fencing**:
 
 <div align="center">
-  <img src="./docs/assets/duplex-paradigm-en.svg" width="100%" alt="Turn-Based ReAct Loop vs. Full-Duplex Event Bus" />
+  <img src="./docs/assets/duplex-agent-loop-en.svg" width="100%" alt="OpenWebSkydive Full-Duplex Agent Loop and Hook Sockets" />
 </div>
 
 Mirroring `pi-mono`'s split between `@mariozechner/pi-agent-core` and `@mariozechner/pi-coding-agent`, OpenWebSkydive builds **`DuplexAgent`** onto a standalone zero-dependency **`@openskydive/duplex-core`** microkernel (`packages/duplex-core/src/{types,stream-parser,kernel,bus,spans}.ts`). See **[`design.md`](./design.md)** for the core architectural invariants & anti-patterns, and read the **[Full-Duplex Agent Handbook](./docs/README.en.md)** ([中文目录](./docs/README.md)):
