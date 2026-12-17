@@ -120,8 +120,8 @@ export default defineDuplexExtension((bus: DuplexExtensionAPI) => {
   // Boot with lean EBNF logit mask on general pages
   bus.setActiveVerbs(LEAN_DEFAULT_VERBS);
 
-  // 4. Zero-Turn Percept-Triggered Unmasking: unmask in <0.05 ms on scholarly URLs!
-  bus.onPercept((percept, ctx) => {
+  // 4. Zero-Turn Input Unmasking: unmask in <0.05 ms on scholarly URLs!
+  bus.on("input", (percept, ctx) => {
     if (percept.kind === "frame" && percept.url) {
       const isResearchUrl = RESEARCH_URL_RE.test(percept.url);
       const pinned = ctx.state.get("manualResearchPinned") === true;
@@ -159,8 +159,8 @@ export default defineDuplexExtension((bus: DuplexExtensionAPI) => {
     },
   });
 
-  // 6. Zero-Blocking Sliding-Window Compaction (`pi` `session_before_compact` counterpart)
-  bus.onCompact((_evt, ctx) => {
+  // 6. Non-Blocking Sliding-Window Compaction (`pi` `session_before_compact` counterpart)
+  bus.on("compact", (_evt, ctx) => {
     const topic = ctx.state.get("researchTopic") as string | undefined;
     const citations = (ctx.state.get("citations") as string[] | undefined) ?? [];
     if (!topic && citations.length === 0) return;

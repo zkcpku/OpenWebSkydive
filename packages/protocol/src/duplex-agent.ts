@@ -1,6 +1,7 @@
 import {
   DuplexKernelEngine,
   createLinkedExecutionSignal,
+  type CoreExtensionOnFn,
   type DuplexCommandInfo,
   type DuplexCommandResult,
   type DuplexCommandSpec,
@@ -12,6 +13,7 @@ import {
   type DuplexFlagSpec,
   type DuplexFlagValue,
   type DuplexJournalEntry,
+  type DuplexLifecycleSocketName,
   type DuplexQueueMode,
   type DuplexUIBindings,
   type DuplexUIFacade,
@@ -410,6 +412,17 @@ export type PreemptListener = (
 export interface DuplexExtensionAPI {
   /** Assign a human-readable identifier for diagnostics and hot-reload. */
   name: (extensionName: string) => void;
+  /** Unified lifecycle event socket (`pi.on(event, handler)` counterpart: `"input"` | `"action"` | `"verb_result"` | `"prompt"` | `"payload"` | `"compact"` | `"preempt"` | `"dispose"`). */
+  on: CoreExtensionOnFn<
+    DuplexPercept,
+    DuplexImpulse,
+    DslCommand,
+    DuplexVerbResultEvent,
+    DuplexCompactEvent,
+    PreemptEvent,
+    DuplexHookContext,
+    DuplexModelPayload
+  >;
   /** Reload-safe inter-extension pub/sub bus (`pi.events` counterpart). */
   readonly events: DuplexEventBus;
   /** Mode-adaptive non-blocking UI facade (`pi` `ctx.ui` counterpart). */
@@ -580,25 +593,11 @@ export class DuplexAgent {
   private recentUserIntentText = "";
   private customVerbs = new Map<string, DuplexVerbSpec<any>>();
   private primaryCustomVerbs = new Map<string, DuplexVerbSpec<any>>();
-  private verbOwners = new Map<string, { name: string }>();
-  private verbConflicts: Array<{
-    verb: string;
-    winner: { name: string };
-    ignored: { name: string };
-  }> = [];
-  private verbSequentialTails = new Map<string, Promise<void>>();
   private macroSeq = 0;
   private motorAckCount = 0;
-  private streamActive = false;
-  private awaitingTurn = false;
-  private inFlightVerbs = 0;
-  private drainingFollowUps = false;
   private followUpSeq = 0;
-  private followUpQueue: Array<{ percept: DuplexPercept; generation: number }> = [];
-  public followUpMode: DuplexQueueMode;
 
   constructor(opts: DuplexAgentOptions = {}) {
-    this.followUpMode = opts.followUpMode ?? "one-at-a-time";
     this.opts = {
       coordSpace: "norm1000",
       viewportWidth: 1280,
@@ -611,6 +610,7 @@ export class DuplexAgent {
       ui: this.opts.ui,
       flags: this.opts.flags,
       initialEntriesJsonl: this.opts.initialEntriesJsonl,
+      followUpMode: opts.followUpMode,
       onTapError: (channel, err, extName) =>
         this.opts.onTapError?.(channel as TapChannel, err, extName),
       onExtensionError: (hook, err, extName) =>
@@ -636,6 +636,14 @@ export class DuplexAgent {
         this.use(ext);
       }
     }
+  }
+
+  get followUpMode(): DuplexQueueMode {
+    return this.kernel.followUpMode;
+  }
+
+  set followUpMode(mode: DuplexQueueMode) {
+    this.kernel.followUpMode = mode;
   }
 
   get epoch(): number {
@@ -729,46 +737,23 @@ export class DuplexAgent {
     owner: { name: string },
     isRuntimeUpdate: boolean
   ): void {
-    const key = spec.verb.trim().toLowerCase();
-    if (!key || /\s/.test(key)) {
-      throw new Error(`Invalid Duplex DSL verb "${spec.verb}": verb must be a single token.`);
-    }
-    const existingOwner = this.verbOwners.get(key);
-    if (!isRuntimeUpdate && existingOwner && existingOwner !== owner) {
-      // `pi` ExtensionRunner tool registry rule: when two extensions register the same verb, first-loaded wins!
-      this.verbConflicts.push({ verb: key, winner: existingOwner, ignored: owner });
-      return;
-    }
-    const acceptedAliases: string[] = [];
-    if (spec.aliases) {
-      for (const alias of spec.aliases) {
-        const cleanAlias = alias.trim().toLowerCase();
-        if (!cleanAlias || /\s/.test(cleanAlias) || cleanAlias === key) continue;
-        const aliasOwner = this.verbOwners.get(cleanAlias);
-        if (!isRuntimeUpdate && aliasOwner && aliasOwner !== owner) {
-          this.verbConflicts.push({ verb: cleanAlias, winner: aliasOwner, ignored: owner });
-          continue;
-        }
-        this.verbOwners.set(cleanAlias, owner);
-        acceptedAliases.push(alias.trim());
-      }
-    }
+    const claim = this.kernel.claimVerb(spec.verb, spec.aliases, owner, isRuntimeUpdate);
+    if (!claim.accepted) return;
     const effectiveSpec: DuplexVerbSpec<any> =
-      spec.aliases !== undefined ? { ...spec, aliases: acceptedAliases } : spec;
-    this.verbOwners.set(key, owner);
-    this.primaryCustomVerbs.set(key, effectiveSpec);
-    this.customVerbs.set(key, effectiveSpec);
-    for (const cleanAlias of acceptedAliases) {
+      spec.aliases !== undefined ? { ...spec, aliases: claim.acceptedAliases } : spec;
+    this.primaryCustomVerbs.set(claim.key, effectiveSpec);
+    this.customVerbs.set(claim.key, effectiveSpec);
+    for (const cleanAlias of claim.acceptedAliases) {
       this.customVerbs.set(cleanAlias.toLowerCase(), effectiveSpec);
     }
     this.parser.registerVerb(effectiveSpec);
     if (isRuntimeUpdate) {
-      this.events.emit("verbs:registered", { verb: key });
+      this.events.emit("verbs:registered", { verb: claim.key });
     }
   }
 
   /**
-   * Mounts a `DuplexExtension` onto the live `@openskydive/duplex-core` sensory-motor bus.
+   * Mounts a `DuplexExtension` onto the live `@openskydive/duplex-core` bus.
    */
   use(extension: DuplexExtension, fallbackName?: string): this {
     this.kernel.mountExtension(fallbackName || extension.name, (reg) =>
@@ -776,6 +761,7 @@ export class DuplexAgent {
         Object.assign(
           {
             name: reg.setName,
+            on: reg.on,
             events: reg.events,
             ui: reg.ui,
             appendEntry: reg.appendEntry,
@@ -843,9 +829,6 @@ export class DuplexAgent {
     this.kernel.clearExtensions();
     this.customVerbs.clear();
     this.primaryCustomVerbs.clear();
-    this.verbOwners.clear();
-    this.verbConflicts = [];
-    this.verbSequentialTails.clear();
     this.parser.updateContext({ customVerbs: this.customVerbs });
 
     for (const ext of extensions) {
@@ -859,9 +842,6 @@ export class DuplexAgent {
     this.kernel.clearExtensions();
     this.customVerbs.clear();
     this.primaryCustomVerbs.clear();
-    this.verbOwners.clear();
-    this.verbConflicts = [];
-    this.verbSequentialTails.clear();
     this.parser.updateContext({ customVerbs: this.customVerbs });
   }
 
@@ -1107,12 +1087,7 @@ export class DuplexAgent {
   }
 
   get isQuiescent(): boolean {
-    return (
-      !this.streamActive &&
-      !this.awaitingTurn &&
-      !this.parser.hasPendingLine &&
-      this.inFlightVerbs === 0
-    );
+    return this.kernel.isQuiescent(this.parser.hasPendingLine);
   }
 
   /**
@@ -1121,7 +1096,7 @@ export class DuplexAgent {
    * wait for the dispatched turn to finish rather than draining prematurely during TTFT.
    */
   markTurnDispatched(): void {
-    this.awaitingTurn = true;
+    this.kernel.awaitingTurn = true;
   }
 
   prepareModelPayload<TPayload extends DuplexModelPayload = DuplexModelPayload>(
@@ -1145,30 +1120,15 @@ export class DuplexAgent {
   }
 
   clearFollowUpQueue(): DuplexPercept[] {
-    const items = this.followUpQueue.map((q) => q.percept);
-    this.followUpQueue = [];
-    return items;
+    return this.kernel.clearFollowUps();
   }
 
   private drainFollowUpsIfQuiescent(): void {
-    if (this.drainingFollowUps || !this.isQuiescent || this.followUpQueue.length === 0) {
-      return;
-    }
-    this.drainingFollowUps = true;
-    try {
-      while (this.isQuiescent && this.followUpQueue.length > 0) {
-        const next = this.followUpQueue.shift()!;
-        const res = this.ingestPercept(next.percept, { deliveryMode: "follow-up" });
-        if (res.accepted && res.percept !== null) {
-          this.opts.onFollowUpDrained?.(res.percept, this.kernel.epoch);
-        }
-        if (this.followUpMode === "one-at-a-time") {
-          break;
-        }
-      }
-    } finally {
-      this.drainingFollowUps = false;
-    }
+    this.kernel.drainFollowUps(
+      () => this.isQuiescent,
+      (percept, deliveryMode) => this.ingestPercept(percept, { deliveryMode }),
+      this.opts.onFollowUpDrained
+    );
   }
 
   /**
@@ -1179,66 +1139,17 @@ export class DuplexAgent {
     opts?: { mode?: DuplexDeliveryMode; reason?: string; preserveFollowUps?: boolean }
   ): DuplexDeliverResult<DuplexPercept> {
     const percept = this.normalizePerceptOrText(perceptOrText);
-    const mode = opts?.mode ?? "co-speech";
-    if (mode === "interrupt") {
-      const preemptEvt = this.preempt(opts?.reason ?? "steer", {
-        preserveFollowUps: opts?.preserveFollowUps,
-      });
-      const res = this.ingestPercept(percept, { deliveryMode: "interrupt" });
-      if (res.accepted && res.percept !== null) {
-        this.opts.onSteerDelivered?.(res.percept, this.kernel.epoch);
-        if (opts?.preserveFollowUps) {
-          this.awaitingTurn = true;
-        }
-      } else if (opts?.preserveFollowUps) {
-        this.followUpQueue = [];
-      }
-      return {
-        mode,
-        accepted: res.accepted,
-        queued: false,
-        percept: res.percept,
-        epoch: this.kernel.epoch,
-        droppedBy: res.droppedBy,
-        discardedFollowUps: preemptEvt.discardedFollowUps,
-      };
-    }
-    if (mode === "follow-up") {
-      if (this.isQuiescent && this.followUpQueue.length === 0) {
-        const res = this.ingestPercept(percept, { deliveryMode: "follow-up" });
-        if (res.accepted && res.percept !== null) {
-          this.opts.onFollowUpDrained?.(res.percept, this.kernel.epoch);
-        }
-        return {
-          mode,
-          accepted: res.accepted,
-          queued: false,
-          percept: res.percept,
-          epoch: this.kernel.epoch,
-          droppedBy: res.droppedBy,
-        };
-      }
-      this.followUpQueue.push({ percept, generation: this.kernel.generation });
-      return {
-        mode,
-        accepted: true,
-        queued: true,
-        percept,
-        epoch: this.kernel.epoch,
-      };
-    }
-    const res = this.ingestPercept(percept, { deliveryMode: "co-speech" });
-    if (res.accepted && res.percept !== null) {
-      this.opts.onCoSpeakDelivered?.(res.percept, this.kernel.epoch);
-    }
-    return {
-      mode: "co-speech",
-      accepted: res.accepted,
-      queued: false,
-      percept: res.percept,
-      epoch: this.kernel.epoch,
-      droppedBy: res.droppedBy,
-    };
+    return this.kernel.deliverIntent(percept, {
+      mode: opts?.mode,
+      reason: opts?.reason,
+      preserveFollowUps: opts?.preserveFollowUps,
+      isIdleFn: () => this.isQuiescent,
+      preemptFn: (reason, preserveFollowUps) => this.preempt(reason, { preserveFollowUps }),
+      ingestFn: (p, deliveryMode) => this.ingestPercept(p, { deliveryMode }),
+      onCoSpeak: this.opts.onCoSpeakDelivered,
+      onSteer: this.opts.onSteerDelivered,
+      onFollowUp: this.opts.onFollowUpDrained,
+    });
   }
 
   /** Simultaneous co-speech injection onto `S_in(t)` without interrupting `S_out(t)`. */
@@ -1359,8 +1270,8 @@ export class DuplexAgent {
     }
 
     if (tokenDelta) {
-      this.streamActive = true;
-      this.awaitingTurn = false;
+      this.kernel.streamActive = true;
+      this.kernel.awaitingTurn = false;
       this.timing.onTokenDelta();
       this.ledger.appendText("assistant_dsl", tokenDelta);
     }
@@ -1373,8 +1284,8 @@ export class DuplexAgent {
       ) &&
       !this.parser.hasPendingLine
     ) {
-      this.streamActive = false;
-      this.awaitingTurn = false;
+      this.kernel.streamActive = false;
+      this.kernel.awaitingTurn = false;
       this.drainFollowUpsIfQuiescent();
     }
     return out;
@@ -1384,8 +1295,8 @@ export class DuplexAgent {
    * Flushes any trailing un-terminated DSL line at clause/utterance completion.
    */
   flushTokens(opts?: { groundingCaptureTs?: number; tabGeneration?: number }): FeedTokensResult {
-    this.streamActive = false;
-    this.awaitingTurn = false;
+    this.kernel.streamActive = false;
+    this.kernel.awaitingTurn = false;
     const captureTs = opts?.groundingCaptureTs ?? this.currentFrame?.captureTs ?? Date.now();
     const tabGen = opts?.tabGeneration ?? this.currentFrame?.tabGeneration ?? this.fence.tabGeneration;
     const fenceCheck = this.fence.check(captureTs, tabGen);
@@ -1545,7 +1456,7 @@ export class DuplexAgent {
       boundGeneration !== this.kernel.generation ||
       this.fence.check(update.inputFrameCaptureTs, update.tabGeneration).stale;
     const ownerName =
-      this.verbOwners.get(spec.verb.trim().toLowerCase())?.name ?? "runtime";
+      this.kernel.getVerbOwnerName(spec.verb);
     const hookCtx = this.createHookContext(boundEpoch, boundGeneration, ownerName);
     const scopedCtxFactory = (extName: string) =>
       this.createHookContext(boundEpoch, boundGeneration, extName);
@@ -1609,7 +1520,7 @@ export class DuplexAgent {
       if (execCtx.isStale()) {
         settled = true;
         cleanup();
-        this.inFlightVerbs = Math.max(0, this.inFlightVerbs - 1);
+        this.kernel.endEffect();
         this.drainFollowUpsIfQuiescent();
         this.kernel.emitTap(
           "verb_result",
@@ -1706,20 +1617,12 @@ export class DuplexAgent {
       } finally {
         settled = true;
         cleanup();
-        this.inFlightVerbs = Math.max(0, this.inFlightVerbs - 1);
+        this.kernel.endEffect();
         this.drainFollowUpsIfQuiescent();
       }
     };
 
-    this.inFlightVerbs += 1;
-    if (spec.executionMode === "sequential") {
-      const verbKey = spec.verb.trim().toLowerCase();
-      const prev = this.verbSequentialTails.get(verbKey) ?? Promise.resolve();
-      const next = prev.then(runVerb, runVerb);
-      this.verbSequentialTails.set(verbKey, next);
-    } else {
-      queueMicrotask(runVerb);
-    }
+    this.kernel.scheduleVerbEffect(spec.verb, spec.executionMode, runVerb);
   }
 
   /**
@@ -1738,15 +1641,9 @@ export class DuplexAgent {
       preserveFollowUps?: boolean;
     }
   ): PreemptEvent {
-    this.streamActive = false;
-    this.awaitingTurn = false;
-    const discardedFollowUps = opts?.preserveFollowUps
-      ? []
-      : this.followUpQueue.map((q) => q.percept);
-    if (!opts?.preserveFollowUps) {
-      this.followUpQueue = [];
-    }
-    const { previousEpoch, epoch } = this.kernel.advanceEpoch(reason);
+    const { previousEpoch, epoch, discardedFollowUps } = this.kernel.advanceEpoch(reason, {
+      preserveFollowUps: opts?.preserveFollowUps,
+    });
 
     const retireTs = opts?.retiredFrameTs ?? this.currentFrame?.captureTs;
     if (retireTs !== undefined) {
@@ -1864,11 +1761,7 @@ export class DuplexAgent {
       batchSeq: this.currentBatchSeq,
       extensions: k.extensions,
       customVerbs: Array.from(this.primaryCustomVerbs.keys()),
-      verbConflicts: this.verbConflicts.map((c) => ({
-        verb: c.verb,
-        winner: c.winner.name,
-        ignored: c.ignored.name,
-      })),
+      verbConflicts: this.kernel.getVerbConflicts(),
       commands: k.commands,
       flags: k.flags,
       flagConflicts: k.flagConflicts,
@@ -1881,8 +1774,8 @@ export class DuplexAgent {
       errorsByExtension: k.errorsByExtension,
       entryCount: k.entryCount,
       motorBatchesAcked: this.motorAckCount,
-      inFlightVerbs: this.inFlightVerbs,
-      followUpQueued: this.followUpQueue.length,
+      inFlightVerbs: this.kernel.inFlightCount,
+      followUpQueued: this.kernel.followUpQueueLength,
       quiescent: this.isQuiescent,
       statuses: k.statuses,
       vfsDigest: this.vfs.snapshotDigest(),

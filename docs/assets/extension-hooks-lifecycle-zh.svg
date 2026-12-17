@@ -41,8 +41,8 @@
   <rect width="1080" height="580" rx="10" class="bg" />
 
   <!-- Header -->
-  <text x="26" y="34" class="title">DuplexExtension 宿主架构：AST 虚拟模块加载器与四级时间分层钩子闭环</text>
-  <text x="26" y="54" class="subtitle">严格对标 pi-mono（pi-agent-core ↔ @openskydive/duplex-core，pi-coding-agent ↔ @openskydive/protocol + omni-gateway）</text>
+  <text x="26" y="34" class="title">扩展系统结构：目录自动发现、.ts 加载与统一 bus.on(...) 插座</text>
+  <text x="26" y="54" class="subtitle">延续 pi 扩展的事件插座设计，按流上时延约束区分输入、请求载荷、动作检查与旁路观察</text>
 
   <!-- TOP BAND: Loader, Precedence & Hot-Reload -->
   <rect x="24" y="72" width="1032" height="104" rx="8" class="band-loader" />
@@ -63,78 +63,78 @@
   <text x="736" y="143" class="mono-g">async(bus) → &lt;0.05ms 同步挂载 | generation++</text>
   <text x="736" y="156" class="desc">LIFO onDispose 清理 · appendEntry 事件溯源恢复</text>
 
-  <!-- MIDDLE BAND: Real-Time Sensory-Motor Bus -->
+  <!-- MIDDLE BAND: Real-Time Event Bus -->
   <rect x="24" y="192" width="1032" height="252" rx="8" class="band-bus" />
-  <text x="42" y="216" class="sec">2. 实时感觉—运动神经总线（DuplexKernelEngine · 按扩展独立归因 ctx.extName）</text>
+  <text x="42" y="216" class="sec">2. 流上的四个生命周期插座（DuplexKernelEngine · 按扩展独立记录来源与报错）</text>
 
-  <!-- Row 1: S_in -> onPercept -> onModelPayload -> Omni Model -->
+  <!-- Row 1: Input -> on("input") -> on("payload") -> Model -->
   <rect x="42" y="232" width="186" height="78" rx="6" class="node-in" />
-  <text x="54" y="252" class="lbl">三态意图投递 S_in(t)</text>
-  <text x="54" y="269" class="mono-g">coSpeak  (Δε=0 并发)</text>
-  <text x="54" y="284" class="mono-r">steer    (0ms ε++ 抢占)</text>
-  <text x="54" y="299" class="mono">followUp (isQuiescent)</text>
+  <text x="54" y="252" class="lbl">三种运行中输入</text>
+  <text x="54" y="269" class="mono-g">coSpeak  (边听边做)</text>
+  <text x="54" y="284" class="mono-r">steer    (立即抢占)</text>
+  <text x="54" y="299" class="mono">followUp (空闲续接)</text>
 
   <line x1="228" y1="271" x2="254" y2="271" stroke="#3fb950" stroke-width="1.5" marker-end="url(#ag)" />
 
   <rect x="256" y="232" width="228" height="78" rx="6" class="node-in" />
-  <text x="268" y="252" class="lbl">① 传入滤镜</text>
-  <text x="472" y="252" text-anchor="end" class="mono-g">onPercept (&lt;1ms)</text>
-  <text x="268" y="270" class="desc">• 感知 ctx.deliveryMode / isQuiescent</text>
-  <text x="268" y="285" class="desc">• 返回 null 0ms 本地反射闭环（免 LLM）</text>
-  <text x="268" y="300" class="desc">• 域名感知 setActiveVerbs 0 回合解掩码</text>
+  <text x="268" y="252" class="lbl">① 输入过滤</text>
+  <text x="472" y="252" text-anchor="end" class="mono-g">on("input")</text>
+  <text x="268" y="270" class="desc">• 区分投递方式与当前是否空闲</text>
+  <text x="268" y="285" class="desc">• 返回 null 直接丢弃敏感页或噪声帧</text>
+  <text x="268" y="300" class="desc">• 按页面域名自动开关活跃动词</text>
 
   <line x1="484" y1="271" x2="510" y2="271" stroke="#3fb950" stroke-width="1.5" marker-end="url(#ag)" />
 
   <rect x="512" y="232" width="232" height="78" rx="6" class="node-wire" />
-  <text x="524" y="252" class="lbl">② 瞬态投影</text>
-  <text x="732" y="252" text-anchor="end" class="mono">onModelPayload (&lt;0.5ms)</text>
-  <text x="524" y="270" class="desc">• 禁 Promise · 仅改写出站线载荷</text>
-  <text x="524" y="285" class="desc">• 如 /guide 注入瞬态只读提示</text>
-  <text x="524" y="300" class="desc">• 保持本地会话日志与 KV 缓存纯净</text>
+  <text x="524" y="252" class="lbl">② 本次载荷改写</text>
+  <text x="732" y="252" text-anchor="end" class="mono">on("payload")</text>
+  <text x="524" y="270" class="desc">• 禁 Promise · 仅改本次发出的请求</text>
+  <text x="524" y="285" class="desc">• 如 /guide 临时附加只读提示</text>
+  <text x="524" y="300" class="desc">• 不污染持久会话记录与文件</text>
 
   <line x1="744" y1="271" x2="770" y2="271" stroke="#58a6ff" stroke-width="1.5" marker-end="url(#ab)" />
 
   <rect x="772" y="232" width="266" height="78" rx="6" class="node-llm" />
-  <text x="784" y="252" class="lbl">全双工模型 + 动态 EBNF 掩码</text>
-  <text x="784" y="270" class="mono">onPrompt + buildGrammar(activeVerbs)</text>
-  <text x="784" y="286" class="desc">流式吐出谐波前缀 DSL Token 增量</text>
+  <text x="784" y="252" class="lbl">多模态模型 + 活跃动词表</text>
+  <text x="784" y="270" class="mono">on("prompt") + setActiveVerbs</text>
+  <text x="784" y="286" class="desc">逐字符流式输出单行动作指令</text>
   <text x="784" y="301" class="mono-g">pin320,480:Air\nc820,740\n.</text>
 
-  <!-- Down connector from Model to S_out row -->
+  <!-- Down connector from Model to action row -->
   <path d="M 905 310 L 905 334 L 960 334 L 960 348" fill="none" stroke="#58a6ff" stroke-width="1.5" marker-end="url(#ab)" />
 
-  <!-- Row 2 (Right-to-Left closed loop back to S_in!): Parser -> onImpulse -> Actuator & execute -> onVerbResult -->
+  <!-- Row 2: Parser -> on("action") -> Actuator & execute -> on("verb_result") -->
   <rect x="822" y="350" width="216" height="78" rx="6" class="node-act" />
-  <text x="834" y="370" class="lbl">O(1) 零正则流解析器</text>
+  <text x="834" y="370" class="lbl">流式行指令解析器</text>
   <text x="834" y="388" class="mono">begin → delta → ready</text>
-  <text x="834" y="404" class="desc">0.22–0.43 µs/行 · \n 前预飞</text>
-  <text x="834" y="419" class="desc">preempt 0ms 发 cancelled</text>
+  <text x="834" y="404" class="desc">0.22–0.43 µs/行 · \n 前预移光标</text>
+  <text x="834" y="419" class="desc">preempt 立即作废未完成半行</text>
 
   <line x1="822" y1="389" x2="794" y2="389" stroke="#58a6ff" stroke-width="1.5" marker-end="url(#ab)" />
 
   <rect x="534" y="350" width="258" height="78" rx="6" class="node-valve" />
-  <text x="546" y="370" class="lbl">③ 传出阀门</text>
-  <text x="780" y="370" text-anchor="end" class="mono-r">onImpulse (&lt;0.1ms 禁 await)</text>
+  <text x="546" y="370" class="lbl">③ 动作检查</text>
+  <text x="780" y="370" text-anchor="end" class="mono-r">on("action") (禁 await)</text>
   <text x="546" y="388" class="desc">• 返回 Promise 立即抛 TypeError</text>
-  <text x="546" y="403" class="desc">• 动作嬗变 click → confirm 4000</text>
-  <text x="546" y="418" class="desc">• 判别子改变自动跳过原动词 execute</text>
+  <text x="546" y="403" class="desc">• 动作改写 click → confirm 4000</text>
+  <text x="546" y="418" class="desc">• 改写类型后自动跳过原动词 execute</text>
 
   <line x1="534" y1="389" x2="506" y2="389" stroke="#58a6ff" stroke-width="1.5" marker-end="url(#ab)" />
 
   <rect x="272" y="350" width="232" height="78" rx="6" class="node-act" />
-  <text x="284" y="370" class="lbl">物理执行器 &amp; 异步动词执行</text>
-  <text x="284" y="388" class="mono">CDP / 机械臂 + execute(signal)</text>
-  <text x="284" y="404" class="desc">• 回传 motor_ack 本体感觉回执</text>
-  <text x="284" y="419" class="desc">• ctx.emitDsl / ctx.emitProgress</text>
+  <text x="284" y="370" class="lbl">浏览器执行器 &amp; 动词 execute</text>
+  <text x="284" y="388" class="mono">CDP / 硬件 + execute(ctx.signal)</text>
+  <text x="284" y="404" class="desc">• 回传 motor_ack 实际执行回执</text>
+  <text x="284" y="419" class="desc">• 支持 ctx.emitDsl 触发屏幕标注</text>
 
   <line x1="272" y1="389" x2="250" y2="389" stroke="#a371f7" stroke-width="1.5" marker-end="url(#ap)" />
 
   <rect x="42" y="350" width="206" height="78" rx="6" class="node-fb" />
-  <text x="54" y="370" class="lbl">④ 闭环反馈重写</text>
-  <text x="150" y="370" class="mono-p">onVerbResult</text>
-  <text x="54" y="388" class="desc">• 链式脱敏 / 裁剪 / 错误恢复</text>
-  <text x="54" y="403" class="desc">• 返回 null 静默抑制回流</text>
-  <text x="54" y="418" class="desc">• (ε, g) 校验通过后汇入 S_in(t)</text>
+  <text x="54" y="370" class="lbl">④ 结果整理</text>
+  <text x="236" y="370" text-anchor="end" class="mono-p">on("verb_result")</text>
+  <text x="54" y="388" class="desc">• 脱敏 / 截断 / 错误文案整理</text>
+  <text x="54" y="403" class="desc">• 返回 null 抑制结果回注</text>
+  <text x="54" y="418" class="desc">• 检查纪元未过期后交回输入流</text>
 
   <!-- Loop arrow from onVerbResult up to S_in(t) -->
   <line x1="135" y1="350" x2="135" y2="312" stroke="#a371f7" stroke-width="1.5" marker-end="url(#ap)" />

@@ -19,7 +19,7 @@ export interface VaultShieldOptions {
 export function vaultShieldExtension(opts: VaultShieldOptions = {}): DuplexExtension {
   return defineDuplexExtension((bus) => {
     bus.name("core:vault-shield");
-    bus.onPercept((percept, ctx) => {
+    bus.on("input", (percept, ctx) => {
       if (percept.kind !== "frame") return percept;
       const check = checkForbiddenTarget({
         url: percept.url,
@@ -50,7 +50,7 @@ export function frameDedupeExtension(): DuplexExtension {
     let lastUrl: string | undefined;
     let lastUiGrounding: string | undefined;
 
-    bus.onPercept((percept, ctx) => {
+    bus.on("input", (percept, ctx) => {
       if (percept.kind !== "frame") return percept;
       const fp = percept.fingerprint ?? computeFastFrameFingerprint(percept.jpegBase64);
       const deduped =
@@ -85,7 +85,7 @@ export interface BargeInReflexOptions {
 export function bargeInReflexExtension(opts: BargeInReflexOptions = {}): DuplexExtension {
   return defineDuplexExtension((bus) => {
     bus.name("core:barge-in-reflex");
-    bus.onPercept((percept, ctx) => {
+    bus.on("input", (percept, ctx) => {
       if (percept.kind === "speech_transcript" || percept.kind === "steering_text") {
         if (isSemanticAbortUtterance(percept.text)) {
           ctx.preempt(`voice_barge_in:${percept.text.slice(0, 24)}`, "escape");
@@ -121,7 +121,7 @@ export function guardianValveExtension(opts: GuardianValveOptions = {}): DuplexE
 
   return defineDuplexExtension((bus) => {
     bus.name("core:guardian-valve");
-    bus.onImpulse((impulse, ctx) => {
+    bus.on("action", (impulse, ctx) => {
       if (impulse.update.op !== "ready" || !impulse.update.command) return;
       const cmd = impulse.update.command;
 
@@ -379,7 +379,7 @@ export function coPilotGuideExtension(opts: CoPilotGuideOptions = {}): DuplexExt
     // Ephemeral outbound wire projection (`pi` `plan-mode` `context` hook counterpart):
     // Injects Guide Mode directive onto outbound `text_turn` packets ONLY while active,
     // ceasing immediately on `/guide off` without polluting persistent ledger or VFS!
-    bus.onModelPayload((payload, ctx) => {
+    bus.on("payload", (payload, ctx) => {
       const active = currentMode !== "off" || ctx.state.get("guideMode") === true;
       if (!active || payload.kind !== "text_turn" || payload.role !== "user") {
         return;
@@ -393,7 +393,7 @@ export function coPilotGuideExtension(opts: CoPilotGuideOptions = {}): DuplexExt
       };
     });
 
-    bus.onImpulse((impulse, ctx) => {
+    bus.on("action", (impulse, ctx) => {
       if (
         (currentMode !== "off" || ctx.state.get("guideMode") === true) &&
         impulse.update.op === "ready" &&
@@ -575,7 +575,7 @@ export function causalSpanExtension(opts: CausalSpanExtensionOptions): DuplexExt
       }
     });
 
-    bus.onDispose(() => {
+    bus.on("dispose", () => {
       inFlight.clear();
     });
   });

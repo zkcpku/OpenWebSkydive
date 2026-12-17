@@ -1,13 +1,13 @@
 /**
  * Example Single-File Full-Duplex Extension (`openskydive-gateway -e ./examples/extensions/pin-compare-extension.mjs`)
  *
- * Inspired by `pi` extensions, redesigned from first principles for Full-Duplex models:
+ * Inspired by `pi` extensions, adapted for continuous full-duplex streams:
  *   1. `registerVerb`: adds a 1-line DSL verb (`pin X,Y : <note>`) in ~8 prompt tokens
  *      with pre-newline cursor flight (`preview`) and epoch-fenced async feedback.
- *   2. `onPercept`: lightweight afferent stream tagger (`checkout` page detection).
- *   3. `onImpulse`: zero-await (`< 0.05 ms`) motor valve that *transmutes* raw `click`
- *      into a temporal `confirm` command on checkout pages instead of stalling the stream.
- *   4. `tap`: detached zero-backpressure observer for audit logging.
+ *   2. `bus.on("input", ...)`: tags incoming frames when entering a checkout page.
+ *   3. `bus.on("action", ...)`: zero-await (`< 0.05 ms`) guard that rewrites raw `click`
+ *      into a `confirm 4000` countdown ring on checkout pages instead of pausing the stream.
+ *   4. `bus.tap("impulse", ...)`: detached non-blocking observer for audit counts.
  */
 
 import { defineDuplexExtension } from "@openskydive/protocol";
@@ -62,14 +62,14 @@ export default defineDuplexExtension((bus) => {
     },
   });
 
-  bus.onPercept((percept, ctx) => {
+  bus.on("input", (percept, ctx) => {
     if (percept.kind === "frame" && percept.url) {
       ctx.state.set("isCheckoutPage", /checkout|pay|billing/i.test(percept.url));
     }
     return percept;
   });
 
-  bus.onImpulse((impulse, ctx) => {
+  bus.on("action", (impulse, ctx) => {
     if (
       impulse.update.op === "ready" &&
       impulse.update.command?.kind === "click" &&
@@ -78,7 +78,7 @@ export default defineDuplexExtension((bus) => {
       const { x = 640, y = 400 } = impulse.update.command;
       return {
         action: "rewrite",
-        reason: "Checkout page click transmuted to temporal confirmation",
+        reason: "Checkout page click rewritten to countdown confirmation",
         command: {
           kind: "confirm",
           durationMs: 4000,

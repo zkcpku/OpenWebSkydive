@@ -1535,6 +1535,98 @@ test("Domain 15 (Action Transmutation Execute-Skip Safety, Per-Extension Source 
   bus.dispose();
 });
 
+test("DuplexBus: unified `bus.on(event, handler)` socket dispatches all lifecycle events identically to pi.on(...)", async () => {
+  type Action =
+    | { kind: "ping"; target: string }
+    | { kind: "confirm_ping"; target: string };
+
+  const eventsSeen: string[] = [];
+  let disposed = false;
+
+  const ext = defineCoreExtension<{ text: string }, Action>((bus) => {
+    bus.name("ext:unified-on");
+    bus.registerVerb<{ target: string }>({
+      verb: "ping",
+      syntax: "ping <target>",
+      parse: (raw) => {
+        const target = raw.trim();
+        return target ? { action: { kind: "ping", target }, params: { target } } : null;
+      },
+      execute: async ({ target }) => ({ text: `pong:${target}` }),
+    });
+
+    bus.on("input", (percept) => {
+      eventsSeen.push(`input:${percept.text}`);
+      return percept.text === "DROP" ? null : percept;
+    });
+
+    bus.on("prompt", () => {
+      eventsSeen.push("prompt");
+      return "UNIFIED_SOCKET_RULE";
+    });
+
+    bus.on("payload", (payload: { prompt: string }) => {
+      eventsSeen.push(`payload:${payload.prompt}`);
+      return { prompt: `[tagged] ${payload.prompt}` };
+    });
+
+    bus.on("action", (imp) => {
+      if (imp.update.op === "ready" && imp.update.action?.kind === "ping" && imp.update.action.target === "prod") {
+        eventsSeen.push("action:rewrite");
+        return {
+          action: "rewrite",
+          command: { kind: "confirm_ping", target: "prod" },
+          reason: "Guard prod ping",
+        };
+      }
+    });
+
+    bus.on("verb_result", (evt) => {
+      eventsSeen.push(`verb_result:${evt.result?.text}`);
+      return evt.result ? { text: `${evt.result.text} [patched]` } : evt.result;
+    });
+
+    bus.on("compact", (note) => {
+      eventsSeen.push(`compact:${note ?? ""}`);
+      return "carried-note";
+    });
+
+    bus.on("preempt", (evt) => {
+      eventsSeen.push(`preempt:${evt.reason}`);
+    });
+
+    bus.on("dispose", () => {
+      disposed = true;
+    });
+  });
+
+  const bus = new DuplexBus<{ text: string }, Action>({
+    extensions: [ext],
+  });
+
+  assert.equal(bus.ingest({ text: "DROP" }).accepted, false);
+  assert.equal(bus.ingest({ text: "HELLO" }).accepted, true);
+  assert.equal(bus.buildSystemPrompt().includes("UNIFIED_SOCKET_RULE"), true);
+  assert.deepEqual(bus.prepareModelPayload({ prompt: "hi" }), { prompt: "[tagged] hi" });
+
+  const updates = bus.feed("ping staging\nping prod\n");
+  await new Promise((r) => setTimeout(r, 20));
+  assert.equal(updates.some((u) => u.op === "ready" && u.action?.kind === "confirm_ping"), true);
+  assert.equal(eventsSeen.includes("input:pong:staging [patched]"), true);
+
+  assert.equal(bus.compact("window-reset"), "window-reset | carried-note");
+  bus.preempt("barge-in");
+  bus.dispose();
+
+  assert.equal(disposed, true);
+  assert.equal(eventsSeen.includes("input:HELLO"), true);
+  assert.equal(eventsSeen.includes("action:rewrite"), true);
+  assert.equal(eventsSeen.includes("verb_result:pong:staging"), true);
+  assert.equal(eventsSeen.includes("compact:window-reset"), true);
+  assert.equal(eventsSeen.includes("preempt:barge-in"), true);
+});
+
+
 
 
 

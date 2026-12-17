@@ -116,35 +116,36 @@ vllm serve Qwen/Qwen3-VL-4B-Instruct --port 8099
 
 ---
 
-## 全双工 Agent 工程范式（受 `pi` 启发的第一性原理设计）
+## 全双工架构与扩展设计（受 `pi` 与 `pi-agent-book` 启发）
 
-[`pi` Agent (`badlogic/pi-mono`)](https://github.com/badlogic/pi-mono) 从半双工 ReAct 循环的第一性原理出发，证明了极简原语与单文件 `ExtensionAPI` 的生命力。但进入全双工多模态模型后，工程前提发生了变化：模型内部已原生具备持续视听与主动静默（`idle`）能力，外层框架不再需要管理 `Input ⇄ Output` 回合切换；真正的关键变成**用极短的前缀 DSL 释放解码速度、用 `O(1)` 增量解析器消除闭合等待、以及避免任何异步 Hook 阻塞实时双工流**。
+[`pi` (`badlogic/pi-mono`)](https://github.com/badlogic/pi-mono) 与 [《Pi Agent 从入门到精通》(`pi-agent-book`)](https://github.com/Dante-dan/pi-agent-book) 展示了回合制 Coding Agent 如何靠极简循环与事件插座保持清晰。接上实时麦克风与动态网页后，运行前提从“轮流说话、世界静止”变成了**边听、边看、边动**：外层不再切回合，动作不能干等 JSON 右花括号 `}` 闭合，流上插座也不能靠 `await` 暂停世界等人工确认。
 
 <div align="center">
-  <img src="./docs/assets/duplex-paradigm-zh.svg" width="100%" alt="半双工 ReAct 循环与全双工神经总线工程范式对比" />
+  <img src="./docs/assets/duplex-paradigm-zh.svg" width="100%" alt="回合制循环与全双工事件总线对比" />
 </div>
 
-围绕这一思想，本项目参照 `pi-mono`（`pi-agent-core` 与 `pi-coding-agent` 解耦）的分层结构，将浏览器运行时 **`DuplexAgent`** 直接构筑于零依赖领域无关双工微内核 **`@openskydive/duplex-core`**（`DuplexKernelEngine` + `DuplexBus` + `PrefixVerbStreamParser` + `defineCoreExtension`）之上。完整设计理念、流程图与数学形式化证明见文档系列：
+参照 `pi-mono` 将通用内核与具体产品分离的做法，本项目将浏览器 **`DuplexAgent`** 构建在零第三方依赖的通用微内核 **`@openskydive/duplex-core`**（`packages/duplex-core/src/{types,stream-parser,kernel,bus,spans}.ts`）之上。完整设计拆解、贯穿案例与配套练习见 **[《全双工 Agent 设计手册》](./docs/README.md)**（[English](./docs/README.en.md)）：
 
-- **[总纲：全双工神经总线设计哲学](./docs/DUPLEX_AGENT_PARADIGM.md)**（[English](./docs/DUPLEX_AGENT_PARADIGM.en.md)）
-- **[卷 01：形式化数学基础与不变量证明](./docs/01-FORMAL-FOUNDATIONS.md)**（流转导自动机坍缩、`TTFMA` 时延下界、换行前 Fitts 重叠定理、双维栅栏格 $(\varepsilon, g)$ ）
-- **[卷 02：谐波前缀流式 DSL 与零正则 O(1) 解析器](./docs/02-STREAMING-DSL-AND-PARSER.md)**（无空格谐波动词、分块同态不变性、动态 EBNF 掩码）
-- **[卷 03：全双工 Extension 宿主架构与时延契约](./docs/03-EXTENSION-ARCHITECTURE.md)**（对标 `pi` 原语映射、`.ts`/`.mjs` AST 虚拟模块、动作嬗变）
-- **[卷 04：因果纪元可观测性与跨领域全栈验证](./docs/04-OBSERVABILITY-AND-VERIFICATION.md)**（`DuplexSpanRecord`、机械臂/语音编程同构复用、四层验证金字塔）
+- **[第一章　从回合制到全双工：循环与五个原语](./docs/01-from-turns-to-streams.md)**（唤醒、安全点、取消、抢占、快慢分离；`coSpeak` / `steer` / `followUp` 三种运行期输入）
+- **[第二章　观察空间与上下文：盯屏、坐标与窗口](./docs/02-observation-and-context.md)**（静态帧去重、`norm1000` 坐标换算、画面过期围栏 `DisplayFrameFence`、密码页遮蔽与不堵流压缩 `/compact`）
+- **[第三章　动作空间：从 JSON 工具调用到流式行指令](./docs/03-streaming-actions.md)**（单行指令省 `75%` Token、换行前 `begin` 光标预移与 `delta` 逐字上屏、按需激活 `setActiveVerbs`）
+- **[第四章　扩展系统：把规则与新动词装进流里](./docs/04-extensions.md)**（统一插座 `bus.on(event, handler)`、结账点击改写为 `confirm 4000` 倒计时环、`registerVerb`、`.ts` 热重载）
+- **[第五章　可观测性与评估：查世界，不听汇报](./docs/05-observability-and-eval.md)**（纪元追踪 `DuplexSpanRecord`、浏览器物理回执 `motor_ack`、跨领域复用与真实 DOM 验收）
+- 随手查阅：**[术语表](./docs/GLOSSARY.md)** · **[源码导读](./docs/SOURCES.md)**
 
-| 工程维度 | 半双工 ReAct 范式（如 `pi` Agent） | 全双工神经总线范式（`OpenWebSkydive DuplexAgent`） |
+| 工程维度 | 回合制 ReAct 循环（如 `pi` Agent） | 全双工事件总线（`OpenWebSkydive DuplexAgent`） |
 | :--- | :--- | :--- |
-| **控制流与投递** | 外层 `while (hasToolCalls)` 切回合；运行期调 `prompt` 进回合队列 | 并发双流 $S_{\text{in}}(t) \parallel S_{\text{out}}(t)$ + 三态意图投递（`coSpeak` 并发 / `steer` `0 ms` 抢占 / `followUp` 稳态续接） |
-| **动作表达与解析** | JSON `Tool Call`（5 动作 `113 BPE tok`，需等 `}` 闭合） | 谐波短动词（**`28 BPE tok` · `-75.2%`**，首汉字 `4 tok`）+ `O(1)` 零正则解析器（`460万+ 行/秒`，`\n` 前触发光标预飞） |
-| **感知与运动钩子** | `await on("tool_call")`（可挂起主循环等待人工确认） | `onPercept` 同步滤镜（`< 1 ms`）+ `onModelPayload` 瞬态投影 + **`onImpulse` 零 `await` 阀门**（动作嬗变自动阻断原副作用） |
-| **扩展能力与恢复** | `registerTool` / `registerCommand` / `appendEntry` | `registerVerb` 双向流式动词 + `setActiveVerbs` 动态 EBNF 掩码 + `appendEntry` 零 Token 事件溯源 + `tap` 因果纪元追踪 |
-| **状态与热重载围栏** | 离散回合号 `turn_id` + `AbortController` | **双维单调围栏（`epoch` × `generation`）** + `DisplayFrameFence` + `.ts`/`.mjs` 零停机 `/reload` 挂载隔离 |
+| **运行期输入** | 外层 `while` 切回合；运行中输入排队等工具批次结束 | 并发输入流 + 三种投递（`coSpeak` 边听边做 / `steer` 立即抢占 / `followUp` 空闲续接） |
+| **动作格式与解析** | JSON `Tool Call`（5 动作 `113 tok`，需等 `}` 闭合） | 流式行指令（**`28 tok` · 省 `75.2%`**，首字 `4 tok`）+ 逐字符解析器（`\n` 前提前移动光标） |
+| **扩展生命周期插座** | `pi.on(event, handler)`（可在回合间隙 `await` 确认） | 统一 **`bus.on(event, handler)`**：`input` 过滤、`payload` 改写、**`action` 禁 `await` 检查**（把 `click` 改写为 `confirm` 倒计时） |
+| **工具注册与状态** | `registerTool` / `registerCommand` / `appendEntry` | `registerVerb` 流式新动词 + `setActiveVerbs` 按需激活 + `appendEntry` 零 Token 状态恢复 + `tap` 旁路观察 |
+| **取消与热重载边界** | 轮次号 `turn_id` + `AbortController` | **纪元号 `epoch++` 抢占作废** + `DisplayFrameFence` 旧帧拦截 + `generation++` `.ts`/`.mjs` 在线 `/reload` |
 
-只需一个单文件 **TypeScript (`.ts`) 或 ESM (`.mjs`)** 模块即可扩展自定义流式 DSL 动词、感知滤镜、零等待运动阀门与自定义双工模型后端，支持全局 `~/.openskydive/extensions/`、项目 `.openskydive/extensions/` 自动发现，以及网关与 Chrome 侧边栏 `/extensions` · `/compact` · `/reload` 在线热重载（零临时文件，保留会话 VFS 记忆与因果纪元）：
+只需一个单文件 **TypeScript (`.ts`) 或 ESM (`.mjs`)** 模块即可扩展自定义流式动词、输入过滤、动作护栏与自定义模型后端，支持 `~/.openskydive/extensions/`、`.openskydive/extensions/` 自动发现，以及网关与 Chrome 侧边栏 `/extensions` · `/compact` · `/reload` 在线热重载：
 
 ```bash
-pnpm demo:duplex       # 运行 O(1) 解析器吞吐、换行前光标预飞、零等待阀门嬗变与探针隔离演示
-pnpm eval:duplex-live  # 真实本地 Qwen3-VL-4B 驱动 .mjs/.ts 插件热切换、感知解掩码与动作嬗变评测
+pnpm demo:duplex       # 运行流式行解析器吞吐、换行前光标预移、结账点击改写与旁路隔离演示
+pnpm eval:duplex-live  # 真实本地 Qwen3-VL-4B 驱动 .mjs/.ts 扩展热切换、按需解锁动词与点击改写评测
 
 # 直接挂载原生 TypeScript (.ts) 或 .mjs 扩展启动网关（无需手工预编译）
 npx openskydive-gateway --port 8787 -e ./examples/extensions/deferred-verbs-extension.ts
@@ -216,17 +217,20 @@ await agent.destroy();
 OpenWebSkydive/
 ├── start.sh                 # 一键环境初始化、镜像探测、本地模型启动与浏览器挂载脚本
 ├── docs/
-│   ├── DUPLEX_AGENT_PARADIGM.md         # 全双工 Agent 第一性原理总纲（含中英文版）
-│   ├── 01-FORMAL-FOUNDATIONS.md         # 形式化自动机、TTFMA 下界与双维栅栏格数学证明
-│   ├── 02-STREAMING-DSL-AND-PARSER.md   # 谐波前缀流式 DSL 与零正则 O(1) 解析器规范
-│   ├── 03-EXTENSION-ARCHITECTURE.md     # 全双工 Extension 宿主架构与钩子时延契约
-│   └── 04-OBSERVABILITY-AND-VERIFICATION.md # 因果纪元 Span 可观测性与跨领域验证体系
+│   ├── README.md                        # 《全双工 Agent 设计手册》目录、贯穿案例与能力标尺
+│   ├── 01-from-turns-to-streams.md      # 第一章：双工循环、三种输入与五个控制原语
+│   ├── 02-observation-and-context.md    # 第二章：盯屏去重、归一化坐标、过期围栏与窗口压缩
+│   ├── 03-streaming-actions.md          # 第三章：流式行指令、换行前四步状态与按需激活
+│   ├── 04-extensions.md                 # 第四章：统一 bus.on 插座、动作改写与 .ts 热重载
+│   ├── 05-observability-and-eval.md     # 第五章：纪元追踪、物理回执与真实 DOM 独立验收
+│   ├── GLOSSARY.md                      # 随手查术语表
+│   └── SOURCES.md                       # 按机制定位源码与测试导读
 ├── examples/
 │   ├── duplex-paradigm-demo.mjs         # 全双工内核与插件机制可运行演示 (pnpm demo:duplex)
 │   └── extensions/                      # 单文件 .ts/.mjs DuplexExtension 示例（渐进激活、比价锚点、共览领航、黑匣子）
 ├── packages/
-│   ├── duplex-core/         # @openskydive/duplex-core：零依赖领域无关全双工微内核（DuplexBus + O(1) 前缀解析器）
-│   ├── protocol/            # @openskydive/protocol：浏览器 DuplexAgent、谐波流式 DSL、提示词、EBNF、VFS
+│   ├── duplex-core/         # @openskydive/duplex-core：零依赖通用全双工微内核（kernel / bus / stream-parser / spans）
+│   ├── protocol/            # @openskydive/protocol：浏览器 DuplexAgent、34 个行指令、提示词、EBNF、VFS
 │   ├── omni-gateway/        # @openskydive/omni-gateway：双工网关、扩展热加载器、SDK、YAML、MCP
 │   └── chrome-extension/    # @openskydive/chrome-extension：Chrome MV3 插件、共览标注层、CDP 控制器
 ├── scripts/
@@ -235,7 +239,7 @@ OpenWebSkydive/
 │   └── benchmark-act-while-speaking.mjs # 真实语音流端到端基准测试
 └── benchmarks/
     ├── run-eval.mjs                     # 6 项 Chromium MV3 基础评测 (pnpm eval)
-    ├── duplex-extension-live-eval.mjs   # 本地 4B 零样本驱动自定义 pin 动词与阀门嬗变评测 (pnpm eval:duplex-live)
+    ├── duplex-extension-live-eval.mjs   # 本地 4B 零样本驱动自定义 pin 动词与点击改写评测 (pnpm eval:duplex-live)
     └── hupu-explore-eval.mjs            # 12 项门户浏览与视觉标注评测 (pnpm eval:hupu)
 ```
 

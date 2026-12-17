@@ -442,6 +442,9 @@ export async function resolveAsyncExtension(
         : stagedEntries;
       return matched.map((e) => ({ ...e, extension: stagedName }));
     },
+    on: (event: string, handler: any) => {
+      steps.push((b) => (b as any).on(event, handler));
+    },
     onPercept: (filter: any) => {
       steps.push((b) => b.onPercept(filter));
     },
