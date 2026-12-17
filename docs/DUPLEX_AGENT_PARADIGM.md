@@ -48,11 +48,11 @@ JSON Tool Call 将模型视为“发 RPC 请求的客户端”，而全双工 Ag
 | **OpenAI JSON `tool_call`** | `113 tok` (`1.0x`) | `15 tok` | `22 tok`（必须等末尾 `"}}` 闭合） | 需等待 `}` 闭合 |
 | **极简 JSON (`{"tool":...}`)** | `61 tok` (`1.9x`) | `5 tok` | `11 tok`（必须等末尾 `"}` 闭合） | 需等待 `}` 闭合 |
 | **Skydive 前缀动词 DSL** | **`31 tok` (`3.6x`)** | **`1 tok`** (`idle`) | **`4 tok`**（`text 算` 即上屏，无需等行尾） | `\n` 前即发 `begin`/`delta` |
-| **单字符谐波短动词 (`c`/`m`/`t`/`s`/`.`)** | **`28 tok` (`4.0x`, `-75.2%`)** | **`1 tok`** (`.`) | **`4 tok`**（`t 算` 即上屏，提早 `5.5x`） | **`0.65 µs/行` (`153万 行/秒`)** |
+| **单字符谐波短动词 (`c`/`m`/`t`/`s`/`.`)** | **`28 tok` (`4.0x`, `-75.2%`)** | **`1 tok`** (`.`) | **`4 tok`**（`t 算` 即上屏，提早 `5.5x`） | **`0.40 µs/行` (`250万 行/秒`)** |
 
 在全双工范式下，**语法必须服从水流的速度**：
 - **前缀动词行式 DSL 与单 Token 谐波短动词（Harmonic Short-Verbs）**：标准形式仅占 `6–9` 个 BPE Token（`click 420,310`、`pin 320,480 : MacBook Air`），高频运动热路径提供单字符谐波别名——`m512,384`、`c420,310` / `tap`、`dc`、`t 算力租赁`、`s-320`、`k Enter`、`.`（单 Token 静默心跳），总解码体积压缩 **`75.2%`（`4.0x` 解码提速）**。
-- **$O(1)$ 动词索引 + 零正则坐标扫描增量解析器（[`dsl.ts`](../packages/protocol/src/dsl.ts)）**：首词字符扫描直接分发到动词表与扩展自定义动词 `Map`，高频坐标对采用纯 ASCII 算术扫描（零正则分配），并具备零分配 `<think>...</think>` 任意单字节分块前瞻剥离；混合流吞吐 **`550,000+ 行/秒`**，谐波短动词吞吐 **`1,530,000+ 行/秒`（`0.65 µs/行`）**。
+- **$O(1)$ 动词索引 + 全动词零正则扫描增量解析器（[`dsl.ts`](../packages/protocol/src/dsl.ts)）**：首词字符扫描直接分发到动词表与扩展自定义动词 `Map`，34 个内置动词（含 `scroll`、`box`、`circle`、`label`、`confirm`、`task`、`vfs` 等）与坐标对全部采用纯 ASCII 算术扫描（零正则分配），并具备零分配 `<think>...</think>` 任意单字节分块前瞻剥离；34 动词混合流吞吐 **`840,000+ 行/秒`（`1.18 µs/行`）**，谐波短动词吞吐 **`2,500,000+ 行/秒`（`0.40 µs/行`）**。
 - **四阶段换行前流式触发（`begin -> delta -> ready -> cancelled`）**：当模型刚吐出 `c 420,310 `、`pin 320,480 :` 或 `confirm 3000 640,420 :`、**换行符 `\n` 尚未生成时**，解析器已发出 `op: "begin", previewTarget: {x, y}` 让浏览器光标提前飞向目标点；`text` / `t` 指令仅需吐出前缀即可通过 `op: "delta"` 边解码边打字（首个汉字落盘仅需 `4 tok`，比 JSON 整包闭合的 `22 tok` 提早 `5.5x` 触发物理动作）。
 
 ### 3. 插件与 Hook 的重构：`await Hook` $\to$ `Filter / Valve / Tap` 时间分层
@@ -178,7 +178,7 @@ export default defineDuplexExtension((bus) => {
    - `bus.setActiveVerbs(...)` 支持挂载期默认掩码低频领域动词，再由 `onPercept` 在页面进入目标域名（如 `arxiv.org`）瞬间 `< 0.05 ms` 自动解掩码 EBNF 语法（相比半双工 `tool_search` 省去整整一轮额外 LLM 往返），或由 1-Token `use <domain>` 按需激活。
    - `bus.onCompact((evt, ctx) => summary)` 与 `/compact [focus]` 在不暂停 `60fps` 双工音视频流的前提下，以 `< 0.5 ms` 同步摘要形式把扩展结构化状态跨 `window_id` 结转。
 4. **零停机热重载（保留会话 VFS 记忆与因果纪元 `epoch`，对标 `pi /reload`）**：
-   - **Chrome 侧边栏交互式斜杠命令**：直接在侧边栏底部输入框输入 `/extensions` 查看当前挂载的扩展、自定义动词与微秒级阀门耗时，输入 `/compact` 零阻塞压缩滚动上下文窗口，或输入 `/reload` 原地热重载浏览器端与网关端扩展（保留 `VirtualFileSystem` 笔记与 `epoch`）。
+   - **Chrome 侧边栏交互式斜杠命令**：直接在侧边栏底部输入框输入 `/help` 查看全部内置与扩展斜杠命令，输入 `/extensions` 查看当前挂载的扩展、自定义动词与微秒级阀门耗时，输入 `/verbs [all|v1,v2,...]` 动态查看或收敛激活的 DSL 动词集并实时同步上游 EBNF，输入 `/compact` 零阻塞压缩滚动上下文窗口，或输入 `/reload` 原地热重载浏览器端与网关端扩展（保留 `VirtualFileSystem` 笔记与 `epoch`）。
    - **网关 HTTP / MCP 热重载**：调用 `POST http://127.0.0.1:8787/api/extensions/reload`、发送 `/reload` 命令或调用 MCP 工具 `openskydive_extensions`（`action: "reload"`），即可在不中断 WebSocket 会话的前提下热更新所有活动会话并向上游实时推送最新 `session.update` 语法与提示词。
 
 ---

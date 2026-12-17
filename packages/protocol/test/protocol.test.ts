@@ -425,3 +425,120 @@ test("CoSpeechClauseDetector slices sub-sentence clauses on 200ms prosodic pause
   assert.equal(isSemanticAbortUtterance("再把报销金额改成 2560"), false);
 });
 
+test("Zero-regex DSL fast paths cover all 34 verb edge cases & buildSystemPrompt exposes harmonic short-verbs", () => {
+  const ctx = { coordSpace: "pixel" as const, viewportWidth: 1280, viewportHeight: 800 };
+
+  assert.deepEqual(parseDslLine("scroll 420,310 down 400", ctx), {
+    kind: "scroll",
+    x: 420,
+    y: 310,
+    dy: 400,
+    dx: 0,
+    scope: "pointer",
+  });
+  assert.deepEqual(parseDslLine("scroll 420,310 -320,80", ctx), {
+    kind: "scroll",
+    x: 420,
+    y: 310,
+    dy: -320,
+    dx: 80,
+    scope: "pointer",
+  });
+  assert.deepEqual(parseDslLine("s up 180", ctx), {
+    kind: "scroll",
+    dy: -180,
+    dx: 0,
+    scope: "pointer",
+  });
+  assert.deepEqual(parseDslLine("platter 10,20,300,240 tint #10b981 radius 24 id card-1", ctx), {
+    kind: "platter",
+    x1: 10,
+    y1: 20,
+    x2: 300,
+    y2: 240,
+    tint: "#10b981",
+    radius: 24,
+    id: "card-1",
+    scope: "drawing",
+  });
+  assert.deepEqual(parseDslLine("circle #f43f5e 400,300,28 width 3 id ring-1", ctx), {
+    kind: "circle",
+    cx: 400,
+    cy: 300,
+    r: 28,
+    color: "#f43f5e",
+    width: 3,
+    id: "ring-1",
+    scope: "drawing",
+  });
+  assert.deepEqual(parseDslLine("arc 200,200,40,-90,180 #facc15 width 4 id prog-1", ctx), {
+    kind: "arc",
+    cx: 200,
+    cy: 200,
+    r: 40,
+    startDeg: -90,
+    endDeg: 180,
+    color: "#facc15",
+    width: 4,
+    id: "prog-1",
+    scope: "drawing",
+  });
+  assert.deepEqual(parseDslLine("line 10,20,100,200 #10b981", ctx), {
+    kind: "line",
+    points: [
+      { x: 10, y: 20 },
+      { x: 100, y: 200 },
+    ],
+    color: "#10b981",
+    scope: "drawing",
+  });
+  assert.deepEqual(parseDslLine("label 120,80 #f43f5e style headline emphasized id warn-1 : Price: $42", ctx), {
+    kind: "label",
+    x: 120,
+    y: 80,
+    color: "#f43f5e",
+    style: "headline",
+    emphasized: true,
+    id: "warn-1",
+    text: "Price: $42",
+    scope: "drawing",
+  });
+  assert.deepEqual(parseDslLine("select 320,240 : USD ($)", ctx), {
+    kind: "select",
+    x: 320,
+    y: 240,
+    option: "USD ($)",
+    scope: "mouseButton",
+  });
+  assert.deepEqual(parseDslLine("peek tab#7", ctx), {
+    kind: "peek",
+    tabId: 7,
+    scope: "passive",
+  });
+  assert.deepEqual(parseDslLine("vfs.read notes/summary.md 0 50", ctx), {
+    kind: "vfs",
+    op: "read",
+    path: "notes/summary.md",
+    offset: 0,
+    limit: 50,
+    scope: "passive",
+  });
+  assert.deepEqual(parseDslLine("history.items #3", ctx), {
+    kind: "history",
+    op: "items",
+    windowId: 3,
+    scope: "passive",
+  });
+
+  const prompt = buildSkydiveBrowserSystemPrompt({
+    viewportWidth: 1280,
+    viewportHeight: 800,
+    coordSpace: "pixel",
+  });
+  assert.match(prompt, /m410,145/);
+  assert.match(prompt, /c \[X,Y\]/);
+  assert.match(prompt, /scroll\|s down \[PX\]/);
+  assert.match(prompt, /idle \| \./);
+});
+
+

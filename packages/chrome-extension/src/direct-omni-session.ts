@@ -210,6 +210,20 @@ export class BrowserOmniRuntime {
     return this.kernel.diagnostics();
   }
 
+  /**
+   * Dynamically restricts or restores active DSL verbs on the live session kernel
+   * (`null` restores all built-in + custom verbs) and live-updates upstream EBNF/prompt.
+   */
+  setActiveVerbs(verbs: readonly string[] | null): DuplexDiagnostics {
+    this.kernel.setActiveVerbs(verbs);
+    this.syncDirectUpstreamPrompt();
+    return this.kernel.diagnostics();
+  }
+
+  getActiveVerbs(): readonly string[] | null {
+    return this.kernel.getActiveVerbs();
+  }
+
   private syncDirectUpstreamPrompt(): void {
     if (this.directVllmWs && this.directVllmWs.readyState === WebSocket.OPEN) {
       const updatedPrompt = this.kernel.buildSystemPrompt();

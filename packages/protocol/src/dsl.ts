@@ -112,12 +112,16 @@ export function parseDslCoordPair(
   ctx: DslParseContext,
   isRelative = false
 ): Point2D | null {
-  const m = token.trim().match(/^([+-]?\d+(?:\.\d+)?)\s*,\s*([+-]?\d+(?:\.\d+)?)$/);
-  if (!m) return null;
-  if (isRelative) {
-    return { x: Math.round(Number(m[1])), y: Math.round(Number(m[2])) };
+  const pair = scanFastCoordPair(token, 0);
+  if (!pair) return null;
+  for (let i = pair.endIdx; i < token.length; i++) {
+    const c = token.charCodeAt(i);
+    if (c !== 32 && c !== 9 && c !== 10 && c !== 13) return null;
   }
-  return mapDslCoord(Number(m[1]), Number(m[2]), ctx);
+  if (isRelative) {
+    return { x: Math.round(pair.x), y: Math.round(pair.y) };
+  }
+  return mapDslCoord(pair.x, pair.y, ctx);
 }
 
 function truncateUtf8(str: string, maxBytes: number): string {
@@ -165,18 +169,20 @@ function isSignOrDigit(code: number): boolean {
 function scanFastNumber(
   str: string,
   startIdx: number
-): { value: number; hasSign: boolean; endIdx: number } | null {
+): { value: number; hasSign: boolean; hasPlus: boolean; isInt: boolean; endIdx: number } | null {
   const len = str.length;
   let i = startIdx;
   while (i < len && (str.charCodeAt(i) === 32 || str.charCodeAt(i) === 9)) i++;
   if (i >= len) return null;
 
   let hasSign = false;
+  let hasPlus = false;
   let sign = 1;
   const first = str.charCodeAt(i);
   if (first === 43 || first === 45) {
     hasSign = true;
-    if (first === 45) sign = -1;
+    if (first === 43) hasPlus = true;
+    else sign = -1;
     i++;
   }
   if (i >= len) return null;
@@ -196,7 +202,9 @@ function scanFastNumber(
   if (digits === 0) return null;
 
   let value = intPart;
+  let isInt = true;
   if (i < len && str.charCodeAt(i) === 46) {
+    isInt = false;
     i++;
     let frac = 0;
     let scale = 1;
@@ -216,13 +224,13 @@ function scanFastNumber(
     value += frac / scale;
   }
 
-  return { value: sign * value, hasSign, endIdx: i };
+  return { value: sign * value, hasSign, hasPlus, isInt, endIdx: i };
 }
 
 function scanFastCoordPair(
   str: string,
   startIdx = 0
-): { x: number; y: number; hasSign: boolean; endIdx: number } | null {
+): { x: number; y: number; hasSign: boolean; hasPlus: boolean; endIdx: number } | null {
   const first = scanFastNumber(str, startIdx);
   if (!first) return null;
   const len = str.length;
@@ -235,8 +243,102 @@ function scanFastCoordPair(
     x: first.value,
     y: second.value,
     hasSign: first.hasSign || second.hasSign,
+    hasPlus: first.hasPlus || second.hasPlus,
     endIdx: second.endIdx,
   };
+}
+
+function scanFastQuadCoords(
+  str: string,
+  startIdx = 0
+): { x1: number; y1: number; x2: number; y2: number; endIdx: number } | null {
+  const first = scanFastCoordPair(str, startIdx);
+  if (!first || first.hasPlus) return null;
+  const len = str.length;
+  let i = first.endIdx;
+  let sepSeen = false;
+  while (i < len && (str.charCodeAt(i) === 32 || str.charCodeAt(i) === 9)) {
+    sepSeen = true;
+    i++;
+  }
+  if (i < len && str.charCodeAt(i) === 44) {
+    sepSeen = true;
+    i++;
+  }
+  if (!sepSeen) return null;
+  const second = scanFastCoordPair(str, i);
+  if (!second || second.hasPlus) return null;
+  return {
+    x1: first.x,
+    y1: first.y,
+    x2: second.x,
+    y2: second.y,
+    endIdx: second.endIdx,
+  };
+}
+
+function hasAsciiWhitespace(str: string): boolean {
+  for (let i = 0; i < str.length; i++) {
+    const c = str.charCodeAt(i);
+    if (c === 32 || c === 9 || c === 10 || c === 13) return true;
+  }
+  return false;
+}
+
+function isHexColorToken(tok: string): boolean {
+  const len = tok.length;
+  if (len < 4 || len > 9 || tok.charCodeAt(0) !== 35) return false;
+  for (let i = 1; i < len; i++) {
+    const c = tok.charCodeAt(i);
+    const ok =
+      (c >= 48 && c <= 57) ||
+      (c >= 65 && c <= 70) ||
+      (c >= 97 && c <= 102);
+    if (!ok) return false;
+  }
+  return true;
+}
+
+function isAlphaWord(tok: string): boolean {
+  if (tok.length === 0) return false;
+  for (let i = 0; i < tok.length; i++) {
+    const c = tok.charCodeAt(i) | 32;
+    if (c < 97 || c > 122) return false;
+  }
+  return true;
+}
+
+function isColorToken(tok: string): boolean {
+  return isHexColorToken(tok) || isAlphaWord(tok);
+}
+
+function isIdentToken(tok: string): boolean {
+  if (tok.length === 0) return false;
+  for (let i = 0; i < tok.length; i++) {
+    const c = tok.charCodeAt(i);
+    const ok =
+      (c >= 48 && c <= 57) ||
+      (c >= 65 && c <= 90) ||
+      (c >= 97 && c <= 122) ||
+      c === 95 ||
+      c === 45;
+    if (!ok) return false;
+  }
+  return true;
+}
+
+function splitWhitespaceTokens(str: string): string[] {
+  const out: string[] = [];
+  const len = str.length;
+  let i = 0;
+  while (i < len) {
+    while (i < len && (str.charCodeAt(i) === 32 || str.charCodeAt(i) === 9)) i++;
+    if (i >= len) break;
+    const start = i;
+    while (i < len && str.charCodeAt(i) !== 32 && str.charCodeAt(i) !== 9) i++;
+    out.push(str.slice(start, i));
+  }
+  return out;
 }
 
 /**
@@ -249,43 +351,64 @@ export function extractVerbAndArgs(
   customVerbs?: ReadonlyMap<string, CustomVerbDefinition<any>>
 ): { verbLower: string; rawArgs: string } {
   const len = trimmed.length;
+  const c0Lower = len > 0 ? trimmed.charCodeAt(0) | 32 : 0;
   // 1-char harmonic fused short-verbs: `m512,384`, `c420,310`, `s-240`, or registered 1-char custom alias
-  if (len >= 2) {
-    const c0Lower = trimmed.charCodeAt(0) | 32;
-    if (c0Lower >= 97 && c0Lower <= 122 && isSignOrDigit(trimmed.charCodeAt(1))) {
-      const ch = String.fromCharCode(c0Lower);
-      if (c0Lower === 109 || c0Lower === 99 || c0Lower === 115 || customVerbs?.has(ch)) {
-        return {
-          verbLower: ch,
-          rawArgs: trimmed.slice(1),
-        };
-      }
+  if (len >= 2 && c0Lower >= 97 && c0Lower <= 122 && isSignOrDigit(trimmed.charCodeAt(1))) {
+    const ch =
+      c0Lower === 109
+        ? "m"
+        : c0Lower === 99
+        ? "c"
+        : c0Lower === 115
+        ? "s"
+        : String.fromCharCode(c0Lower);
+    if (c0Lower === 109 || c0Lower === 99 || c0Lower === 115 || customVerbs?.has(ch)) {
+      return {
+        verbLower: ch,
+        rawArgs: trimmed.slice(1),
+      };
     }
   }
   // Compact fused `move512,384` / `move+40,-10`
-  if (len > 4) {
-    const head4 = trimmed.slice(0, 4).toLowerCase();
-    if (head4 === "move" && isSignOrDigit(trimmed.charCodeAt(4))) {
-      return { verbLower: "move", rawArgs: trimmed.slice(4) };
-    }
+  if (
+    len > 4 &&
+    c0Lower === 109 &&
+    isSignOrDigit(trimmed.charCodeAt(4)) &&
+    (trimmed.charCodeAt(1) | 32) === 111 &&
+    (trimmed.charCodeAt(2) | 32) === 118 &&
+    (trimmed.charCodeAt(3) | 32) === 101
+  ) {
+    return { verbLower: "move", rawArgs: trimmed.slice(4) };
   }
   // Compact fused `scroll-240` / `scroll520`
-  if (len > 6) {
-    const head6 = trimmed.slice(0, 6).toLowerCase();
-    if (head6 === "scroll" && isSignOrDigit(trimmed.charCodeAt(6))) {
-      return { verbLower: "scroll", rawArgs: trimmed.slice(6) };
-    }
+  if (
+    len > 6 &&
+    c0Lower === 115 &&
+    isSignOrDigit(trimmed.charCodeAt(6)) &&
+    (trimmed.charCodeAt(1) | 32) === 99 &&
+    (trimmed.charCodeAt(2) | 32) === 114 &&
+    (trimmed.charCodeAt(3) | 32) === 111 &&
+    (trimmed.charCodeAt(4) | 32) === 108 &&
+    (trimmed.charCodeAt(5) | 32) === 108
+  ) {
+    return { verbLower: "scroll", rawArgs: trimmed.slice(6) };
   }
 
   let end = 0;
+  let hasUpper = false;
   while (end < len) {
     const code = trimmed.charCodeAt(end);
     // Delimit at space (32), tab (9), or colon ':' (58)
     if (code === 32 || code === 9 || code === 58) break;
+    if (code >= 65 && code <= 90) hasUpper = true;
     end++;
   }
 
-  const verbLower = trimmed.slice(0, end).toLowerCase();
+  const verbRaw = end === len ? trimmed : trimmed.slice(0, end);
+  const verbLower = hasUpper ? verbRaw.toLowerCase() : verbRaw;
+  if (end === len) {
+    return { verbLower, rawArgs: "" };
+  }
   let argStart = end;
   while (argStart < len) {
     const code = trimmed.charCodeAt(argStart);
@@ -436,9 +559,9 @@ export function parseDslLine(rawLine: string, ctx: DslParseContext = {}): DslCom
     }
 
     case "angle": {
-      const m = rawArgs.match(/^(-?\d+(?:\.\d+)?)$/);
-      if (!m) return null;
-      const deg = Math.max(-360, Math.min(360, Number(m[1])));
+      const n = scanFastNumber(rawArgs, 0);
+      if (!n || n.hasPlus || n.endIdx !== rawArgs.length) return null;
+      const deg = Math.max(-360, Math.min(360, n.value));
       return { kind: "angle", degrees: deg, scope: "pointer" };
     }
 
@@ -507,23 +630,23 @@ export function parseDslLine(rawLine: string, ctx: DslParseContext = {}): DslCom
     case "scroll":
     case "s": {
       if (!rawArgs) return null;
-      if (isSignOrDigit(rawArgs.charCodeAt(0))) {
-        const firstNum = scanFastNumber(rawArgs, 0);
-        if (firstNum && firstNum.endIdx === rawArgs.length) {
-          return { kind: "scroll", dy: Math.round(firstNum.value), dx: 0, scope: "pointer" };
+      const parseDirTail = (tail: string, pt: Point2D | null): DslCommand | null => {
+        const lower8 = tail.slice(0, 6).toLowerCase();
+        let dir: "down" | "up" | "left" | "right" | null = null;
+        if (lower8 === "down" || lower8.startsWith("down ") || lower8.startsWith("down\t")) dir = "down";
+        else if (lower8 === "up" || lower8.startsWith("up ") || lower8.startsWith("up\t")) dir = "up";
+        else if (lower8 === "left" || lower8.startsWith("left ") || lower8.startsWith("left\t")) dir = "left";
+        else if (lower8 === "right" || lower8.startsWith("right ") || lower8.startsWith("right\t")) dir = "right";
+        if (!dir) return null;
+        const restIdx = dir.length;
+        let mag = dir === "left" || dir === "right" ? 360 : 520;
+        if (restIdx < tail.length) {
+          const magScan = scanFastNumber(tail, restIdx);
+          if (!magScan || magScan.hasSign || !magScan.isInt || magScan.endIdx !== tail.length) {
+            return null;
+          }
+          mag = Math.max(40, magScan.value);
         }
-      }
-      const dirMatch = rawArgs.match(
-        /^(?:([+-]?\d+(?:\.\d+)?\s*,\s*[+-]?\d+(?:\.\d+)?)\s+)?(down|up|left|right)(?:\s+(\d+))?$/i
-      );
-      if (dirMatch) {
-        const pt = dirMatch[1] ? parseDslCoordPair(dirMatch[1], ctx) : null;
-        const dir = dirMatch[2].toLowerCase();
-        const mag = dirMatch[3]
-          ? Math.max(40, Number(dirMatch[3]))
-          : dir === "left" || dir === "right"
-          ? 360
-          : 520;
         return {
           kind: "scroll",
           dy: dir === "down" ? mag : dir === "up" ? -mag : 0,
@@ -531,29 +654,62 @@ export function parseDslLine(rawLine: string, ctx: DslParseContext = {}): DslCom
           ...(pt ? { x: pt.x, y: pt.y } : {}),
           scope: "pointer",
         };
+      };
+
+      if (!isSignOrDigit(rawArgs.charCodeAt(0))) {
+        return parseDirTail(rawArgs, null);
       }
-      const targetNumMatch = rawArgs.match(
-        /^([+-]?\d+(?:\.\d+)?\s*,\s*[+-]?\d+(?:\.\d+)?)\s+(-?\d+)(?:\s*,\s*(-?\d+))?$/
-      );
-      if (targetNumMatch) {
-        const pt = parseDslCoordPair(targetNumMatch[1], ctx);
-        if (pt) {
-          return {
-            kind: "scroll",
-            x: pt.x,
-            y: pt.y,
-            dy: Number(targetNumMatch[2]),
-            dx: targetNumMatch[3] !== undefined ? Number(targetNumMatch[3]) : 0,
-            scope: "pointer",
-          };
+
+      // Fast numeric scroll (`scroll -320`, `s-320`, `scroll 120,-80`) or coord-targeted scroll (`scroll 420,310 down 400`, `scroll 420,310 -320`)
+      const firstNum = scanFastNumber(rawArgs, 0);
+      if (!firstNum) return null;
+      if (firstNum.endIdx === rawArgs.length) {
+        return firstNum.hasPlus
+          ? null
+          : { kind: "scroll", dy: Math.round(firstNum.value), dx: 0, scope: "pointer" };
+      }
+
+      const coordPair = scanFastCoordPair(rawArgs, 0);
+      if (coordPair) {
+        if (coordPair.endIdx === rawArgs.length) {
+          // `scroll DY,DX` (requires integer DY,DX without '+')
+          if (
+            !coordPair.hasPlus &&
+            Number.isInteger(coordPair.x) &&
+            Number.isInteger(coordPair.y)
+          ) {
+            return {
+              kind: "scroll",
+              dy: coordPair.x,
+              dx: coordPair.y,
+              scope: "pointer",
+            };
+          }
+          return null;
         }
-      }
-      const numMatch = rawArgs.match(/^(-?\d+)(?:\s*,\s*(-?\d+))?$/);
-      if (numMatch) {
+        // Must have whitespace after `X,Y`
+        const sep = rawArgs.charCodeAt(coordPair.endIdx);
+        if (sep !== 32 && sep !== 9) return null;
+        const tail = rawArgs.slice(coordPair.endIdx).trimStart();
+        const pt = mapDslCoord(coordPair.x, coordPair.y, ctx);
+        const dirCmd = parseDirTail(tail, pt);
+        if (dirCmd) return dirCmd;
+        const dyScan = scanFastNumber(tail, 0);
+        if (!dyScan || dyScan.hasPlus || !dyScan.isInt) return null;
+        if (dyScan.endIdx === tail.length) {
+          return { kind: "scroll", x: pt.x, y: pt.y, dy: dyScan.value, dx: 0, scope: "pointer" };
+        }
+        let ci = dyScan.endIdx;
+        while (ci < tail.length && (tail.charCodeAt(ci) === 32 || tail.charCodeAt(ci) === 9)) ci++;
+        if (ci >= tail.length || tail.charCodeAt(ci) !== 44) return null;
+        const dxScan = scanFastNumber(tail, ci + 1);
+        if (!dxScan || dxScan.hasPlus || !dxScan.isInt || dxScan.endIdx !== tail.length) return null;
         return {
           kind: "scroll",
-          dy: Number(numMatch[1]),
-          dx: numMatch[2] !== undefined ? Number(numMatch[2]) : 0,
+          x: pt.x,
+          y: pt.y,
+          dy: dyScan.value,
+          dx: dxScan.value,
           scope: "pointer",
         };
       }
@@ -562,95 +718,165 @@ export function parseDslLine(rawLine: string, ctx: DslParseContext = {}): DslCom
 
     case "text":
     case "t": {
-      const leadingTrimmed = rawLine.trimStart();
-      const shortMatch = /^t\s/i.test(leadingTrimmed);
-      if (!shortMatch && !/^text\s+/i.test(leadingTrimmed)) {
-        // Normalized bullet `- text foo` fallback
-        if (!rawArgs) return null;
-        return { kind: "text", text: rawArgs, scope: "keyboard" };
+      let endIdx = rawLine.length;
+      if (endIdx > 0 && rawLine.charCodeAt(endIdx - 1) === 10) endIdx--;
+      if (endIdx > 0 && rawLine.charCodeAt(endIdx - 1) === 13) endIdx--;
+      let startIdx = 0;
+      while (startIdx < endIdx && (rawLine.charCodeAt(startIdx) === 32 || rawLine.charCodeAt(startIdx) === 9)) {
+        startIdx++;
       }
-      const prefixLen = shortMatch ? 2 : 5;
-      const content = leadingTrimmed.slice(prefixLen).replace(/\r?\n$/, "");
-      return content.length > 0 ? { kind: "text", text: content, scope: "keyboard" } : null;
+      if (startIdx >= endIdx) return null;
+      const c0 = rawLine.charCodeAt(startIdx) | 32;
+      if (c0 === 116) {
+        const c1 = startIdx + 1 < endIdx ? rawLine.charCodeAt(startIdx + 1) : 0;
+        if (c1 === 32 || c1 === 9) {
+          const content = rawLine.slice(startIdx + 2, endIdx);
+          return content.length > 0 ? { kind: "text", text: content, scope: "keyboard" } : null;
+        }
+        if (
+          startIdx + 4 < endIdx &&
+          (c1 | 32) === 101 &&
+          (rawLine.charCodeAt(startIdx + 2) | 32) === 120 &&
+          (rawLine.charCodeAt(startIdx + 3) | 32) === 116 &&
+          (rawLine.charCodeAt(startIdx + 4) === 32 || rawLine.charCodeAt(startIdx + 4) === 9)
+        ) {
+          const content = rawLine.slice(startIdx + 5, endIdx);
+          return content.length > 0 ? { kind: "text", text: content, scope: "keyboard" } : null;
+        }
+      }
+      // Normalized bullet `- text foo` fallback
+      return rawArgs ? { kind: "text", text: rawArgs, scope: "keyboard" } : null;
     }
 
     case "press":
     case "k":
-      return rawArgs && !/\s/.test(rawArgs) ? { kind: "press", key: rawArgs, scope: "keyboard" } : null;
+      return rawArgs && !hasAsciiWhitespace(rawArgs)
+        ? { kind: "press", key: rawArgs, scope: "keyboard" }
+        : null;
 
     case "hotkey": {
-      if (!rawArgs || /\s/.test(rawArgs)) return null;
+      if (!rawArgs || hasAsciiWhitespace(rawArgs)) return null;
       const keys = rawArgs.split("+").map((k) => k.trim()).filter(Boolean);
       return keys.length > 0 ? { kind: "hotkey", keys, scope: "keyboard" } : null;
     }
 
     case "select": {
-      const m = rawArgs.match(/^(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)\s*:\s*(.+)$/);
-      if (!m) return null;
-      const pt = mapDslCoord(Number(m[1]), Number(m[2]), ctx);
-      return { kind: "select", x: pt.x, y: pt.y, option: m[3].trim(), scope: "mouseButton" };
+      const pair = scanFastCoordPair(rawArgs, 0);
+      if (!pair || pair.hasPlus) return null;
+      let i = pair.endIdx;
+      while (i < rawArgs.length && (rawArgs.charCodeAt(i) === 32 || rawArgs.charCodeAt(i) === 9)) i++;
+      if (i >= rawArgs.length || rawArgs.charCodeAt(i) !== 58) return null;
+      const option = rawArgs.slice(i + 1).trim();
+      if (!option) return null;
+      const pt = mapDslCoord(pair.x, pair.y, ctx);
+      return { kind: "select", x: pt.x, y: pt.y, option, scope: "mouseButton" };
     }
 
-    case "goto":
-      return /^[a-zA-Z][a-zA-Z0-9+.-]*:\S+$/i.test(rawArgs)
-        ? { kind: "goto", url: rawArgs, scope: "navigation" }
-        : null;
+    case "goto": {
+      if (!rawArgs || hasAsciiWhitespace(rawArgs)) return null;
+      const colonIdx = rawArgs.indexOf(":");
+      if (colonIdx <= 0 || colonIdx === rawArgs.length - 1) return null;
+      const first = rawArgs.charCodeAt(0) | 32;
+      if (first < 97 || first > 122) return null;
+      for (let i = 1; i < colonIdx; i++) {
+        const c = rawArgs.charCodeAt(i);
+        const ok =
+          (c >= 48 && c <= 57) ||
+          (c >= 65 && c <= 90) ||
+          (c >= 97 && c <= 122) ||
+          c === 43 ||
+          c === 45 ||
+          c === 46;
+        if (!ok) return null;
+      }
+      return { kind: "goto", url: rawArgs, scope: "navigation" };
+    }
 
     case "peek": {
-      const m = rawArgs.match(/^(?:tab#)?(\d+)$/i);
-      return m ? { kind: "peek", tabId: Number(m[1]), scope: "passive" } : null;
+      const start =
+        rawArgs.length > 4 && rawArgs.slice(0, 4).toLowerCase() === "tab#" ? 4 : 0;
+      const num = scanFastNumber(rawArgs, start);
+      return num && !num.hasSign && num.isInt && num.endIdx === rawArgs.length
+        ? { kind: "peek", tabId: num.value, scope: "passive" }
+        : null;
     }
 
     case "confirm": {
-      const m = rawArgs.match(
-        /^(\d+)\s+(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)(?:\s*:\s*(.+))?$/
-      );
-      if (!m) return null;
-      const pt = mapDslCoord(Number(m[2]), Number(m[3]), ctx);
+      const dur = scanFastNumber(rawArgs, 0);
+      if (!dur || dur.hasSign || !dur.isInt || dur.endIdx >= rawArgs.length) return null;
+      const sep = rawArgs.charCodeAt(dur.endIdx);
+      if (sep !== 32 && sep !== 9) return null;
+      const pair = scanFastCoordPair(rawArgs, dur.endIdx + 1);
+      if (!pair || pair.hasPlus) return null;
+      let i = pair.endIdx;
+      while (i < rawArgs.length && (rawArgs.charCodeAt(i) === 32 || rawArgs.charCodeAt(i) === 9)) i++;
+      let reason = "Sensitive action requires human approval";
+      if (i < rawArgs.length) {
+        if (rawArgs.charCodeAt(i) !== 58) return null;
+        const trimmedReason = rawArgs.slice(i + 1).trim();
+        if (!trimmedReason) return null;
+        reason = trimmedReason;
+      }
+      const pt = mapDslCoord(pair.x, pair.y, ctx);
       return {
         kind: "confirm",
-        durationMs: Number(m[1]),
+        durationMs: dur.value,
         x: pt.x,
         y: pt.y,
-        reason: m[4]?.trim() || "Sensitive action requires human approval",
+        reason,
         scope: "mouseButton",
       };
     }
 
     case "sleep": {
       if (!rawArgs) return { kind: "sleep", durationMs: 250, scope: "passive" };
-      if (/^\d+$/.test(rawArgs)) {
-        return { kind: "sleep", durationMs: Number(rawArgs), scope: "passive" };
-      }
-      return null;
+      const num = scanFastNumber(rawArgs, 0);
+      return num && !num.hasSign && num.isInt && num.endIdx === rawArgs.length
+        ? { kind: "sleep", durationMs: num.value, scope: "passive" }
+        : null;
     }
 
-    case "wait":
-      return /^\d+(?:\.\d+)?$/.test(rawArgs)
-        ? { kind: "wait", monotonicSec: Number(rawArgs), scope: "passive" }
+    case "wait": {
+      const num = scanFastNumber(rawArgs, 0);
+      return num && !num.hasSign && num.endIdx === rawArgs.length
+        ? { kind: "wait", monotonicSec: num.value, scope: "passive" }
         : null;
+    }
 
     case "platter": {
-      const m = rawArgs.match(
-        /^(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)(?:\s*,\s*|\s+)(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)(.*)$/i
-      );
-      if (!m) return null;
-      const p1 = mapDslCoord(Number(m[1]), Number(m[2]), ctx);
-      const p2 = mapDslCoord(Number(m[3]), Number(m[4]), ctx);
-      const rest = m[5] ?? "";
-      const tint =
-        rest.match(/\btint\s+(#[0-9a-fA-F]{3,8}|[a-zA-Z]+)/i)?.[1] ??
-        rest.trim().match(/^(#[0-9a-fA-F]{3,8}|[a-zA-Z]+)\b/)?.[1] ??
-        "#38bdf8";
-      const radius = Number(rest.match(/\bradius\s+(\d+)/i)?.[1] ?? 16);
-      const id = rest.match(/\bid\s+([\w-]+)/i)?.[1];
+      const quad = scanFastQuadCoords(rawArgs, 0);
+      if (!quad) return null;
+      const p1 = mapDslCoord(quad.x1, quad.y1, ctx);
+      const p2 = mapDslCoord(quad.x2, quad.y2, ctx);
+      const tokens = splitWhitespaceTokens(rawArgs.slice(quad.endIdx));
+      let explicitTint: string | undefined;
+      let bareColor: string | undefined;
+      let radius = 16;
+      let id: string | undefined;
+      for (let i = 0; i < tokens.length; i++) {
+        const tok = tokens[i];
+        const lower = tok.toLowerCase();
+        if (lower === "tint" && i + 1 < tokens.length && isColorToken(tokens[i + 1])) {
+          explicitTint = tokens[++i];
+        } else if (lower === "radius" && i + 1 < tokens.length) {
+          const rn = scanFastNumber(tokens[i + 1], 0);
+          if (rn && !rn.hasSign && rn.isInt && rn.endIdx === tokens[i + 1].length) {
+            radius = rn.value;
+            i++;
+          }
+        } else if (lower === "id" && i + 1 < tokens.length && isIdentToken(tokens[i + 1])) {
+          id = tokens[++i];
+        } else if (i === 0 && isColorToken(tok)) {
+          bareColor = tok;
+        }
+      }
       return {
         kind: "platter",
         x1: p1.x,
         y1: p1.y,
         x2: p2.x,
         y2: p2.y,
-        tint,
+        tint: explicitTint ?? bareColor ?? "#38bdf8",
         radius,
         id,
         scope: "drawing",
@@ -660,18 +886,35 @@ export function parseDslLine(rawLine: string, ctx: DslParseContext = {}): DslCom
     case "box":
     case "rect":
     case "fill": {
-      const m = rawArgs.match(
-        /^(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)(?:\s*,\s*|\s+)(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)(.*)$/i
-      );
-      if (!m) return null;
-      const p1 = mapDslCoord(Number(m[1]), Number(m[2]), ctx);
-      const p2 = mapDslCoord(Number(m[3]), Number(m[4]), ctx);
-      const rest = m[5]?.trim() ?? "";
-      const strokeMatch = rest.match(/\bstroke\s+(#[0-9a-fA-F]{3,8}|[a-zA-Z]+)/i)?.[1];
-      const fillMatch = rest.match(/\bfill\s+(#[0-9a-fA-F]{3,8}|[a-zA-Z]+)/i)?.[1];
-      const bareColor = rest.match(/^(#[0-9a-fA-F]{3,8}|[a-zA-Z]+)\b/)?.[1];
-      const width = Number(rest.match(/\bwidth\s+(\d+)/i)?.[1] ?? 2);
-      const id = rest.match(/\bid\s+([\w-]+)/i)?.[1];
+      const quad = scanFastQuadCoords(rawArgs, 0);
+      if (!quad) return null;
+      const p1 = mapDslCoord(quad.x1, quad.y1, ctx);
+      const p2 = mapDslCoord(quad.x2, quad.y2, ctx);
+      const tokens = splitWhitespaceTokens(rawArgs.slice(quad.endIdx));
+      let strokeMatch: string | undefined;
+      let fillMatch: string | undefined;
+      let bareColor: string | undefined;
+      let width = 2;
+      let id: string | undefined;
+      for (let i = 0; i < tokens.length; i++) {
+        const tok = tokens[i];
+        const lower = tok.toLowerCase();
+        if (lower === "stroke" && i + 1 < tokens.length && isColorToken(tokens[i + 1])) {
+          strokeMatch = tokens[++i];
+        } else if (lower === "fill" && i + 1 < tokens.length && isColorToken(tokens[i + 1])) {
+          fillMatch = tokens[++i];
+        } else if (lower === "width" && i + 1 < tokens.length) {
+          const wn = scanFastNumber(tokens[i + 1], 0);
+          if (wn && !wn.hasSign && wn.isInt && wn.endIdx === tokens[i + 1].length) {
+            width = wn.value;
+            i++;
+          }
+        } else if (lower === "id" && i + 1 < tokens.length && isIdentToken(tokens[i + 1])) {
+          id = tokens[++i];
+        } else if (i === 0 && isColorToken(tok)) {
+          bareColor = tok;
+        }
+      }
       const color = strokeMatch ?? bareColor ?? "#38bdf8";
       return {
         kind: "box",
@@ -688,49 +931,131 @@ export function parseDslLine(rawLine: string, ctx: DslParseContext = {}): DslCom
     }
 
     case "circle": {
-      const m = rawArgs.match(
-        /^(?:(#[0-9a-fA-F]{3,8})\s+)?(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)(?:(?:\s*,\s*|\s+)(\d+(?:\.\d+)?))?(.*)$/i
-      );
-      if (!m) return null;
-      const c = mapDslCoord(Number(m[2]), Number(m[3]), ctx);
-      const rawR = m[4] !== undefined ? Number(m[4]) : ctx.coordSpace === "norm1000" ? 36 : 36;
+      let cursor = 0;
+      let leadHex: string | undefined;
+      if (rawArgs.charCodeAt(0) === 35) {
+        let sp = 0;
+        while (sp < rawArgs.length && rawArgs.charCodeAt(sp) !== 32 && rawArgs.charCodeAt(sp) !== 9) sp++;
+        const candidate = rawArgs.slice(0, sp);
+        if (isHexColorToken(candidate) && sp < rawArgs.length) {
+          leadHex = candidate;
+          cursor = sp + 1;
+        }
+      }
+      const center = scanFastCoordPair(rawArgs, cursor);
+      if (!center || center.hasPlus) return null;
+      let restStart = center.endIdx;
+      let rawR = 36;
+      let hasExplicitR = false;
+      if (restStart < rawArgs.length) {
+        let ri = restStart;
+        let sepSeen = false;
+        while (ri < rawArgs.length && (rawArgs.charCodeAt(ri) === 32 || rawArgs.charCodeAt(ri) === 9)) {
+          sepSeen = true;
+          ri++;
+        }
+        if (ri < rawArgs.length && rawArgs.charCodeAt(ri) === 44) {
+          sepSeen = true;
+          ri++;
+        }
+        if (sepSeen) {
+          const rScan = scanFastNumber(rawArgs, ri);
+          if (rScan && !rScan.hasSign) {
+            rawR = rScan.value;
+            hasExplicitR = true;
+            restStart = rScan.endIdx;
+          }
+        }
+      }
+      const c = mapDslCoord(center.x, center.y, ctx);
       const scaledR =
-        m[4] !== undefined && ctx.coordSpace === "norm1000" && ctx.viewportWidth
+        hasExplicitR && ctx.coordSpace === "norm1000" && ctx.viewportWidth
           ? Math.max(8, Math.round((rawR / 1000) * ctx.viewportWidth))
           : Math.round(rawR);
-      const rest = m[5]?.trim() ?? "";
-      const restColor = rest
-        .replace(/\b(?:width\s+\d+|id\s+[\w-]+)\b/gi, "")
-        .match(/(#[0-9a-fA-F]{3,8}|[a-zA-Z]+)/)?.[1];
-      const color = m[1] ?? restColor ?? "#38bdf8";
-      const width = Number(rest.match(/\bwidth\s+(\d+)/i)?.[1] ?? 2);
-      const id = rest.match(/\bid\s+([\w-]+)/i)?.[1];
+      const tokens = splitWhitespaceTokens(rawArgs.slice(restStart));
+      let restColor: string | undefined;
+      let width = 2;
+      let id: string | undefined;
+      for (let i = 0; i < tokens.length; i++) {
+        const tok = tokens[i];
+        const lower = tok.toLowerCase();
+        if (lower === "width" && i + 1 < tokens.length) {
+          const wn = scanFastNumber(tokens[i + 1], 0);
+          if (wn && !wn.hasSign && wn.isInt && wn.endIdx === tokens[i + 1].length) {
+            width = wn.value;
+            i++;
+            continue;
+          }
+        } else if (lower === "id" && i + 1 < tokens.length && isIdentToken(tokens[i + 1])) {
+          id = tokens[++i];
+          continue;
+        }
+        if (!restColor && isColorToken(tok)) {
+          restColor = tok;
+        }
+      }
+      const color = leadHex ?? restColor ?? "#38bdf8";
       return { kind: "circle", cx: c.x, cy: c.y, r: scaledR, color, width, id, scope: "drawing" };
     }
 
     case "arc": {
-      const m = rawArgs.match(
-        /^(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)(?:\s*,\s*|\s+)(\d+(?:\.\d+)?)(?:\s*,\s*|\s+)(-?\d+(?:\.\d+)?)(?:\s*,\s*|\s+)(-?\d+(?:\.\d+)?)(.*)$/i
-      );
-      if (!m) return null;
-      const c = mapDslCoord(Number(m[1]), Number(m[2]), ctx);
-      const rawR = Number(m[3]);
+      const center = scanFastCoordPair(rawArgs, 0);
+      if (!center || center.hasPlus) return null;
+      const scanNextSepNum = (fromIdx: number, allowNeg: boolean) => {
+        let i = fromIdx;
+        let sep = false;
+        while (i < rawArgs.length && (rawArgs.charCodeAt(i) === 32 || rawArgs.charCodeAt(i) === 9)) {
+          sep = true;
+          i++;
+        }
+        if (i < rawArgs.length && rawArgs.charCodeAt(i) === 44) {
+          sep = true;
+          i++;
+        }
+        if (!sep) return null;
+        const n = scanFastNumber(rawArgs, i);
+        if (!n || n.hasPlus || (!allowNeg && n.hasSign)) return null;
+        return n;
+      };
+      const rNum = scanNextSepNum(center.endIdx, false);
+      if (!rNum) return null;
+      const startNum = scanNextSepNum(rNum.endIdx, true);
+      if (!startNum) return null;
+      const endNum = scanNextSepNum(startNum.endIdx, true);
+      if (!endNum) return null;
+      const c = mapDslCoord(center.x, center.y, ctx);
       const scaledR =
         ctx.coordSpace === "norm1000" && ctx.viewportWidth
-          ? Math.max(8, Math.round((rawR / 1000) * ctx.viewportWidth))
-          : Math.round(rawR);
-      const rest = m[6]?.trim() ?? "";
-      const color = rest.match(/(#[0-9a-fA-F]{3,8}|[a-zA-Z]+)/)?.[1] ?? "#38bdf8";
-      const width = Number(rest.match(/\bwidth\s+(\d+)/i)?.[1] ?? 2);
-      const id = rest.match(/\bid\s+([\w-]+)/i)?.[1];
+          ? Math.max(8, Math.round((rNum.value / 1000) * ctx.viewportWidth))
+          : Math.round(rNum.value);
+      const tokens = splitWhitespaceTokens(rawArgs.slice(endNum.endIdx));
+      let color: string | undefined;
+      let width = 2;
+      let id: string | undefined;
+      for (let i = 0; i < tokens.length; i++) {
+        const tok = tokens[i];
+        const lower = tok.toLowerCase();
+        if (lower === "width" && i + 1 < tokens.length) {
+          const wn = scanFastNumber(tokens[i + 1], 0);
+          if (wn && !wn.hasSign && wn.isInt && wn.endIdx === tokens[i + 1].length) {
+            width = wn.value;
+            i++;
+            continue;
+          }
+        } else if (lower === "id" && i + 1 < tokens.length && isIdentToken(tokens[i + 1])) {
+          id = tokens[++i];
+          continue;
+        }
+        if (!color && isColorToken(tok)) color = tok;
+      }
       return {
         kind: "arc",
         cx: c.x,
         cy: c.y,
         r: scaledR,
-        startDeg: Number(m[4]),
-        endDeg: Number(m[5]),
-        color,
+        startDeg: startNum.value,
+        endDeg: endNum.value,
+        color: color ?? "#38bdf8",
         width,
         id,
         scope: "drawing",
@@ -739,61 +1064,75 @@ export function parseDslLine(rawLine: string, ctx: DslParseContext = {}): DslCom
 
     case "line":
     case "polyline": {
+      if (!rawArgs) return null;
       if (verbLower === "line") {
-        const line4 = rawArgs.match(
-          /^(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)(.*)$/
-        );
-        if (line4) {
-          const p1 = mapDslCoord(Number(line4[1]), Number(line4[2]), ctx);
-          const p2 = mapDslCoord(Number(line4[3]), Number(line4[4]), ctx);
-          const rest = line4[5]?.trim() ?? "";
-          const color = rest.match(/(#[0-9a-fA-F]{3,8}|[a-zA-Z]+)/)?.[1] ?? "#38bdf8";
-          return { kind: "line", points: [p1, p2], color, scope: "drawing" };
+        const quad = scanFastQuadCoords(rawArgs, 0);
+        if (quad) {
+          // Only match 4-comma compact form (`line X1,Y1,X2,Y2 [#hex]`) if a comma separated p1 and p2
+          const between = rawArgs.slice(0, quad.endIdx);
+          let commas = 0;
+          for (let i = 0; i < between.length; i++) {
+            if (between.charCodeAt(i) === 44) commas++;
+          }
+          if (commas === 3) {
+            const p1 = mapDslCoord(quad.x1, quad.y1, ctx);
+            const p2 = mapDslCoord(quad.x2, quad.y2, ctx);
+            const tokens = splitWhitespaceTokens(rawArgs.slice(quad.endIdx));
+            const color = tokens.find(isColorToken) ?? "#38bdf8";
+            return { kind: "line", points: [p1, p2], color, scope: "drawing" };
+          }
         }
       }
-      if (!rawArgs) return null;
-      const tokens = rawArgs.split(/\s+/);
+      const tokens = splitWhitespaceTokens(rawArgs);
       const pts: Point2D[] = [];
       let color = "#38bdf8";
       for (const tok of tokens) {
         const p = parseDslCoordPair(tok, ctx);
         if (p) pts.push(p);
-        else if (/^(#[0-9a-fA-F]{3,8}|[a-zA-Z]+)$/.test(tok)) color = tok;
+        else if (isColorToken(tok)) color = tok;
       }
       return pts.length >= 2 ? { kind: "line", points: pts, color, scope: "drawing" } : null;
     }
 
     case "label": {
-      const m = rawArgs.match(/^(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)(.*?)\s*:\s*(.+)$/i);
-      if (!m) return null;
-      const pt = mapDslCoord(Number(m[1]), Number(m[2]), ctx);
-      const mods = m[3]?.trim() ?? "";
-      const styleCandidate = mods.match(/\bstyle\s+([a-z0-9]+)/i)?.[1]?.toLowerCase() as
-        | TypographyStyle
-        | undefined;
-      const style: TypographyStyle =
-        styleCandidate && VALID_STYLES.has(styleCandidate) ? styleCandidate : "callout";
-      const emphasized = /\bemphasized\b/i.test(mods);
-      const id = mods.match(/\bid\s+([\w-]+)/i)?.[1];
-      const color =
-        mods.match(/(#[0-9a-fA-F]{3,8})\b/)?.[1] ??
-        mods
-          .split(/\s+/)
-          .find(
-            (w) =>
-              /^[a-zA-Z]+$/.test(w) &&
-              !["style", "emphasized", "id", style].includes(w.toLowerCase())
-          ) ??
-        "#38bdf8";
+      const pair = scanFastCoordPair(rawArgs, 0);
+      if (!pair || pair.hasPlus) return null;
+      const colonIdx = rawArgs.indexOf(":", pair.endIdx);
+      if (colonIdx === -1) return null;
+      const text = rawArgs.slice(colonIdx + 1).trim();
+      if (!text) return null;
+      const pt = mapDslCoord(pair.x, pair.y, ctx);
+      const modTokens = splitWhitespaceTokens(rawArgs.slice(pair.endIdx, colonIdx));
+      let style: TypographyStyle = "callout";
+      let emphasized = false;
+      let id: string | undefined;
+      let hexColor: string | undefined;
+      let alphaColor: string | undefined;
+      for (let i = 0; i < modTokens.length; i++) {
+        const tok = modTokens[i];
+        const lower = tok.toLowerCase();
+        if (lower === "style" && i + 1 < modTokens.length) {
+          const cand = modTokens[++i].toLowerCase() as TypographyStyle;
+          if (VALID_STYLES.has(cand)) style = cand;
+        } else if (lower === "emphasized") {
+          emphasized = true;
+        } else if (lower === "id" && i + 1 < modTokens.length && isIdentToken(modTokens[i + 1])) {
+          id = modTokens[++i];
+        } else if (!hexColor && isHexColorToken(tok)) {
+          hexColor = tok;
+        } else if (!alphaColor && isAlphaWord(tok) && lower !== style) {
+          alphaColor = tok;
+        }
+      }
       return {
         kind: "label",
         x: pt.x,
         y: pt.y,
-        color,
+        color: hexColor ?? alphaColor ?? "#38bdf8",
         style,
         emphasized: emphasized || undefined,
         id,
-        text: m[4].trim(),
+        text,
         scope: "drawing",
       };
     }
@@ -832,13 +1171,16 @@ export function parseDslLine(rawLine: string, ctx: DslParseContext = {}): DslCom
       return parseInkCommand(verbLower, rawArgs, ctx);
 
     case "task": {
-      const m = rawArgs.match(/^(v\d+|[\w-]+)\s*:\s*(.+)$/i);
-      if (!m) return null;
+      const colonIdx = rawArgs.indexOf(":");
+      if (colonIdx <= 0) return null;
+      const aliasRaw = rawArgs.slice(0, colonIdx).trim();
+      const summaryRaw = rawArgs.slice(colonIdx + 1).trim();
+      if (!aliasRaw || !summaryRaw || !isIdentToken(aliasRaw)) return null;
       return {
         kind: "task",
         op: "request",
-        alias: m[1].toLowerCase(),
-        summary: truncateUtf8(m[2].trim(), 512),
+        alias: aliasRaw.toLowerCase(),
+        summary: truncateUtf8(summaryRaw, 512),
         scope: "passive",
       };
     }
@@ -860,51 +1202,89 @@ export function parseDslLine(rawLine: string, ctx: DslParseContext = {}): DslCom
       if (!clean) {
         return { kind: "task", op, alias: "v1", scope: "passive" };
       }
-      const m = clean.match(/^([\w-]+)?(?:\s*:\s*(.+))?$/);
-      if (!m) return null;
-      const rawSummary = m[2]?.trim();
+      const colonIdx = clean.indexOf(":");
+      if (colonIdx === -1) {
+        if (!isIdentToken(clean)) return null;
+        return { kind: "task", op, alias: clean.toLowerCase(), scope: "passive" };
+      }
+      const aliasPart = clean.slice(0, colonIdx).trim();
+      if (aliasPart && !isIdentToken(aliasPart)) return null;
+      const rawSummary = clean.slice(colonIdx + 1).trim();
+      if (!rawSummary) return null;
       return {
         kind: "task",
         op,
-        alias: (m[1] || "v1").toLowerCase(),
-        summary: rawSummary ? truncateUtf8(rawSummary, 512) : undefined,
+        alias: (aliasPart || "v1").toLowerCase(),
+        summary: truncateUtf8(rawSummary, 512),
         scope: "passive",
       };
     }
 
     case "vfs.search": {
-      const m = rawArgs.match(/^--\s+(.+)$/);
-      return m ? { kind: "vfs", op: "search", content: m[1].trim(), scope: "passive" } : null;
+      if (!rawArgs.startsWith("--")) return null;
+      const c2 = rawArgs.charCodeAt(2);
+      if (c2 !== 32 && c2 !== 9) return null;
+      const content = rawArgs.slice(3).trim();
+      return content ? { kind: "vfs", op: "search", content, scope: "passive" } : null;
     }
 
     case "vfs.write":
     case "vfs.append": {
-      const m = rawArgs.match(/^([^\s:]+)\s*:\s*(.+)$/);
-      if (!m) return null;
+      const colonIdx = rawArgs.indexOf(":");
+      if (colonIdx <= 0) return null;
+      const pathPart = rawArgs.slice(0, colonIdx).trimEnd();
+      if (!pathPart || hasAsciiWhitespace(pathPart)) return null;
+      let valStart = colonIdx + 1;
+      while (
+        valStart < rawArgs.length &&
+        (rawArgs.charCodeAt(valStart) === 32 || rawArgs.charCodeAt(valStart) === 9)
+      ) {
+        valStart++;
+      }
+      const content = rawArgs.slice(valStart);
+      if (!content) return null;
       return {
         kind: "vfs",
         op: verbLower === "vfs.write" ? "write" : "append",
-        path: m[1],
-        content: m[2],
+        path: pathPart,
+        content,
         scope: "passive",
       };
     }
 
     case "vfs.read": {
-      const m = rawArgs.match(/^([^\s]+)(?:\s+(\d+)\s+(\d+))?$/);
-      if (!m) return null;
+      if (!rawArgs) return null;
+      const tokens = splitWhitespaceTokens(rawArgs);
+      if (tokens.length !== 1 && tokens.length !== 3) return null;
+      if (tokens.length === 1) {
+        return { kind: "vfs", op: "read", path: tokens[0], scope: "passive" };
+      }
+      const off = scanFastNumber(tokens[1], 0);
+      const lim = scanFastNumber(tokens[2], 0);
+      if (
+        !off ||
+        off.hasSign ||
+        !off.isInt ||
+        off.endIdx !== tokens[1].length ||
+        !lim ||
+        lim.hasSign ||
+        !lim.isInt ||
+        lim.endIdx !== tokens[2].length
+      ) {
+        return null;
+      }
       return {
         kind: "vfs",
         op: "read",
-        path: m[1],
-        offset: m[2] ? Number(m[2]) : undefined,
-        limit: m[3] ? Number(m[3]) : undefined,
+        path: tokens[0],
+        offset: off.value,
+        limit: lim.value,
         scope: "passive",
       };
     }
 
     case "vfs.list":
-      return !rawArgs || !/\s/.test(rawArgs)
+      return !rawArgs || !hasAsciiWhitespace(rawArgs)
         ? { kind: "vfs", op: "list", path: rawArgs || undefined, scope: "passive" }
         : null;
 
@@ -922,9 +1302,10 @@ export function parseDslLine(rawLine: string, ctx: DslParseContext = {}): DslCom
 
     case "history.items": {
       if (!rawArgs) return { kind: "history", op: "items", scope: "passive" };
-      const m = rawArgs.match(/^#?(\d+)$/);
-      return m
-        ? { kind: "history", op: "items", windowId: Number(m[1]), scope: "passive" }
+      const start = rawArgs.charCodeAt(0) === 35 ? 1 : 0;
+      const num = scanFastNumber(rawArgs, start);
+      return num && !num.hasSign && num.isInt && num.endIdx === rawArgs.length
+        ? { kind: "history", op: "items", windowId: num.value, scope: "passive" }
         : null;
     }
 
@@ -1190,23 +1571,28 @@ export class StreamingDslParser {
     tabGeneration: number
   ): CommandStreamUpdate[] {
     const updates: CommandStreamUpdate[] = [];
+    let cursor = 0;
 
-    for (let i = 0; i < chunk.length; i++) {
-      const ch = chunk[i];
-      if (ch === "\n") {
-        if (!this.patchLines) {
-          const spec = this.emitSpeculativeDelta(inputFrameCaptureTs, tabGeneration);
-          if (spec) updates.push(...spec);
-        }
-        const finishedLine = this.lineBuffer.endsWith("\r")
-          ? this.lineBuffer.slice(0, -1)
-          : this.lineBuffer;
-        this.lineBuffer = "";
-        const finalize = this.finalizeLine(finishedLine, inputFrameCaptureTs, tabGeneration);
-        if (finalize) updates.push(...finalize);
-      } else {
-        this.lineBuffer += ch;
+    while (cursor < chunk.length) {
+      const nlIdx = chunk.indexOf("\n", cursor);
+      if (nlIdx === -1) {
+        this.lineBuffer += cursor === 0 ? chunk : chunk.slice(cursor);
+        break;
       }
+      if (nlIdx > cursor) {
+        this.lineBuffer += chunk.slice(cursor, nlIdx);
+      }
+      if (!this.patchLines) {
+        const spec = this.emitSpeculativeDelta(inputFrameCaptureTs, tabGeneration);
+        if (spec) updates.push(...spec);
+      }
+      const finishedLine = this.lineBuffer.endsWith("\r")
+        ? this.lineBuffer.slice(0, -1)
+        : this.lineBuffer;
+      this.lineBuffer = "";
+      const finalize = this.finalizeLine(finishedLine, inputFrameCaptureTs, tabGeneration);
+      if (finalize) updates.push(...finalize);
+      cursor = nlIdx + 1;
     }
 
     if (!this.patchLines && this.lineBuffer.length > 0) {
@@ -1260,8 +1646,16 @@ export class StreamingDslParser {
     if (leading.length < 3) return null;
 
     // 1. LiveTyping (`text ...` or 1-token harmonic `t ...`)
-    const isShortText = c0 === 116 && leading.charCodeAt(1) === 32;
-    if (c0 === 116 && this.opts.enableLiveTyping && (isShortText || /^text\s/i.test(leading))) {
+    const c1 = leading.charCodeAt(1);
+    const isShortText = c0 === 116 && (c1 === 32 || c1 === 9);
+    const isLongText =
+      c0 === 116 &&
+      leading.length >= 6 &&
+      (c1 | 32) === 101 &&
+      (leading.charCodeAt(2) | 32) === 120 &&
+      (leading.charCodeAt(3) | 32) === 116 &&
+      (leading.charCodeAt(4) === 32 || leading.charCodeAt(4) === 9);
+    if (this.opts.enableLiveTyping && (isShortText || isLongText)) {
       const body = leading.slice(isShortText ? 2 : 5);
       const out: CommandStreamUpdate[] = [];
       if (!this.activeLineId) {

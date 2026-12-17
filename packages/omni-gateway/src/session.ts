@@ -273,6 +273,22 @@ export class SkydiveGatewaySession {
           evt.config.viewportHeight,
           evt.config.instantTyping !== false
         );
+        if (this.latestFrame) {
+          this.kernel.ingestPercept({
+            kind: "frame",
+            frameSeq: this.latestFrame.frameSeq,
+            captureTs: this.latestFrame.captureTs,
+            tabGeneration: this.latestFrame.tabGeneration,
+            width: this.latestFrame.width,
+            height: this.latestFrame.height,
+            jpegBase64: this.latestFrame.jpegBase64,
+            url: this.latestFrame.url,
+            title: this.latestFrame.title,
+            incognito: this.latestFrame.incognito,
+            openTabs: this.latestFrame.openTabs,
+            uiGrounding: this.latestFrame.uiGrounding,
+          });
+        }
 
         const systemPrompt = this.kernel.buildSystemPrompt({
           viewportWidth: evt.config.viewportWidth,
@@ -322,6 +338,9 @@ export class SkydiveGatewaySession {
               guidedGrammar: Boolean(evt.config.strictGrammar),
             },
           });
+          if (this.latestFrame) {
+            this.adapter.pushVideoFrame(this.latestFrame);
+          }
           this.broadcastVfsSnapshot();
         } catch (err: any) {
           this.send({

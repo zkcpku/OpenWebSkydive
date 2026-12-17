@@ -1247,3 +1247,95 @@ export default defineGatewayExtension(async (bus) => {
   }
 });
 
+test("Gateway session.bootstrap seeds pre-bootstrap media.video.frame through onPercept before building systemPrompt", async () => {
+  let capturedPrompt = "";
+  let pushedFrames = 0;
+
+  const preBootstrapExt = defineGatewayExtension((bus) => {
+    bus.name("test:pre-bootstrap-seed");
+    let registered = false;
+    bus.registerProvider("seed-inspector-v1", () => ({
+      provider: "seed-inspector-v1",
+      async connect(_config, systemPrompt) {
+        capturedPrompt = systemPrompt;
+        return { model: "seed-model", nativeFullDuplex: true, videoInterleaved: true };
+      },
+      pushVideoFrame() {
+        pushedFrames++;
+      },
+      pushAudioChunk() {},
+      commitAudio() {},
+      pushTextTurn() {},
+      interrupt() {},
+      async close() {},
+    }));
+    bus.onPercept((p, ctx) => {
+      if (p.kind === "frame" && p.url?.includes("bbs.hupu.com") && !registered) {
+        registered = true;
+        ctx.registerVerb({
+          verb: "upvote_post",
+          syntax: "upvote_post <postId>",
+          parse(rawArgs) {
+            return rawArgs ? { params: { id: rawArgs } } : null;
+          },
+        });
+      }
+      return p;
+    });
+  });
+
+  const gateway = await startOmniGatewayServer(0, "127.0.0.1", {
+    autoDiscoverExtensions: false,
+    extensions: [preBootstrapExt],
+  });
+  try {
+    const events: any[] = [];
+    const client = new WebSocket(gateway.url);
+    await new Promise<void>((resolve, reject) => {
+      client.once("open", () => resolve());
+      client.once("error", reject);
+    });
+    client.on("message", (raw) => events.push(JSON.parse(raw.toString())));
+
+    // Send initial frame BEFORE `session.bootstrap`
+    client.send(
+      JSON.stringify({
+        type: "media.video.frame",
+        frameSeq: 1,
+        captureTs: 1200,
+        tabGeneration: 3,
+        width: 1280,
+        height: 800,
+        jpegBase64: "ZmFrZQ==",
+        url: "https://bbs.hupu.com/lol",
+        title: "Hupu LOL",
+      })
+    );
+    await new Promise((r) => setTimeout(r, 20));
+
+    client.send(
+      JSON.stringify({
+        type: "session.bootstrap",
+        config: {
+          provider: "seed-inspector-v1",
+          viewportWidth: 1280,
+          viewportHeight: 800,
+          coordSpace: "pixel",
+        },
+      })
+    );
+
+    const deadline = Date.now() + 2000;
+    while (Date.now() < deadline && !events.some((e) => e.type === "session.created")) {
+      await new Promise((r) => setTimeout(r, 15));
+    }
+
+    assert.match(capturedPrompt, /upvote_post <postId>/);
+    assert.equal(pushedFrames, 1);
+    client.close();
+  } finally {
+    await gateway.close();
+  }
+});
+
+

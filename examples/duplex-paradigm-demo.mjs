@@ -75,7 +75,7 @@ async function main() {
       `1st-char actuation ${bpe.ttfmaJson} tok -> ${bpe.ttfmaDsl} tok)`
   );
 
-  // 1a. Full 33-command mixed DSL microbenchmark
+  // 1a. Full 34-command mixed DSL microbenchmark
   const sampleLines = [
     "move512,384",
     "click 420,310",
@@ -84,14 +84,21 @@ async function main() {
     "box 120,180,640,420 #38bdf8 id post-1",
     "confirm 3000 740,620 : 删除订单",
   ];
+  const harmonicLines = ["m512,384", "c420,310", "s-320", "t 算力租赁", "k Enter", "."];
+  const benchCtx = {
+    coordSpace: "norm1000",
+    viewportWidth: 1280,
+    viewportHeight: 800,
+  };
+  // V8 TurboFan JIT warmup so both 1a and 1b measure steady-state hot-loop throughput
+  for (let i = 0; i < 6_000; i++) {
+    parseDslLine(sampleLines[i % sampleLines.length], benchCtx);
+    parseDslLine(harmonicLines[i % harmonicLines.length], benchCtx);
+  }
   const iterations = 60_000;
   const t0 = performance.now();
   for (let i = 0; i < iterations; i++) {
-    parseDslLine(sampleLines[i % sampleLines.length], {
-      coordSpace: "norm1000",
-      viewportWidth: 1280,
-      viewportHeight: 800,
-    });
+    parseDslLine(sampleLines[i % sampleLines.length], benchCtx);
   }
   const elapsedMs = performance.now() - t0;
   const usPerLine = (elapsedMs * 1000) / iterations;
@@ -101,14 +108,9 @@ async function main() {
   );
 
   // 1b. Zero-regex 1-token harmonic motor short-verb microbenchmark (`m`, `c`, `s`, `t`, `k`, `.`)
-  const harmonicLines = ["m512,384", "c420,310", "s-320", "t 算力租赁", "k Enter", "."];
   const th0 = performance.now();
   for (let i = 0; i < iterations; i++) {
-    parseDslLine(harmonicLines[i % harmonicLines.length], {
-      coordSpace: "norm1000",
-      viewportWidth: 1280,
-      viewportHeight: 800,
-    });
+    parseDslLine(harmonicLines[i % harmonicLines.length], benchCtx);
   }
   const harmonicMs = performance.now() - th0;
   const harmonicUs = (harmonicMs * 1000) / iterations;

@@ -44,7 +44,7 @@ A `Tool Call` treats the model like an RPC client serializing JSON packets; a fu
 | **OpenAI JSON `tool_call`** | `113 tok` (`1.0x`) | `15 tok` | `22 tok` (waits for `"}}`) | Waits for closing `}` |
 | **Minimal JSON (`{"tool":...}`)** | `61 tok` (`1.9x`) | `5 tok` | `11 tok` (waits for `"}`) | Waits for closing `}` |
 | **Skydive Prefix Verb DSL** | **`31 tok` (`3.6x`)** | **`1 tok`** (`idle`) | **`4 tok`** (`text 算` $\to$ `delta`) | Pre-newline `begin` / `delta` |
-| **Harmonic Short-Verbs (`c`/`m`/`t`/`s`/`.`)** | **`28 tok` (`4.0x`, `-75.2%`)** | **`1 tok`** (`.`) | **`4 tok`** (`t 算` $\to$ `delta`, `5.5x` earlier) | **`0.65 µs/line` (`1.53M lines/s`)** |
+| **Harmonic Short-Verbs (`c`/`m`/`t`/`s`/`.`)** | **`28 tok` (`4.0x`, `-75.2%`)** | **`1 tok`** (`.`) | **`4 tok`** (`t 算` $\to$ `delta`, `5.5x` earlier) | **`0.40 µs/line` (`2.50M lines/s`)** |
 
 - **Pre-Newline Pipeline Overlapping**: When the model emits `c 420,310 ` or `pin 320,480 :`, `PrefixVerbStreamParser` / `StreamingDslParser` dispatches `op: "begin", previewTarget: {x, y}` *before* `\n` is even decoded; `t <text>` streams character-by-character `op: "delta"` chunks (`4 tok` vs `22 tok` — `5.5x` earlier first-character DOM actuation than JSON).
 - **Chunk-Boundary Invariance**: Zero-allocation `<think>...</think>` prefix lookahead strips reasoning traces cleanly even when split 1 byte per WebSocket frame.
@@ -82,7 +82,7 @@ Every voice barge-in (`"不对，停一下"`), physical mouse `NACK`, or cross-o
 See [`examples/extensions/`](../examples/extensions/) (`deferred-verbs-extension.ts`, `pin-compare-extension.mjs`, `domain-reflex-extension.mjs`, `flight-recorder-extension.mjs`, `guide-mode-extension.mjs`):
 
 ```bash
-pnpm demo:duplex       # BPE token-tax, 1.5M lines/s parser, valve transmutation & tap fault isolation
+pnpm demo:duplex       # BPE token-tax, 2.5M lines/s parser, valve transmutation & tap fault isolation
 pnpm test              # @openskydive/duplex-core (robotics/coding/torture) + protocol + gateway + MV3 E2E
 pnpm eval:duplex-live  # Live local Qwen3-VL-4B zero-shot custom `pin` verb + checkout transmutation
 
@@ -90,4 +90,4 @@ pnpm eval:duplex-live  # Live local Qwen3-VL-4B zero-shot custom `pin` verb + ch
 npx openskydive-gateway --port 8787 -e ./examples/extensions/deferred-verbs-extension.ts
 ```
 
-Inside the Chrome MV3 SidePanel steering bar, type `/extensions` to inspect live `DuplexKernelEngine` diagnostics (`epoch`, `generation`, `activeVerbs`, valve latency, isolated fault counters), `/guide on | strict | off` to toggle built-in `core:co-pilot-guide` Co-Pilot Guide Mode out of the box, `/compact [focus]` for zero-blocking window compaction, or `/reload` to hot-swap extensions while preserving `VirtualFileSystem` memory and `epoch`.
+Inside the Chrome MV3 SidePanel steering bar, type `/help` to list all built-in and extension slash commands, `/extensions` to inspect live `DuplexKernelEngine` diagnostics (`epoch`, `generation`, `activeVerbs`, valve latency, isolated fault counters), `/verbs [all | v1,v2,...]` to dynamically inspect or restrict active DSL verbs with live EBNF sync, `/guide on | strict | off` to toggle built-in `core:co-pilot-guide` Co-Pilot Guide Mode out of the box, `/compact [focus]` for zero-blocking window compaction, or `/reload` to hot-swap extensions while preserving `VirtualFileSystem` memory and `epoch`.

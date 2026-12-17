@@ -1011,6 +1011,50 @@ async function handleSlashCommand(cmdLine: string): Promise<boolean> {
   const [cmdRaw] = cmdLine.trim().split(/\s+/, 1);
   const cmd = cmdRaw.toLowerCase();
 
+  if (cmd === "/help" || cmd === "/?") {
+    const extCmds =
+      runtime
+        ?.getCommands()
+        .map((c) => `/${c.name}${c.description ? ` (${c.description})` : ""}`)
+        .join(", ") || "—";
+    const helpMsg =
+      `[DuplexBus Commands] Built-in: /help, /extensions (/ext), /verbs [all|v1,v2,...], /reload, /preempt (/stop) | Extension commands: ${extCmds}`;
+    appendChatLog("system", helpMsg);
+    appendDslLog(helpMsg, "ready");
+    return true;
+  }
+
+  if (cmd === "/verbs") {
+    const arg = cmdLine.trim().slice(cmdRaw.length).trim();
+    if (!runtime) {
+      const msg = "[DuplexBus /verbs] Connect a session first to inspect or update active DSL verbs.";
+      appendChatLog("system", msg);
+      appendDslLog(msg, "ready");
+      return true;
+    }
+    if (!arg) {
+      const diag = runtime.getDuplexDiagnostics();
+      const activeDesc = diag.activeVerbs ? diag.activeVerbs.join(", ") : "all (unmasked)";
+      const msg = `[DuplexBus /verbs] activeVerbs=[${activeDesc}] | customVerbs=[${diag.customVerbs.join(", ") || "none"}]`;
+      appendChatLog("system", msg);
+      appendDslLog(msg, "ready");
+      return true;
+    }
+    const lowerArg = arg.toLowerCase();
+    const nextVerbs =
+      lowerArg === "all" || lowerArg === "*" || lowerArg === "reset"
+        ? null
+        : arg
+            .split(/[\s,]+/)
+            .map((v) => v.trim())
+            .filter(Boolean);
+    const diag = runtime.setActiveVerbs(nextVerbs);
+    const msg = `[DuplexBus /verbs] Updated activeVerbs=[${diag.activeVerbs ? diag.activeVerbs.join(", ") : "all"}]`;
+    appendChatLog("system", msg);
+    appendDslLog(msg, "ready");
+    return true;
+  }
+
   if (cmd === "/extensions" || cmd === "/ext") {
     const localDiag = runtime?.getDuplexDiagnostics();
     const cmdList = localDiag?.commands?.length
@@ -1187,6 +1231,8 @@ chrome.runtime.onMessage.addListener((msg) => {
     if (latestTiming) renderTimingPane(latestTiming);
     return diag;
   },
+  setActiveVerbs: (verbs: readonly string[] | null) => runtime?.setActiveVerbs(verbs) ?? null,
+  getActiveVerbs: () => runtime?.getActiveVerbs() ?? null,
   getDuplexDiagnostics: () => runtime?.getDuplexDiagnostics() ?? null,
   getTimingSnapshot: () => runtime?.getTimingSnapshot() ?? latestTiming,
   getSessionTrace: () => buildTraceReport(),
