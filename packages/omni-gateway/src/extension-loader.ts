@@ -2,7 +2,7 @@ import fs from "node:fs";
 import * as nodeModule from "node:module";
 import os from "node:os";
 import path from "node:path";
-import { pathToFileURL } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import type {
   AsyncDuplexExtension,
   DuplexExtension,
@@ -73,10 +73,21 @@ function discoverExtensionFilesInDir(dirPath: string): string[] {
   return discovered;
 }
 
-async function transpileTypeScriptToEsm(source: string, filePath: string): Promise<string> {
+let cachedTsCompiler: any | null | undefined;
+async function loadTypeScriptCompiler(): Promise<any | null> {
+  if (cachedTsCompiler !== undefined) return cachedTsCompiler;
   try {
     const tsMod: any = await import("typescript");
-    const ts = tsMod.default ?? tsMod;
+    cachedTsCompiler = tsMod.default ?? tsMod;
+  } catch {
+    cachedTsCompiler = null;
+  }
+  return cachedTsCompiler;
+}
+
+async function transpileTypeScriptToEsm(source: string, filePath: string): Promise<string> {
+  const ts = await loadTypeScriptCompiler();
+  if (ts) {
     const out = ts.transpileModule(source, {
       fileName: filePath,
       compilerOptions: {
@@ -86,8 +97,6 @@ async function transpileTypeScriptToEsm(source: string, filePath: string): Promi
       },
     });
     return out.outputText as string;
-  } catch {
-    // Fallback to Node's built-in type stripper when `typescript` is not installed
   }
 
   const stripFn = (nodeModule as unknown as {
@@ -134,12 +143,37 @@ function resolveBareSpecifierToUrl(spec: string, fromFilePath: string): string {
     // such as `@openskydive/protocol` & `@openskydive/duplex-core` without local node_modules!)
   }
   if (typeof import.meta.resolve === "function") {
-    return import.meta.resolve(spec);
+    try {
+      return import.meta.resolve(spec);
+    } catch (err) {
+      if (spec === "@openskydive/duplex-core") {
+        try {
+          const protoFile = fileURLToPath(import.meta.resolve("@openskydive/protocol"));
+          let dir = path.dirname(protoFile);
+          for (let depth = 0; depth < 6; depth++) {
+            const nmEntry = path.join(dir, "node_modules", "@openskydive", "duplex-core", "dist", "src", "index.js");
+            if (fs.existsSync(nmEntry)) {
+              return pathToFileURL(nmEntry).href;
+            }
+            const siblingEntry = path.join(dir, "duplex-core", "dist", "src", "index.js");
+            if (fs.existsSync(siblingEntry)) {
+              return pathToFileURL(siblingEntry).href;
+            }
+            const parent = path.dirname(dir);
+            if (parent === dir) break;
+            dir = parent;
+          }
+        } catch {
+          // Fall through and rethrow original resolution error below
+        }
+      }
+      throw err;
+    }
   }
   return spec;
 }
 
-async function compileTypeScriptExtensionToDataUrl(
+async function compileExtensionModuleToDataUrl(
   filePath: string,
   stamp: string,
   compiledCache: Map<string, string>
@@ -148,8 +182,9 @@ async function compileTypeScriptExtensionToDataUrl(
   const existing = compiledCache.get(realPath);
   if (existing) return existing;
 
-  const tsSource = fs.readFileSync(realPath, "utf8");
-  const jsBody = await transpileTypeScriptToEsm(tsSource, realPath);
+  const rawSource = fs.readFileSync(realPath, "utf8");
+  const isTs = TS_FILE_RE.test(realPath) && !DTS_FILE_RE.test(realPath);
+  const jsBody = isTs ? await transpileTypeScriptToEsm(rawSource, realPath) : rawSource;
   const baseDir = path.dirname(realPath);
 
   const resolveSpec = async (spec: string): Promise<string> => {
@@ -167,8 +202,8 @@ async function compileTypeScriptExtensionToDataUrl(
       if (!target) {
         return `${pathToFileURL(path.resolve(baseDir, spec)).href}${stamp}`;
       }
-      if (TS_FILE_RE.test(target) && !DTS_FILE_RE.test(target)) {
-        return compileTypeScriptExtensionToDataUrl(target, stamp, compiledCache);
+      if (isExtensionSourceFile(target)) {
+        return compileExtensionModuleToDataUrl(target, stamp, compiledCache);
       }
       return `${pathToFileURL(target).href}${stamp}`;
     }
@@ -179,11 +214,12 @@ async function compileTypeScriptExtensionToDataUrl(
   // with statement-anchored fallback when `typescript` is unavailable.
   let rewritten = jsBody;
   let astHandled = false;
-  try {
-    const tsMod: any = await import("typescript");
-    const ts = tsMod.default ?? tsMod;
-    const sf = ts.createSourceFile(realPath, jsBody, ts.ScriptTarget.ES2022, false, ts.ScriptKind.JS);
-    const spans: Array<{ start: number; end: number; spec: string }> = [];
+  const ts = await loadTypeScriptCompiler();
+  if (ts) {
+    try {
+      const sf = ts.createSourceFile(realPath, jsBody, ts.ScriptTarget.ES2022, false, ts.ScriptKind.JS);
+    const spans: Array<{ start: number; end: number; spec?: string; literalReplacement?: string }> = [];
+    const realFileUrl = pathToFileURL(realPath).href;
     const visit = (node: any) => {
       if (
         (ts.isImportDeclaration(node) || ts.isExportDeclaration(node)) &&
@@ -206,6 +242,37 @@ async function compileTypeScriptExtensionToDataUrl(
           end: node.arguments[0].getEnd(),
           spec: node.arguments[0].text,
         });
+      } else if (
+        ts.isPropertyAccessExpression(node) &&
+        ts.isMetaProperty(node.expression) &&
+        node.expression.keywordToken === ts.SyntaxKind.ImportKeyword &&
+        node.expression.name?.text === "meta"
+      ) {
+        const prop = node.name?.text;
+        if (prop === "url") {
+          spans.push({
+            start: node.getStart(sf),
+            end: node.getEnd(),
+            literalReplacement: JSON.stringify(realFileUrl),
+          });
+          return;
+        }
+        if (prop === "dirname") {
+          spans.push({
+            start: node.getStart(sf),
+            end: node.getEnd(),
+            literalReplacement: JSON.stringify(baseDir),
+          });
+          return;
+        }
+        if (prop === "filename") {
+          spans.push({
+            start: node.getStart(sf),
+            end: node.getEnd(),
+            literalReplacement: JSON.stringify(realPath),
+          });
+          return;
+        }
       }
       ts.forEachChild(node, visit);
     };
@@ -216,16 +283,21 @@ async function compileTypeScriptExtensionToDataUrl(
       const chunks: string[] = [];
       for (const s of spans) {
         chunks.push(jsBody.slice(cursor, s.start));
-        const resolved = await resolveSpec(s.spec);
-        chunks.push(JSON.stringify(resolved));
+        if (s.literalReplacement !== undefined) {
+          chunks.push(s.literalReplacement);
+        } else if (s.spec !== undefined) {
+          const resolved = await resolveSpec(s.spec);
+          chunks.push(JSON.stringify(resolved));
+        }
         cursor = s.end;
       }
       chunks.push(jsBody.slice(cursor));
       rewritten = chunks.join("");
     }
-    astHandled = true;
-  } catch {
-    // Fallback below when `typescript` package is not installed
+      astHandled = true;
+    } catch {
+      // Fallback below when AST parse fails
+    }
   }
 
   if (!astHandled) {
@@ -596,14 +668,20 @@ export async function loadDuplexExtensions(
   const extensions: DuplexExtension[] = [];
   const loadedPaths: string[] = [];
   const stamp = opts.cacheBust ? `?reload=${Date.now()}_${Math.random().toString(36).slice(2, 7)}` : "";
-  const compiledTsCache = new Map<string, string>();
+  const compiledModuleCache = new Map<string, string>();
 
   for (const { filePath, explicit } of candidateEntries) {
     try {
-      const importTarget =
-        TS_FILE_RE.test(filePath) && !DTS_FILE_RE.test(filePath)
-          ? await compileTypeScriptExtensionToDataUrl(filePath, stamp, compiledTsCache)
-          : `${pathToFileURL(filePath).href}${stamp}`;
+      const isTsFile = TS_FILE_RE.test(filePath) && !DTS_FILE_RE.test(filePath);
+      const needsVirtualCompile =
+        isTsFile ||
+        (() => {
+          const src = fs.readFileSync(filePath, "utf8");
+          return src.includes("@openskydive/") || /\.m?ts["']/i.test(src);
+        })();
+      const importTarget = needsVirtualCompile
+        ? await compileExtensionModuleToDataUrl(filePath, stamp, compiledModuleCache)
+        : `${pathToFileURL(filePath).href}${stamp}`;
       const mod = await import(importTarget);
       const extracted = await extractExtensionsFromModule(mod, filePath, opts.flags);
       extensions.push(...extracted);

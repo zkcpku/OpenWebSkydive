@@ -591,7 +591,22 @@ test("OmniGateway E2E: loads ESM DuplexExtension (-e), injects custom DSL verb +
       })
     );
 
-    await new Promise((r) => setTimeout(r, 120));
+    const deadline = Date.now() + 2500;
+    while (
+      Date.now() < deadline &&
+      !(
+        clientEvents.some(
+          (e) =>
+            e.type === "computer.commands" &&
+            e.updates.some((u) => u.op === "ready" && u.command?.kind === "confirm")
+        ) &&
+        vllmReceived.some(
+          (m) => m.type === "conversation.item.create" && JSON.stringify(m).includes("[pin]:")
+        )
+      )
+    ) {
+      await new Promise((r) => setTimeout(r, 15));
+    }
 
     const allUpdates = clientEvents
       .filter((e): e is Extract<GatewayToClientEvent, { type: "computer.commands" }> => e.type === "computer.commands")
@@ -1762,6 +1777,45 @@ test("OmniGateway unified onPreempt transport bridge (spoken semantic barge-in +
       });
       const flagParsed = JSON.parse((mcpSetFlag?.result as any).content[0].text);
       assert.equal(flagParsed.flags.guide, false);
+
+      // Verify MCP `openskydive_extensions` Full-Duplex Intent Delivery Triad (`cospeak`, `steer`, `followup`)
+      const mcpCo = await handleMcpJsonRpcRequest(bridgeAgent, {
+        jsonrpc: "2.0",
+        id: 74,
+        method: "tools/call",
+        params: {
+          name: "openskydive_extensions",
+          arguments: { action: "cospeak", text: "顺便核对发票抬头" },
+        },
+      });
+      const coParsed = JSON.parse((mcpCo?.result as any).content[0].text);
+      assert.equal(coParsed.mode, "co-speech");
+      assert.equal(coParsed.epoch, 1, "MCP cospeak preserves epoch=1");
+
+      const mcpSteer = await handleMcpJsonRpcRequest(bridgeAgent, {
+        jsonrpc: "2.0",
+        id: 75,
+        method: "tools/call",
+        params: {
+          name: "openskydive_extensions",
+          arguments: { action: "steer", text: "立即切换到金额排序" },
+        },
+      });
+      const steerParsed = JSON.parse((mcpSteer?.result as any).content[0].text);
+      assert.equal(steerParsed.mode, "interrupt");
+      assert.equal(steerParsed.epoch, 2, "MCP steer advances epoch 1 -> 2");
+
+      const mcpFu = await handleMcpJsonRpcRequest(bridgeAgent, {
+        jsonrpc: "2.0",
+        id: 76,
+        method: "tools/call",
+        params: {
+          name: "openskydive_extensions",
+          arguments: { action: "followup", text: "完成后导出清单" },
+        },
+      });
+      const fuParsed = JSON.parse((mcpFu?.result as any).content[0].text);
+      assert.equal(fuParsed.mode, "follow-up");
     } finally {
       await bridgeAgent.destroy();
     }
@@ -1855,6 +1909,70 @@ test("OmniGateway unified onPreempt transport bridge (spoken semantic barge-in +
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test("Out-of-tree .mjs extension resolves @openskydive/* virtual modules and preserves import.meta.{url,dirname,filename} without local node_modules", async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "osd-standalone-mjs-"));
+  try {
+    const cfgPath = path.join(tmpDir, "sidecar.json");
+    fs.writeFileSync(cfgPath, JSON.stringify({ greeting: "hello-from-sidecar" }), "utf8");
+    const mjsPath = path.join(tmpDir, "standalone-plugin.mjs");
+    fs.writeFileSync(
+      mjsPath,
+      [
+        'import fs from "node:fs";',
+        'import path from "node:path";',
+        'import { fileURLToPath } from "node:url";',
+        'import { defineDuplexExtension } from "@openskydive/protocol";',
+        'import { DuplexKernelEngine } from "@openskydive/duplex-core";',
+        "",
+        "const resolvedDir = path.dirname(fileURLToPath(import.meta.url));",
+        'const sidecar = JSON.parse(fs.readFileSync(path.join(import.meta.dirname, "sidecar.json"), "utf8"));',
+        "const realFile = import.meta.filename;",
+        "",
+        "export default defineDuplexExtension((bus) => {",
+        '  bus.name("ext:standalone-mjs");',
+        '  bus.registerCommand("sidecar", {',
+        '    description: "Verify virtual modules and import.meta paths",',
+        "    handler() {",
+        "      return JSON.stringify({",
+        "        greeting: sidecar.greeting,",
+        "        dirMatch: resolvedDir === import.meta.dirname,",
+        '        fileEndsWithMjs: typeof realFile === "string" && realFile.endsWith("standalone-plugin.mjs"),',
+        '        hasKernelClass: typeof DuplexKernelEngine === "function",',
+        "      });",
+        "    },",
+        "  });",
+        "});",
+      ].join("\n"),
+      "utf8"
+    );
+
+    const { extensions, loadedPaths } = await loadDuplexExtensions([mjsPath], {
+      autoDiscover: false,
+    });
+    assert.equal(extensions.length, 1);
+    assert.equal(loadedPaths.length, 1);
+
+    const gateway = await startOmniGatewayServer(0, "127.0.0.1", {
+      extensionPaths: [mjsPath],
+      autoDiscoverExtensions: false,
+    });
+    try {
+      const res = await gateway.executeCommand("/sidecar");
+      assert.equal(res.handled, true);
+      const parsed = JSON.parse(res.output ?? "{}");
+      assert.equal(parsed.greeting, "hello-from-sidecar");
+      assert.equal(parsed.dirMatch, true);
+      assert.equal(parsed.fileEndsWithMjs, true);
+      assert.equal(parsed.hasKernelClass, true);
+    } finally {
+      await gateway.close();
+    }
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
 
 
 

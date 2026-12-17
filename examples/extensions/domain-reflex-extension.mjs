@@ -8,7 +8,7 @@
  *      user says "书签记一下" / "bookmark this", without waiting for VLM token generation.
  */
 
-import { defineDuplexExtension } from "../../packages/protocol/dist/src/index.js";
+import { defineDuplexExtension } from "@openskydive/protocol";
 
 const DOMAIN_HOMOPHONES = [
   [/算利租赁/g, "算力租赁"],

@@ -27,5 +27,7 @@ jobs:
         run: pnpm build
       - name: Run Protocol, Gateway, and Real-Chromium Extension E2E + Latency Benchmarks
         run: pnpm test
+      - name: Run Full-Duplex Paradigm Walkthrough
+        run: node examples/duplex-paradigm-demo.mjs
       - name: Run Standardized Evaluation Bench (Micro + 6-Task Chromium WebBench)
         run: node benchmarks/run-eval.mjs --strict

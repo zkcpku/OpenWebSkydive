@@ -21,10 +21,15 @@ import {
   defineDuplexExtension,
   parseDslLine,
 } from "../packages/protocol/dist/src/index.js";
-import pinCompareExtension from "./extensions/pin-compare-extension.mjs";
+import { loadDuplexExtensions } from "../packages/omni-gateway/dist/src/extension-loader.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(__dirname, "..");
+const {
+  extensions: [pinCompareExtension],
+} = await loadDuplexExtensions([path.join(__dirname, "extensions/pin-compare-extension.mjs")], {
+  autoDiscover: false,
+});
 
 function measureQwen3BpeStats() {
   // Exact verified Qwen3-VL-4B BPE counts across 5 canonical actions (click, move, type, scroll, idle);

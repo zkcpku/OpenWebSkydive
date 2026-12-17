@@ -10,7 +10,7 @@
  *   4. `tap`: detached zero-backpressure observer for audit logging.
  */
 
-import { defineDuplexExtension } from "../../packages/protocol/dist/src/index.js";
+import { defineDuplexExtension } from "@openskydive/protocol";
 
 export default defineDuplexExtension((bus) => {
   bus.name("user:pin-and-checkout-guard");
@@ -20,7 +20,7 @@ export default defineDuplexExtension((bus) => {
     aliases: ["p"],
     syntax: "pin X,Y : <item_note>",
     guideline: "Pin an item on screen into comparison notes (`pins.md`) without leaving the feed.",
-    ebnfRule: '("pin " | "p ") coord " : " [^\\n]+',
+    ebnfRule: '("pin" | "p") " "? coord " "? ":" " "? [^\\n]+',
     scope: "drawing",
     preview: (partialArgs, { mapCoord }) => {
       const m = partialArgs.match(/^(-?\d+)\s*,\s*(-?\d+)\s*:/);

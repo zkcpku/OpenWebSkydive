@@ -10,7 +10,7 @@
  *     *where* to click, without pausing speech or restarting the session.
  */
 
-import { coPilotGuideExtension } from "../../packages/protocol/dist/src/index.js";
+import { coPilotGuideExtension } from "@openskydive/protocol";
 
 export default coPilotGuideExtension({ name: "user:guide-mode" });
 

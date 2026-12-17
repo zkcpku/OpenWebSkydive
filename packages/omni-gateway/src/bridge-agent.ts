@@ -544,6 +544,14 @@ export class AgentOverChromeBridge {
   }
 
   /**
+   * Corrective `0 ms` preempt (`epoch++`) + immediate steering instruction (`pi.steer` counterpart).
+   */
+  async aiSteer(instruction: string): Promise<{ sessionId: string; epoch: number }> {
+    const srv = await this.ensureServer();
+    return srv.steer(instruction, this.boundSessionId ?? undefined);
+  }
+
+  /**
    * Simultaneous co-speech injection onto `S_in(t)` without preempting in-flight browser actions (`0 ms` epoch interrupt).
    */
   async aiCoSpeak(instruction: string): Promise<{ sessionId: string; accepted: boolean; epoch: number }> {

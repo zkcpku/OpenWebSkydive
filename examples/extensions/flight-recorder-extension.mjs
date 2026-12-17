@@ -12,7 +12,7 @@
  */
 
 import fs from "node:fs/promises";
-import { defineDuplexExtension } from "../../packages/protocol/dist/src/index.js";
+import { defineDuplexExtension } from "@openskydive/protocol";
 
 export default defineDuplexExtension((bus) => {
   bus.name("user:flight-recorder-tap");

@@ -121,9 +121,22 @@ export const OPENSKYDIVE_MCP_TOOLS = [
       properties: {
         action: {
           type: "string",
-          enum: ["status", "reload", "command", "set_verbs", "set_flag"],
+          enum: [
+            "status",
+            "reload",
+            "command",
+            "set_verbs",
+            "set_flag",
+            "cospeak",
+            "steer",
+            "followup",
+          ],
           description:
-            "Inspect mounted extensions ('status'), hot-reload ('reload'), execute a slash command ('command'), update active verbs ('set_verbs'), or set an extension flag ('set_flag')",
+            "Inspect mounted extensions ('status'), hot-reload ('reload'), execute a slash command ('command'), update active verbs ('set_verbs'), set an extension flag ('set_flag'), or deliver intent via the Full-Duplex Triad ('cospeak' | 'steer' | 'followup')",
+        },
+        text: {
+          type: "string",
+          description: "Instruction text when action is 'cospeak', 'steer', or 'followup'",
         },
         command: {
           type: "string",
@@ -279,6 +292,21 @@ export async function handleMcpJsonRpcRequest(
                 flags: diag.flags,
                 statuses: diag.statuses,
               });
+            } else if (args.action === "cospeak") {
+              const text = String(args.text ?? "").trim();
+              if (!text) throw new Error("cospeak requires non-empty 'text'");
+              const out = await agent.aiCoSpeak(text);
+              textResult = JSON.stringify({ ok: true, mode: "co-speech", ...out });
+            } else if (args.action === "steer") {
+              const text = String(args.text ?? "").trim();
+              if (!text) throw new Error("steer requires non-empty 'text'");
+              const out = await agent.aiSteer(text);
+              textResult = JSON.stringify({ ok: true, mode: "interrupt", ...out });
+            } else if (args.action === "followup") {
+              const text = String(args.text ?? "").trim();
+              if (!text) throw new Error("followup requires non-empty 'text'");
+              const out = await agent.aiFollowUp(text);
+              textResult = JSON.stringify({ ok: true, mode: "follow-up", ...out });
             } else {
               await agent.start();
               textResult = JSON.stringify({
