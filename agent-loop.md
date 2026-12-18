@@ -307,7 +307,7 @@ bus.flush();
 
 ### 10.4 单轨串行瀑布图 vs 四轨并发 Perfetto 火焰图
 
-没有离散轮次号以后，靠 `createCoreSpanExtension` 与 `formatPerfettoTraceJson` 把上行感知、换行前预移、后台慢动词、物理回执画进 [Perfetto](https://ui.perfetto.dev) 的四条并行轨道，并用竖线标出每次 `steer` 触发的 `epoch++` 切面：
+没有离散轮次号以后，靠 `createCoreSpanExtension` 与 `formatPerfettoTraceJson`（网关同步暴露 `GET /api/traces/perfetto`）把上行感知、换行前预移、后台慢动词、物理回执画进 [Perfetto](https://ui.perfetto.dev) 的四条并行轨道，并用竖线标出每次 `steer` 触发的 `epoch++` 切面：
 
 <div align="center">
   <img src="./assets/ch4-observability-zh.svg" width="100%" alt="第 4 章对比：单轨串行瀑布图与四轨并发 Perfetto 火焰图" />

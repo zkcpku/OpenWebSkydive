@@ -307,7 +307,7 @@ A concise root [`AGENTS.md`](../AGENTS.md) acts as the repository map, while run
 
 ### 10.4 Serial turn waterfall vs. 4-track Perfetto timeline
 
-Without discrete `turn_id` boundaries, `createCoreSpanExtension` and `formatPerfettoTraceJson` place percepts, pre-newline impulses, async verbs, and browser motor receipts onto four concurrent [Perfetto](https://ui.perfetto.dev) tracks sliced by vertical `epoch++` preempt markers:
+Without discrete `turn_id` boundaries, `createCoreSpanExtension` and `formatPerfettoTraceJson` (also served live at `GET /api/traces/perfetto` on the gateway) place percepts, pre-newline impulses, async verbs, and browser motor receipts onto four concurrent [Perfetto](https://ui.perfetto.dev) tracks sliced by vertical `epoch++` preempt markers:
 
 <div align="center">
   <img src="./assets/ch4-observability-en.svg" width="100%" alt="Chapter 4: Serial Turn Waterfall vs. 4-Track Concurrent Perfetto Timeline" />
