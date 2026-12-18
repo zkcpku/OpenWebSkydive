@@ -1,8 +1,10 @@
-import type {
-  DuplexCommandResult,
-  DuplexFlagInfo,
-  DuplexFlagValue,
-  DuplexUIBindings,
+import {
+  formatPerfettoTraceJson,
+  type DuplexCommandResult,
+  type DuplexFlagInfo,
+  type DuplexFlagValue,
+  type DuplexSpanRecord,
+  type DuplexUIBindings,
 } from "@openskydive/duplex-core";
 import { isSemanticAbortUtterance } from "./co-speech.js";
 import {
@@ -55,6 +57,8 @@ export interface HostSessionCoordinatorOptions {
   initialEntriesJsonl?: string;
   userExtensions?: readonly DuplexExtension[];
   extensionHostBindings?: Record<string, unknown>;
+  /** Maximum causal spans retained in the in-memory Perfetto ring buffer (default: `512`). */
+  maxTraceSpans?: number;
   /** Returns `false` when the host delegates events over an external bridge (e.g. `gateway-bridge` mode). */
   isLocalActive?: () => boolean;
   /** Current provider label reported in `frame.telemetry` events (`"mock"`, `"vllm-omni-duplex"`, etc.). */
@@ -103,11 +107,14 @@ export class HostSessionCoordinator {
   private utf8TokenOffset = 0;
   private recentConfirmedLines: string[] = [];
   private heldModifiers: string[] = [];
+  private spanRing: DuplexSpanRecord[] = [];
+  private readonly maxTraceSpans: number;
 
   constructor(opts: HostSessionCoordinatorOptions) {
     this.opts = opts;
     this.coordSpace = opts.coordSpace ?? "pixel";
     this.userExtensions = [...(opts.userExtensions ?? [])];
+    this.maxTraceSpans = Math.max(16, opts.maxTraceSpans ?? 512);
 
     this.kernel = new DuplexAgent({
       idPrefix: opts.idPrefix ?? "act",
@@ -220,6 +227,12 @@ export class HostSessionCoordinator {
           tokenPosition,
           resetTriggered: true,
         });
+      },
+      onSpan: (span) => {
+        this.spanRing.push(span);
+        if (this.spanRing.length > this.maxTraceSpans) {
+          this.spanRing.splice(0, this.spanRing.length - this.maxTraceSpans);
+        }
       },
       userExtensions: this.userExtensions,
     });
@@ -890,6 +903,18 @@ export class HostSessionCoordinator {
         ""
       );
     }
+  }
+
+  getSpans(): readonly DuplexSpanRecord[] {
+    return this.spanRing;
+  }
+
+  clearSpans(): void {
+    this.spanRing.length = 0;
+  }
+
+  exportPerfettoTraceJson(processName = "OpenWebSkydive HostSession"): string {
+    return formatPerfettoTraceJson(this.spanRing, { processName });
   }
 
   dispose(): void {

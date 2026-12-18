@@ -1,3 +1,4 @@
+import type { DuplexSpanRecord } from "@openskydive/duplex-core";
 import { isSemanticAbortUtterance } from "./co-speech.js";
 import {
   defineDuplexExtension,
@@ -701,6 +702,8 @@ export interface HostDuplexExtensionsOptions extends StandardExtensionsOptions {
   onFeedback?: (formattedText: string, source: string, rawText: string) => void;
   /** Synchronizes kernel-initiated preemptions (`barge-in`, `vault-shield`, `guardian`) to transport & UI. */
   onKernelPreempt?: (evt: PreemptEvent) => void;
+  /** Optional zero-backpressure causal span collector (`core:causal-spans`). */
+  onSpan?: (span: DuplexSpanRecord) => void | Promise<void>;
   /** Additional user or CLI extensions mounted after built-in extensions. */
   userExtensions?: readonly DuplexExtension[];
 }
@@ -737,6 +740,7 @@ export function createHostDuplexExtensions(
     }),
     coPilotGuideExtension(),
     uiGroundingScaffoldExtension(),
+    ...(opts.onSpan ? [causalSpanExtension({ onSpan: opts.onSpan })] : []),
     hostRelay,
     ...(opts.userExtensions ?? []),
   ];

@@ -3,6 +3,7 @@ import { WebSocketServer } from "ws";
 import {
   DuplexAgent,
   coPilotGuideExtension,
+  formatPerfettoTraceJson,
   type AVASTimingSnapshot,
   type ClientToGatewayEvent,
   type DuplexDiagnostics,
@@ -452,6 +453,35 @@ export async function startOmniGatewayServer(
           const target = resolveSession(body.sessionId);
           const result = await target.inspectExternalAXTree(body.timeoutMs);
           sendJson(res, 200, { ok: true, sessionId: target.id, ...result });
+          return;
+        }
+
+        if (req.method === "GET" && reqUrl.pathname === "/api/spans") {
+          const explicitSessionId = reqUrl.searchParams.get("sessionId") ?? undefined;
+          const hasTarget = Boolean(explicitSessionId) || sessions.size > 0;
+          const target = hasTarget ? resolveSession(explicitSessionId) : null;
+          const spans = target ? target.getSpans() : [];
+          sendJson(res, 200, {
+            ok: true,
+            sessionId: target ? target.id : "headless",
+            count: spans.length,
+            spans,
+          });
+          return;
+        }
+
+        if (req.method === "GET" && reqUrl.pathname === "/api/traces/perfetto") {
+          const explicitSessionId = reqUrl.searchParams.get("sessionId") ?? undefined;
+          const hasTarget = Boolean(explicitSessionId) || sessions.size > 0;
+          const target = hasTarget ? resolveSession(explicitSessionId) : null;
+          const rawJson = target
+            ? target.exportPerfettoTraceJson()
+            : formatPerfettoTraceJson([], { processName: "OpenWebSkydive Gateway (idle)" });
+          res.writeHead(200, {
+            "Content-Type": "application/json; charset=utf-8",
+            "Access-Control-Allow-Origin": "*",
+          });
+          res.end(rawJson);
           return;
         }
 

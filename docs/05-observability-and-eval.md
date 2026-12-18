@@ -1,6 +1,6 @@
-# 第五章　可观测性与评估：查世界，不听汇报
+# 第五章 可观测性与评估：查世界，不听汇报
 
-> **阅读路线**：先解决没有离散轮次号以后“出了事故怎么串起整条证据链”（5.1）；再看旁路观察 `bus.tap` 怎样做到写慢日志也不拖慢主干流（5.2）；接着用同一套微内核跑通浏览器、语音改代码和机械臂限位三个场景，检验抽象有没有夹带私货（5.3）；最后落实 `pi-agent-book` 第七章的核心准则——评估对象是“模型 + Harness”，验收要查真实世界状态，不听模型口头汇报（5.4）。
+> **阅读路线**：先解决没有离散轮次号以后“出了事故怎么串起整条证据链”（5.1）；再看旁路观察 `bus.tap` 怎样做到写慢日志也不拖慢主干流（5.2）；接着用同一套微内核跑通浏览器、语音改代码和机械臂限位三个场景，检验抽象有没有夹带私货（5.3）；最后落实 `pi-agent-book` 第七章的核心准则：评估对象是“模型 + Harness”，验收要查真实世界状态，不听模型口头汇报（5.4）。
 
 ---
 
@@ -8,7 +8,7 @@
 
 在回合制 Agent 里查问题很直观：打开日志翻到第 4 轮（`turn_id = 4`），看这一轮喂了什么提示词、模型调了什么工具、工具返回了什么报错。
 
-到了全双工流里，用户第 1 秒开口、第 2 秒模型开始预移光标、第 2.3 秒用户补了半句 `coSpeak`、第 2.8 秒护栏把结账点击改写成了倒计时、第 3.1 秒用户喊“停”触发抢占。所有事件交织在一条时间线上，没有整齐的“第几轮”。更麻烦的是：**模型吐出了 `click 420,310\n`，不代表浏览器真的点下去了**——中间可能被护栏改写了，可能被画面过期围栏拦了，也可能在浏览器排队时被用户按 `Esc` 掐掉了。
+到了全双工流里，用户第 1 秒开口、第 2 秒模型开始预移光标、第 2.3 秒用户补了半句 `coSpeak`、第 2.8 秒护栏把结账点击改写成了倒计时、第 3.1 秒用户喊“停”触发抢占。所有事件交织在一条时间线上，没有整齐的“第几轮”。更麻烦的是：**模型吐出了 `click 420,310\n`，不代表浏览器真的点下去了**，中间可能被护栏改写了，可能被画面过期围栏拦了，也可能在浏览器排队时被用户按 `Esc` 掐掉了。
 
 **【内建】** 为了让事故现场随时能还原，系统用两样东西替代传统的轮次日志：
 
@@ -24,7 +24,7 @@
 | `duplex.motor.ack` | 浏览器真正执行完一批物理动作后发回的回执 | `batchSeq`、`completedCount`、`executionMs`、`sleepCreditSavedMs` |
 | `duplex.epoch.preempt` | 为什么发生抢占并把 `epoch` 加 `1` | `previousEpoch`、`nextEpoch`、`reason`、`cancelledCount`（当场作废了几条半行指令） |
 
-排查“为什么刚才那一下没点上去？”时，不再靠猜：翻开 `skydive:epoch:3` 的几条 Span，一眼就能看清它是在解析阶段 `cancelled` 了、在护栏里 `rewrittenFrom: "click"` 改成了确认环、还是根本没收到浏览器的 `duplex.motor.ack` 回执。需要看多流并发时间线时，直接调用内建的 `formatPerfettoTraceJson(spans)` 即可导出标准 Chrome Trace / [Perfetto (`ui.perfetto.dev`)](https://ui.perfetto.dev) JSON，把上行感知、换行前预移、后台慢动词、物理回执四条并发轨道与 `epoch++` 抢占竖线画在同一张火焰图上：
+排查“为什么刚才那一下没点上去？”时，不再靠猜：翻开 `skydive:epoch:3` 的几条 Span，一眼就能看清它是在解析阶段 `cancelled` 了、在护栏里 `rewrittenFrom: "click"` 改成了确认环、还是根本没收到浏览器的 `duplex.motor.ack` 回执。需要看多流并发时间线时，直接调用内建的 `formatPerfettoTraceJson(spans)`（或对运行中的网关执行 `curl -s http://127.0.0.1:8787/api/traces/perfetto > trace.json`）即可导出标准 Chrome Trace / [Perfetto (`ui.perfetto.dev`)](https://ui.perfetto.dev) JSON，把上行感知、换行前预移、后台慢动词、物理回执四条并发轨道与 `epoch++` 抢占竖线画在同一张火焰图上：
 
 <div align="center">
   <img src="./assets/ch4-observability-zh.svg" width="100%" alt="单轨串行瀑布图与四轨并发 Perfetto 火焰图对比" />
@@ -76,7 +76,7 @@ emitTap(channel, payload, ctxFactory) {
 
 | 场景 | 输入流喂什么 | 行指令长什么样 | `bus.on("action")` 护栏管什么 | 抢占 `epoch++` 发生时干什么 |
 | :--- | :--- | :--- | :--- | :--- |
-| **1. 浏览器共览（毫秒–秒级）** | 网页帧 + 语音子句 | `c420,310`、`pin 320,480 : Air` | 结账页把 `click` 改写成 `confirm 4000` 倒计时 | 作废半行指令、撤掉未点下的确认环 |
+| **1. 浏览器共览（毫秒至秒级）** | 网页帧 + 语音子句 | `c420,310`、`pin 320,480 : Air` | 结账页把 `click` 改写成 `confirm 4000` 倒计时 | 作废半行指令、撤掉未点下的确认环 |
 | **2. 语音辅助改代码（秒级）** | 口述需求 + 测试输出 | `edit src/a.ts`、`run rm -rf ...` | 把危险 `run rm -rf` 改写成待确认命令并自动跳过 `run.execute` | 通过 `ctx.signal` 终止正在跑的长耗时单测 |
 | **3. 机械臂高频控制（十毫秒级）** | 关节位置与力矩读数 | `joint 120,-40,85 speed=900` | 在 `< 0.05 ms` 内把超速 `speed=900` 钳位回安全上限 `speed=200` | 急停按钮触发 `epoch++`，半途轨迹点立即全部丢弃 |
 
@@ -99,7 +99,7 @@ flowchart TB
   L3 --> L4["第 4 层：真实本地 4B 模型 + 语音流端到端评测 (pnpm bench:co-speech / eval:duplex-live)<br/>实测开口预热首包延迟、边说边填表提前量与 .ts 扩展零样本调用"]
 ```
 
-打开 [`benchmarks/run-eval.mjs`](../benchmarks/run-eval.mjs) 可以看到，每一道题跑完后，验证脚本都是直接进 Playwright 无头浏览器的真实页面读取 `document.querySelector(...)` 的表单值、选中态、或者 Shadow DOM 标注层里实际渲染出来的 SVG 节点几何属性——模型自己说“点中了”不算数，网页状态真变了才算数。
+打开 [`benchmarks/run-eval.mjs`](../benchmarks/run-eval.mjs) 可以看到，每一道题跑完后，验证脚本都是直接进 Playwright 无头浏览器的真实页面读取 `document.querySelector(...)` 的表单值、选中态、或者 Shadow DOM 标注层里实际渲染出来的 SVG 节点几何属性。模型自己说“点中了”不算数，网页状态真变了才算数。
 
 同时，做回归对比时建议始终把两项指标分开看：
 
@@ -112,9 +112,9 @@ flowchart TB
 
 ### 练习 1：从 Span 还原现场
 你在排障日志里看到同一个会话连续出现了下面四条记录：
-1. `skydive:epoch:5` — `duplex.impulse`：`id="act_9"`, `op="ready"`, `kind="confirm"`, `rewrittenFrom="click"`, `preNewlineHeadStartMs=38`
-2. `skydive:epoch:5` — `duplex.epoch.preempt`：`previousEpoch=5`, `nextEpoch=6`, `reason="voice_barge_in:算了先不买"`
-3. `skydive:epoch:5` — `duplex.verb.execute`：`verb="pin"`, `durationMs=120`, `status="fenced"`
+1. `skydive:epoch:5` / `duplex.impulse`：`id="act_9"`, `op="ready"`, `kind="confirm"`, `rewrittenFrom="click"`, `preNewlineHeadStartMs=38`
+2. `skydive:epoch:5` / `duplex.epoch.preempt`：`previousEpoch=5`, `nextEpoch=6`, `reason="voice_barge_in:算了先不买"`
+3. `skydive:epoch:5` / `duplex.verb.execute`：`verb="pin"`, `durationMs=120`, `status="fenced"`
 4. 没有出现 `epoch=5` 对应确认完成后的点击执行回执。
 
 请还原这短短一秒钟里界面上发生了什么？`pin` 的返回文字有没有被塞进模型下一轮上下文里？
@@ -151,4 +151,4 @@ flowchart TB
 
 ---
 
-上一章：[第四章　扩展系统：把规则与新动词装进流里](./04-extensions.md) · 附录：[术语表](./GLOSSARY.md) · [源码导读](./SOURCES.md) · [返回目录](./README.md)
+上一章：[第四章 扩展系统：把规则与新动词装进流里](./04-extensions.md) · 附录：[术语表](./GLOSSARY.md) · [源码导读](./SOURCES.md) · [返回目录](./README.md)

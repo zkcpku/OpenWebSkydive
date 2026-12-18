@@ -105,6 +105,14 @@ export class SkydiveGatewaySession {
     return this.host.diagnostics();
   }
 
+  getSpans() {
+    return this.host.getSpans();
+  }
+
+  exportPerfettoTraceJson(): string {
+    return this.host.exportPerfettoTraceJson(`OpenWebSkydive Session (${this.id})`);
+  }
+
   async executeCommand(rawInput: string) {
     return this.host.executeCommand(rawInput);
   }

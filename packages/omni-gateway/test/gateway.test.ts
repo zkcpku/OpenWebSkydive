@@ -1976,6 +1976,83 @@ test("Out-of-tree .mjs extension resolves @openskydive/* virtual modules and pre
   }
 });
 
+test("OmniGateway HTTP /api/spans and /api/traces/perfetto export live 4-track Perfetto JSON", async () => {
+  const gateway = await startOmniGatewayServer(0, "127.0.0.1", {
+    autoDiscoverExtensions: false,
+  });
+  try {
+    // 1. Idle fallback before any WS session connects
+    const idlePerfetto = await fetch(`http://127.0.0.1:${gateway.port}/api/traces/perfetto`).then(
+      (r) => r.json() as Promise<{ traceEvents: any[] }>
+    );
+    assert.ok(Array.isArray(idlePerfetto.traceEvents), "Idle gateway returns valid Perfetto traceEvents");
+
+    // 2. Connect a live WS session, emit percept + DSL action + motor_ack + preempt
+    const ws = new WebSocket(gateway.url);
+    await new Promise<void>((resolve, reject) => {
+      ws.once("open", () => resolve());
+      ws.once("error", reject);
+    });
+    ws.send(
+      JSON.stringify({
+        type: "session.bootstrap",
+        config: {
+          provider: "mock",
+          coordSpace: "norm1000",
+          viewportWidth: 1000,
+          viewportHeight: 800,
+        },
+      })
+    );
+    await new Promise((r) => setTimeout(r, 30));
+
+    await fetch(`http://127.0.0.1:${gateway.port}/api/dsl`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ dsl: "move 320,240\nclick 320,240\n" }),
+    });
+    ws.send(
+      JSON.stringify({
+        type: "computer.command.results",
+        batchSeq: 1,
+        completedLines: ["move 320,240", "click 320,240"],
+        executionMs: 12,
+        sleepCreditSavedMs: 150,
+      })
+    );
+    await fetch(`http://127.0.0.1:${gateway.port}/api/preempt`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ reason: "voice_barge_in" }),
+    });
+    await new Promise((r) => setTimeout(r, 30));
+
+    const spansRes = await fetch(`http://127.0.0.1:${gateway.port}/api/spans`).then(
+      (r) => r.json() as Promise<{ ok: boolean; count: number; spans: any[] }>
+    );
+    assert.equal(spansRes.ok, true);
+    assert.ok(spansRes.count >= 3, "Collected impulse, motor_ack, and preempt spans");
+
+    const perfettoRes = await fetch(`http://127.0.0.1:${gateway.port}/api/traces/perfetto`).then(
+      (r) => r.json() as Promise<{ traceEvents: any[] }>
+    );
+    const threadNames = perfettoRes.traceEvents
+      .filter((e: any) => e.ph === "M" && e.name === "thread_name")
+      .map((e: any) => e.args?.name);
+    assert.ok(threadNames.includes("2. Line Impulse (begin -> ready)"));
+    assert.ok(threadNames.includes("4. Motor Ack (Actuator)"));
+    assert.ok(
+      perfettoRes.traceEvents.some((e: any) => e.ph === "i" && String(e.name).startsWith("epoch++ ->")),
+      "Perfetto trace contains vertical epoch++ preempt marker"
+    );
+
+    ws.close();
+  } finally {
+    await gateway.close();
+  }
+});
+
+
 
 
 
