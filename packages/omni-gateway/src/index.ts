@@ -647,15 +647,20 @@ function reasonFromBody(body: Record<string, any>): string | undefined {
 
 export {
   DuplexAgent,
+  HostSessionCoordinator,
   defineDuplexExtension,
   createStandardDuplexExtensions,
+  createHostDuplexExtensions,
   vaultShieldExtension,
   frameDedupeExtension,
   bargeInReflexExtension,
   guardianValveExtension,
   workspaceStateExtension,
   coPilotGuideExtension,
+  uiGroundingScaffoldExtension,
   causalSpanExtension,
+  spansToChromeTraceEvents,
+  formatPerfettoTraceJson,
 } from "@openskydive/protocol";
 export * from "./extension-loader.js";
 export * from "./session.js";

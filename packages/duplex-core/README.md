@@ -14,7 +14,7 @@ Zero-dependency, domain-agnostic **Full-Duplex Agent Microkernel**, built as the
 | [`src/stream-parser.ts`](./src/stream-parser.ts) | `PrefixVerbStreamParser`: zero-regex character-code line parser (`begin` → `delta` → `ready` → `cancelled`), `<think>` lookahead stripping, `CRLF` folding, and UTF-16 surrogate guard |
 | [`src/kernel.ts`](./src/kernel.ts) | `DuplexKernelEngine`: monotonic `epoch` & `/reload` `generation` fences, `isQuiescent` follow-up scheduler, verb ownership & `sequential` queues, `appendEntry` journal, and fault-isolated `tap` dispatch |
 | [`src/bus.ts`](./src/bus.ts) | `DuplexBus<TPercept, TAction, TPreview>`: domain-agnostic full-duplex event bus combining the kernel, stream parser, prompt builder, and EBNF composer |
-| [`src/spans.ts`](./src/spans.ts) | `createCoreSpanExtension`: vendor-neutral `DuplexSpanRecord` collector rooted at `epoch` |
+| [`src/spans.ts`](./src/spans.ts) | `createCoreSpanExtension` & `formatPerfettoTraceJson`: vendor-neutral `DuplexSpanRecord` collector rooted at `epoch` plus Chrome Trace / Perfetto JSON export |
 
 ## Minimal Example
 

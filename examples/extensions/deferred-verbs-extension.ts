@@ -4,12 +4,12 @@
  * Full-Duplex counterpart to `pi`'s `kimi-deferred-tools.ts` + `custom-compaction.ts`:
  *   1. Mount-time Lean EBNF Mask (`bus.setActiveVerbs`): keeps specialized `cite` & `tag`
  *      verbs masked out of the 4B model's grammar on general pages (zero logit dilution).
- *   2. Zero-Turn Percept Unmasking (`bus.onPercept`): automatically unmasks `cite` & `tag`
+ *   2. Zero-Turn Percept Unmasking (`bus.on("input")`): automatically unmasks `cite` & `tag`
  *      in `< 0.05 ms` the instant `frame.url` enters a scholarly/research domain (`arxiv.org`,
- *      `scholar.google`, `pubmed`, `/paper`) — zero extra `tool_search` LLM round-trips!
+ *      `scholar.google`, `pubmed`, `/paper`), with zero extra `tool_search` LLM round-trips.
  *   3. On-Demand Discovery Verb (`use <domain>` / `/research on|off`): lets the model or
  *      user unmask research verbs on any page.
- *   4. Zero-Blocking Window Compaction (`bus.onCompact`): carries structured citation notes
+ *   4. Zero-Blocking Window Compaction (`bus.on("compact")`): carries structured citation notes
  *      across rolling `ContextWindowLedger` resets in `< 0.1 ms` without pausing the stream.
  *
  * Usage:

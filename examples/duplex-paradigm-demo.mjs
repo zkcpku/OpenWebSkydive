@@ -16,9 +16,11 @@ import { performance } from "node:perf_hooks";
 import { fileURLToPath } from "node:url";
 import {
   DuplexAgent,
+  causalSpanExtension,
   coPilotGuideExtension,
   createStandardDuplexExtensions,
   defineDuplexExtension,
+  formatPerfettoTraceJson,
   parseDslLine,
 } from "../packages/protocol/dist/src/index.js";
 import { loadDuplexExtensions } from "../packages/omni-gateway/dist/src/extension-loader.js";
@@ -138,12 +140,18 @@ async function main() {
   const warmupAgent = new DuplexAgent({ extensions: createStandardDuplexExtensions() });
   for (let i = 0; i < 200; i++) warmupAgent.feedTokens("move 100,100\n");
 
+  const collectedSpans = [];
   const emittedVisualKinds = [];
   const agent = new DuplexAgent({
     coordSpace: "norm1000",
     viewportWidth: 1000,
     viewportHeight: 1000,
-    extensions: [...createStandardDuplexExtensions(), pinCompareExtension, slowBrokenTap],
+    extensions: [
+      ...createStandardDuplexExtensions(),
+      causalSpanExtension({ onSpan: (sp) => collectedSpans.push(sp) }),
+      pinCompareExtension,
+      slowBrokenTap,
+    ],
     onMotorUpdates: (updates) => {
       for (const u of updates) {
         if (u.command) emittedVisualKinds.push(u.command.kind);
@@ -177,7 +185,7 @@ async function main() {
     (u) => u.op === "ready" && u.command?.kind === "confirm"
   );
   console.log(
-    `[3. Zero-Await ImpulseValve] Raw 'click 820,740' on /checkout transmuted in ` +
+    `[3. Zero-Await on("action") Guard] Raw 'click 820,740' on /checkout rewritten in ` +
       `${agent.diagnostics().maxValveUs} µs -> ${rewrittenClick?.command?.kind} (${
         rewrittenClick?.command?.kind === "confirm" ? rewrittenClick.command.reason : ""
       })`
@@ -250,6 +258,14 @@ async function main() {
   console.log(
     `[7. Wire Projection & Delivery Triad] Guide projection=${strictProjected?.text.startsWith("[CO-PILOT GUIDE MODE")} -> off=${!cleanProjected?.text.startsWith("[CO-PILOT GUIDE MODE")} | ` +
       `coSpeak.queued=${coRes.queued}, followUp.queued=${fuRes.queued} -> drained(quiescent=${restoredAgent.isQuiescent})`
+  );
+
+  // 8. Causal Span Graph & Perfetto / Chrome Trace JSON Export (`ui.perfetto.dev`)
+  const perfettoTrace = JSON.parse(formatPerfettoTraceJson(collectedSpans));
+  const preemptMarkers = perfettoTrace.traceEvents.filter((e) => e.ph === "i");
+  console.log(
+    `[8. Causal Span Graph & Perfetto Export] spans=${collectedSpans.length}, ` +
+      `traceEvents=${perfettoTrace.traceEvents.length} (epoch++ preempt markers=${preemptMarkers.length})`
   );
 }
 
