@@ -32,8 +32,13 @@ To inspect multi-stream concurrency visually, call `formatPerfettoTraceJson(span
 
 ### 2. Physical `motor_ack` receipts & `SleepCreditCalculator`
 
-- **Proprioceptive `motor_ack`**: The Chrome extension reports completed line counts and elapsed wall time via [`ingestMotorAck`](../packages/protocol/src/duplex-agent.ts), distinguishing *"model emitted a command"* from *"browser physically actuated it"*.
-- **Inference RTT deducted from `wait` ([`SleepCreditCalculator`](../packages/protocol/src/fence.ts))**: If the model emits `wait 500` after `320 ms` of decoding RTT (during which the page animation was already playing), the extension sleeps only the remaining `180 ms` and logs `sleepCreditSavedMs = 320`.
+- **Proprioceptive `motor_ack` & `truncatedReason` attribution**: The Chrome extension reports `#seq` completed lines, cursor coordinates, held modifiers, and any slow-action truncation code (`stale_input_context`, `review_cancelled`, `queue_full`, `command_before_typing_completed`, `lag_circuit_breaker`) without bundling screenshots.
+- **Inference & bootstrap RTT deducted from `sleep` ([`SleepCreditCalculator`](../packages/protocol/src/fence.ts))**: If the model emits `sleep 500` after `320 ms` of decoding RTT (or pre-bootstrap `elapsedCreditMs`), the extension sleeps only the remaining `180 ms` and logs `sleepCreditSavedMs = 320`.
+- **Slow local `inspect` single-flight & `450 ms` vision fallback ([`design.md`](../design.md) Law C)**: Re-entrant `inspect` requests return `inspection_pending` immediately, while exceeding the `450 ms` deadline returns `inspection_timeout` so the model falls back to live video frames directly:
+
+<div align="center">
+  <img src="./assets/slow-action-backpressure-en.svg" width="100%" alt="Four Slow-Action and Stale-World Backpressure Laws" />
+</div>
 
 ---
 

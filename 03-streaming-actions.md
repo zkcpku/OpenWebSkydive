@@ -63,6 +63,8 @@ stateDiagram-v2
 3. **`op: "ready"`（正式执行检查）**：遇到 `\n`（或流结束 `flush`）时，整行参数解析完毕，进入第四章的 `bus.on("action")` 安全检查，通过后才真正触发鼠标按下或自定义动词的 `execute`。
 4. **`op: "cancelled"`（半途作废）**：如果这行还没遇到 `\n` 用户就喊了“停”，解析器立即发出同 `id` 的 `cancelled`，通知前端收起预移光标或停止后续键入。
 
+在浏览器落地侧（[`cdp-controller.ts`](../packages/chrome-extension/src/cdp-controller.ts)），`CdpTabController` 按 [`design.md`](../design.md) 法则 A 维护有界单通道串行队列（最多 `32` 批，超限返回 `queue_full`；流式 `text` 未闭合前插进冲突指令返回 `command_before_typing_completed`），并配合逐帧状态头里的 `Round-trip time` 与单调序号账本 `Confirmed commands`（如 `#41 move 320,240`、`#42 click 320,240`），防止模型在动作滑行途中误判没点上而重复连点。
+
 ---
 
 ## 3.4 流式解析器最容易翻车的三处边界

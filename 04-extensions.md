@@ -94,7 +94,7 @@ bus.on("action", (impulse, ctx) => {
 这段不到 30 行的代码把确认问题解得非常干净：
 
 1. **主管道零停顿**：`on("action")` 同步返回改写后的指令，网关和模型流一毫秒都没卡。
-2. **确认交互下沉到界面端**：Chrome 插件收到 `confirm 4000` 后，在 `(820, 740)` 按钮上画出一个醒目的 4 秒倒计时圆环。这 4 秒里麦克风和键盘完全畅通，你只要喊一声“不对”或按一下 `Esc`，`epoch++` 就会立刻撤掉这个圆环。
+2. **确认交互下沉到界面端，拒绝即清空同批尾队列**：Chrome 插件收到 `confirm 4000` 后，在 `(820, 740)` 按钮上画出 4 秒倒计时圆环，并在串行执行器里原地冻结同批后续动作；你只要喊一声“不对”或按一下 `Esc`，执行器立即撤掉圆环、释放长按键、清空本批后续全部未执行动作并上报 `truncatedReason: "review_cancelled"`（[`design.md`](../design.md) 法则 D）。
 3. **【内建】改写类型后自动跳过原副作用**：如果被改写的不是内置 `click`，而是一个自带异步 `execute` 副作用的自定义动词（比如 `run rm -rf /tmp/x` 被护栏改写成了 `confirm_cmd`），[`DuplexKernelEngine`](../packages/duplex-core/src/kernel.ts) 检测到动作类型（`kind`）变了，会**自动跳过原动词的 `execute` 函数**，绝不会出现“界面上弹了确认框，后台却已经把删除命令跑掉了”的乌龙。
 
 同样的思路也用在了内置的共览领航扩展 [`coPilotGuideExtension`](../packages/protocol/src/duplex-extensions.ts)（对应 `pi` 的只读 `plan-mode`）里：输入 `/guide on` 后，模型发出的每一记 `click X,Y` 都会在流上实时改写成 `circle X,Y,26 #f59e0b` 琥珀色高亮圈，只替你圈出“该点哪儿”，把按鼠标的决定权留在你手里。

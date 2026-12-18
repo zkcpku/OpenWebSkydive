@@ -36,8 +36,13 @@
 
 在浏览器里执行一串动作（比如平滑移动光标、点击、等动画 300 毫秒）需要真实物理时间。
 
-- **执行回执 `motor_ack`**：Chrome 插件每跑完一批指令，都会把实际跑完的行数和耗时回传给网关（[`ingestMotorAck`](../packages/protocol/src/duplex-agent.ts)）。只有收到对应 `epoch` 的 `motor_ack`，追踪记录才会盖上“已物理落地”的戳。
-- **推理耗时自动抵扣 `wait` 等待（[`SleepCreditCalculator`](../packages/protocol/src/fence.ts)）**：如果模型请求等待页面动画 `wait 500`，而模型解码这行指令本身已经花了 `320 ms`（动画在解码期间其实已经在播了），插件只补足剩下的 `180 ms`，并把省下的 `320 ms` 记入 `sleepCreditSavedMs`，既不抢跑也不死等双倍时间。
+- **执行回执 `motor_ack` 与批次截断归因（`truncatedReason`）**：Chrome 插件每跑完一批指令，都会把实际跑完的 `#序号` 指令、光标坐标、长按修饰键以及是否触发慢动作截断（`stale_input_context`、`review_cancelled`、`queue_full`、`command_before_typing_completed`、`lag_circuit_breaker`）回传给协调器，绝不捆绑截图。
+- **推理与建连耗时自动抵扣 `sleep` 等待（[`SleepCreditCalculator`](../packages/protocol/src/fence.ts)）**：如果模型请求等待页面动画 `sleep 500`，而模型解码这行指令（或建连握手 `elapsedCreditMs`）已经花了 `320 ms`，插件只补足剩下的 `180 ms`，并把省下的 `320 ms` 记入 `sleepCreditSavedMs`，既不抢跑也不死等双倍时间。
+- **慢速本地探测 `inspect` 单飞与超时降级（[`design.md`](../design.md) 法则 C）**：大型页面抓取无障碍树若未完成又被重入请求，立即短路返回 `inspection_pending`；超过 `450 ms` 硬截止时间立即返回 `inspection_timeout`，让模型放弃等待结构化树、直接退回看实时视频帧操作：
+
+<div align="center">
+  <img src="./assets/slow-action-backpressure-zh.svg" width="100%" alt="全双工 Agent 四类慢动作与过期帧背压容错机制" />
+</div>
 
 ---
 

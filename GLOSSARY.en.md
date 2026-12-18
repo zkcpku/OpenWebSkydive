@@ -24,7 +24,8 @@
 | **Action Rewrite** | Synchronous transformation inside `bus.on("action")` that replaces a risky command (such as checkout `click`) with a safe alternative (`confirm 4000`) in `< 0.2 ms` while skipping the original verb's `execute` side effect. |
 | **`appendEntry`** | Zero-token JSONL journal entry persisted by extensions to replay modes and UI status across `/reload` and session restores without entering model prompts. |
 | **`bus.tap`** | Detached microtask observer (`queueMicrotask`) for logging, metrics, and span export that adds `+0.00 ms` backpressure and isolates exceptions. |
-| **`motor_ack`** | Physical execution receipt returned by the Chrome extension after completing a CDP motor batch, recording `executionMs` and `sleepCreditSavedMs`. |
+| **`motor_ack`** | Lightweight physical execution receipt (never bundling screenshots) returned by the Chrome extension after completing a CDP batch, recording `#seq` lines, cursor position, held modifiers, `executionMs`, and `sleepCreditSavedMs`. |
+| **`BatchTruncationReason`** | Deterministic backpressure status returned when an actuator flushes remaining commands in a batch (`stale_input_context`, `missing_display_picture`, `review_cancelled`, `queue_full`, `command_before_typing_completed`, or `lag_circuit_breaker`). |
 | **Compensating vs. Boundary Parts** | Compensating parts (nav anchor quotas, pinyin repair, EBNF verb pruning) offset small-model limitations and shrink as models improve; boundary parts (`vaultShield`, `DisplayFrameFence`, `epoch++` cancel, `confirm` ring, DOM grading) guard physical/security boundaries permanently. |
 
 [Back to Index](./README.en.md)

@@ -1,0 +1,69 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1080 510" width="1080" height="510">
+  <defs>
+    <style>
+      .bg { fill: #0b1120; }
+      .card { fill: #111827; stroke: #334155; stroke-width: 1.5; rx: 12; }
+      .card-a { fill: #0f172a; stroke: #38bdf8; stroke-width: 1.5; rx: 10; }
+      .card-b { fill: #0f172a; stroke: #f59e0b; stroke-width: 1.5; rx: 10; }
+      .card-c { fill: #0f172a; stroke: #a78bfa; stroke-width: 1.5; rx: 10; }
+      .card-d { fill: #0f172a; stroke: #f43f5e; stroke-width: 1.5; rx: 10; }
+      .pill { fill: #1e293b; stroke: #475569; stroke-width: 1; rx: 6; }
+      .title { font: 700 20px -apple-system, BlinkMacSystemFont, "PingFang SC", sans-serif; fill: #f8fafc; }
+      .subtitle { font: 400 13px -apple-system, BlinkMacSystemFont, "PingFang SC", sans-serif; fill: #94a3b8; }
+      .h-a { font: 700 15px -apple-system, BlinkMacSystemFont, "PingFang SC", sans-serif; fill: #38bdf8; }
+      .h-b { font: 700 15px -apple-system, BlinkMacSystemFont, "PingFang SC", sans-serif; fill: #fbbf24; }
+      .h-c { font: 700 15px -apple-system, BlinkMacSystemFont, "PingFang SC", sans-serif; fill: #c4b5fd; }
+      .h-d { font: 700 15px -apple-system, BlinkMacSystemFont, "PingFang SC", sans-serif; fill: #fda4af; }
+      .body { font: 400 12.5px -apple-system, BlinkMacSystemFont, "PingFang SC", sans-serif; fill: #cbd5e1; }
+      .code { font: 600 12px "SFMono-Regular", Menlo, Consolas, monospace; fill: #e2e8f0; }
+      .code-ok { font: 600 12px "SFMono-Regular", Menlo, Consolas, monospace; fill: #34d399; }
+      .code-warn { font: 600 12px "SFMono-Regular", Menlo, Consolas, monospace; fill: #fbbf24; }
+      .code-err { font: 600 12px "SFMono-Regular", Menlo, Consolas, monospace; fill: #fb7185; }
+    </style>
+  </defs>
+
+  <rect width="1080" height="510" class="bg" rx="16" />
+
+  <text x="36" y="42" class="title">全双工 Agent 慢动作与过期世界的四类背压容错法则（design.md §4）</text>
+  <text x="36" y="66" class="subtitle">核心原则：当动作耗时超过 16 ms 新帧周期时，宁可果断截断并依据新画面重算，绝不在过期坐标盲点，也绝不卡死主循环</text>
+
+  <!-- Card A -->
+  <rect x="32" y="88" width="496" height="186" class="card-a" />
+  <text x="52" y="116" class="h-a">法则 A · 键鼠在途或流式打字未敲完（防连点与乱序）</text>
+  <text x="52" y="142" class="body">场景：光标滑行 40 ms 或逐字打字中，第 16 ms 新画面里按钮尚未变色</text>
+  <rect x="52" y="156" width="456" height="46" class="pill" />
+  <text x="66" y="175" class="code">Confirmed commands: #41 move 320,240 | #42 click 320,240</text>
+  <text x="66" y="194" class="code-ok">未满 1 RTT 且未见 #42 -&gt; 模型输出 idle 等待，不重发点击</text>
+  <text x="52" y="226" class="body">执行端单通道 Actor 串行队列（上限 32 批，超限报 queue_full）</text>
+  <text x="52" y="248" class="code-warn">流式 text 未闭合插进冲突动作 -&gt; command_before_typing_completed</text>
+
+  <!-- Card B -->
+  <rect x="552" y="88" width="496" height="186" class="card-b" />
+  <text x="572" y="116" class="h-b">法则 B · 动作送达时参考画面已过期（整批截断 + 释放按键）</text>
+  <text x="572" y="142" class="body">场景：网络抖动、切屏缺图或页面跳转使 inputFrameCaptureTs &lt; retiredTs</text>
+  <rect x="572" y="156" width="456" height="46" class="pill" />
+  <text x="586" y="175" class="code-err">[click(过期) -&gt; text "2560" -&gt; press Enter] 整批截断清空！</text>
+  <text x="586" y="194" class="code">releaseAllHeldInputs() 强制释放修饰键与鼠标长按</text>
+  <text x="572" y="226" class="body">严防前置 click 跳过后，后续 text 盲敲进错误的旧输入框焦点</text>
+  <text x="572" y="248" class="code-warn">下一帧状态头注入恢复提示：先看新图，禁止盲目重放</text>
+
+  <!-- Card C -->
+  <rect x="32" y="294" width="496" height="186" class="card-c" />
+  <text x="52" y="322" class="h-c">法则 C · 本地慢速探测 inspect 未抓完（防重入 + 降级纯视觉）</text>
+  <text x="52" y="348" class="body">场景：大型单页应用无障碍树遍历超过上百毫秒，远慢于视频流帧率</text>
+  <rect x="52" y="362" width="456" height="46" class="pill" />
+  <text x="66" y="381" class="code">在途重入请求 -&gt; 立即短路返回 status=inspection_pending</text>
+  <text x="66" y="400" class="code-warn">超过 450 ms 硬截止时间 -&gt; 立即中断报 inspection_timeout</text>
+  <text x="52" y="432" class="body">解除串行动作队列等待，避免连续 DOM 扫描拖垮渲染主线程</text>
+  <text x="52" y="454" class="code-ok">通知模型放弃等待结构化树，直接依靠实时视频帧继续操作</text>
+
+  <!-- Card D -->
+  <rect x="552" y="294" width="496" height="186" class="card-d" />
+  <text x="572" y="322" class="h-d">法则 D · confirm 确认环冻结、拒绝清空与落后熔断</text>
+  <text x="572" y="348" class="body">场景：高危动作倒计时确认中，或推理积压远落后于实时视频画面</text>
+  <rect x="572" y="362" width="456" height="46" class="pill" />
+  <text x="586" y="381" class="code">confirm 4000 X,Y -&gt; 原地挂起冻结本批后续动作，等放行才继续</text>
+  <text x="586" y="400" class="code-err">按 Esc 或语音喊停 -&gt; review_cancelled 清空同批后续全部动作</text>
+  <text x="572" y="432" class="body">全局滞后保护：参考帧落后最新实时画面超过 15 s 容忍阈值时</text>
+  <text x="572" y="454" class="code-err">触发 lag_circuit_breaker 熔断，清空积压并强制对齐最新帧</text>
+</svg>

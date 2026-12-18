@@ -1,0 +1,68 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1080 510" width="1080" height="510">
+  <defs>
+    <style>
+      .bg { fill: #0b1120; }
+      .card-a { fill: #0f172a; stroke: #38bdf8; stroke-width: 1.5; rx: 10; }
+      .card-b { fill: #0f172a; stroke: #f59e0b; stroke-width: 1.5; rx: 10; }
+      .card-c { fill: #0f172a; stroke: #a78bfa; stroke-width: 1.5; rx: 10; }
+      .card-d { fill: #0f172a; stroke: #f43f5e; stroke-width: 1.5; rx: 10; }
+      .pill { fill: #1e293b; stroke: #475569; stroke-width: 1; rx: 6; }
+      .title { font: 700 20px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; fill: #f8fafc; }
+      .subtitle { font: 400 13px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; fill: #94a3b8; }
+      .h-a { font: 700 15px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; fill: #38bdf8; }
+      .h-b { font: 700 15px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; fill: #fbbf24; }
+      .h-c { font: 700 15px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; fill: #c4b5fd; }
+      .h-d { font: 700 15px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; fill: #fda4af; }
+      .body { font: 400 12.5px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; fill: #cbd5e1; }
+      .code { font: 600 12px "SFMono-Regular", Menlo, Consolas, monospace; fill: #e2e8f0; }
+      .code-ok { font: 600 12px "SFMono-Regular", Menlo, Consolas, monospace; fill: #34d399; }
+      .code-warn { font: 600 12px "SFMono-Regular", Menlo, Consolas, monospace; fill: #fbbf24; }
+      .code-err { font: 600 12px "SFMono-Regular", Menlo, Consolas, monospace; fill: #fb7185; }
+    </style>
+  </defs>
+
+  <rect width="1080" height="510" class="bg" rx="16" />
+
+  <text x="36" y="42" class="title">Four Slow-Action and Stale-World Backpressure Laws (design.md Section 4)</text>
+  <text x="36" y="66" class="subtitle">Core rule: when an action takes longer than a 16 ms frame, truncate stale tails and replan on fresh video rather than clicking blind</text>
+
+  <!-- Card A -->
+  <rect x="32" y="88" width="496" height="186" class="card-a" />
+  <text x="52" y="116" class="h-a">Law A · In-Flight Pointer or LiveTyping (Anti-Double-Click)</text>
+  <text x="52" y="142" class="body">Pointer glides 40 ms or streams text while 16 ms frame shows old button</text>
+  <rect x="52" y="156" width="456" height="46" class="pill" />
+  <text x="66" y="175" class="code">Confirmed commands: #41 move 320,240 | #42 click 320,240</text>
+  <text x="66" y="194" class="code-ok">Within 1 RTT &amp; #42 unseen -&gt; model emits idle instead of re-clicking</text>
+  <text x="52" y="226" class="body">Bounded single-actor queue (max 32 batches; overflow -&gt; queue_full)</text>
+  <text x="52" y="248" class="code-warn">Conflicting cmd mid-typing -&gt; command_before_typing_completed</text>
+
+  <!-- Card B -->
+  <rect x="552" y="88" width="496" height="186" class="card-b" />
+  <text x="572" y="116" class="h-b">Law B · Stale Reference Frame (Truncate Batch + Release Keys)</text>
+  <text x="572" y="142" class="body">Jitter, tab switch, or user NACK makes inputFrameCaptureTs &lt; retiredTs</text>
+  <rect x="572" y="156" width="456" height="46" class="pill" />
+  <text x="586" y="175" class="code-err">[click(stale) -&gt; text "2560" -&gt; press Enter] Entire tail flushed!</text>
+  <text x="586" y="194" class="code">releaseAllHeldInputs() releases held modifiers &amp; mouse buttons</text>
+  <text x="572" y="226" class="body">Prevents typing into unfocused target after a skipped stale click</text>
+  <text x="572" y="248" class="code-warn">Next frame header injects warning: inspect fresh picture</text>
+
+  <!-- Card C -->
+  <rect x="32" y="294" width="496" height="186" class="card-c" />
+  <text x="52" y="322" class="h-c">Law C · Slow Local inspect Probe (Single-Flight + Vision Fallback)</text>
+  <text x="52" y="348" class="body">Heavy SPA accessibility tree traversal takes 100+ ms vs 60 fps video</text>
+  <rect x="52" y="362" width="456" height="46" class="pill" />
+  <text x="66" y="381" class="code">Re-entrant inspect -&gt; immediate status=inspection_pending</text>
+  <text x="66" y="400" class="code-warn">Exceeds 450 ms deadline -&gt; abort wait with inspection_timeout</text>
+  <text x="52" y="432" class="body">Unblocks serial actor queue and protects renderer main thread</text>
+  <text x="52" y="454" class="code-ok">Model stops waiting for AXTree and acts directly from video frames</text>
+
+  <!-- Card D -->
+  <rect x="552" y="294" width="496" height="186" class="card-d" />
+  <text x="572" y="322" class="h-d">Law D · confirm Ring Freeze, review_cancelled &amp; Lag Breaker</text>
+  <text x="572" y="348" class="body">High-risk confirmation countdown active or model falls behind video</text>
+  <rect x="572" y="362" width="456" height="46" class="pill" />
+  <text x="586" y="381" class="code">confirm 4000 X,Y -&gt; freezes downstream batch until approved</text>
+  <text x="586" y="400" class="code-err">Esc or voice abort -&gt; review_cancelled flushes remaining batch</text>
+  <text x="572" y="432" class="body">Global lag guard: when grounding frame lags live video &gt; 15 s</text>
+  <text x="572" y="454" class="code-err">Trips lag_circuit_breaker, clears backlog &amp; resyncs to fresh frame</text>
+</svg>

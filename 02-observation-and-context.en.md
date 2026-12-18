@@ -64,7 +64,7 @@ In static VQA, screenshots never expire. In live browsing, a classic race condit
 2. `t = 120 ms`: The user scrolls the trackpad or the page navigates to a new tab, placing *"Subscribe Now"* at `(400, 300)`.
 3. `t = 180 ms`: `c 400,300\n` arrives at the browser. Executing it blindly clicks the wrong target.
 
-**[Built-in]** [`DisplayFrameFence`](../packages/protocol/src/fence.ts) is a permanent **boundary part** that tags every model action with `inputFrameCaptureTs` and `tabGeneration`:
+**[Built-in]** [`DisplayFrameFence`](../packages/protocol/src/fence.ts) is a permanent **boundary part** that tags every model action with `inputFrameCaptureTs` and `tabGeneration`. Per [`design.md`](../design.md) Law B, whenever any non-passive command hits `stale_input_context` or `missing_display_picture`, the actuator **truncates the entire remaining batch** (preventing downstream `text` from typing into an unfocused field after a skipped `click`), releases all held modifiers/buttons, and attaches a one-shot recovery warning onto the next frame header:
 
 ```mermaid
 sequenceDiagram
@@ -117,7 +117,7 @@ After ten minutes of laptop comparison, pausing a live voice session for five se
 
 **[Built-in]** OpenWebSkydive separates working notes from rolling conversation history across three tiers:
 
-1. **In-session `VFS` ([`vfs.ts`](../packages/protocol/src/vfs.ts))**: Verbs and extensions write durable comparison notes into `pins.md` or `notes.md` via `vfs.write`, `vfs.append`, or `*** Begin Patch` blocks. `VFS` files survive across context window resets.
+1. **In-session `VFS` ([`vfs.ts`](../packages/protocol/src/vfs.ts))**: Verbs and extensions write durable comparison notes into `pins.md` or `notes.md` via `vfs.write`, `vfs.append`, or `*** Begin Patch` blocks. `VFS` maintains a monotonic optimistic-concurrency `revision` (`exportStateSnapshot` / `restoreStateSnapshot`) that survives across context window resets and reconnects, while the session application context (`buildSessionApplicationContext`) enforces a hard `32,768`-byte ceiling separate from per-frame `PromptMetadata` headers (`Round-trip time` + `#seq` `Confirmed commands`).
 2. **Sub-millisecond window rollover ([`ContextWindowLedger`](../packages/protocol/src/context-window.ts) + `/compact`)**: When token usage crosses the watermark (or `context.new <focus>` / `/compact` runs), the host opens a fresh window synchronously by carrying over the one-line focus summary, `activeTasks` + `VFS` manifest, and synchronous `bus.on("compact")` extension summaries:
 
 <div align="center">

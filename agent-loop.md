@@ -337,6 +337,19 @@ bus.flush();
   <img src="./assets/ch7-topology-zh.svg" width="100%" alt="第 7 章对比：多端同构拓扑与屏幕点击穿透操控" />
 </div>
 
+### 10.8 慢动作与过期世界的四类背压容错法则（`design.md` §4）
+
+在全双工执行中，「键鼠动作或本地探测还没跑完，第 `16 ms` 的新视频帧已经到达」是常态。系统按 [`design.md`](../design.md) 第四节执行四条确定性背压法则，宁可截断重算，绝不在过期坐标上盲目补点：
+
+<div align="center">
+  <img src="./assets/slow-action-backpressure-zh.svg" width="100%" alt="全双工 Agent 四类慢动作与过期帧背压容错机制" />
+</div>
+
+1. **在途键鼠与流式打字防连点（法则 A）**：执行器采用有界单通道串行队列（上限 `32` 批，超限报 `queue_full`；流式打字未收尾插进冲突指令报 `command_before_typing_completed`）；逐帧状态头携带 `Round-trip time` 与单调序号账本 `Confirmed commands`（如 `#42 click 320,240`），模型据此区分「动作仍在途中」与「确实未生效」。
+2. **过期参考帧整批截断（法则 B）**：一旦非被动动作命中 `DisplayFrameFence` 过期（`stale_input_context` 或切屏缺图 `missing_display_picture`），立即截断并清空本批后续全部未执行动作，强制释放所有长按键（`releaseAllHeldInputs`），并在下一帧状态头附加恢复提示。
+3. **本地 `inspect` 单飞与超时降级（法则 C）**：并发重入请求直接返回 `inspection_pending`；超过 `450 ms` 硬截止时间立即中断等待并返回 `inspection_timeout`，让模型退回直接看视频帧继续操作。
+4. **`confirm` 冻结、`review_cancelled` 与滞后熔断（法则 D）**：`confirm` 倒计时期间原地冻结同批后续动作，按 `Esc` 或语音取消时回传 `review_cancelled` 清空同批尾队列；当参考帧落后实时画面超过 `15 s` 时触发 `lag_circuit_breaker` 熔断对齐新帧。
+
 ---
 
 ## 延伸阅读
