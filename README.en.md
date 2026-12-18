@@ -8,7 +8,7 @@ Most CLI and chat agents run inside a **turn-based loop**: wait for the user to 
 
 Connecting a live microphone and a moving browser viewport breaks the turn-based contract in three places: waiting for end-of-utterance wastes speech time, waiting for closing `}` stalls cursor movement and typing, and calling `await` inside a tool hook freezes the live stream.
 
-Following the style of `pi-agent-book`, this handbook avoids abstract formalism and explains how OpenWebSkydive solves real engineering problems in code—marking every mechanism clearly as **[Built-in]**, **[Extension]**, or **[Boundary]**.
+Following the style of `pi-agent-book`, this handbook avoids abstract formalism and explains how OpenWebSkydive solves real engineering problems in code, marking every mechanism clearly as **[Built-in]**, **[Extension]**, or **[Boundary]**.
 
 ## Chapter Map
 
@@ -21,6 +21,7 @@ Following the style of `pi-agent-book`, this handbook avoids abstract formalism 
 | [05. Observability & Evaluation: Inspect the World, Not Self-Reports](./05-observability-and-eval.md) | Without turn IDs, how does monotonic `epoch` tie together `DuplexSpanRecord` traces and Chrome `motor_ack` receipts? How does the same microkernel run browser co-browsing, voice coding, and robot arm clamping? | [`packages/duplex-core/src/spans.ts`](../packages/duplex-core/src/spans.ts), [`benchmarks/run-eval.mjs`](../benchmarks/run-eval.mjs) |
 
 - **[How the Full-Duplex Agent Loop Works (`agent-loop.en.md`)](./agent-loop.en.md)** ([中文](./agent-loop.md)): Single-page SDK loop reference structured side-by-side with the Claude Agent SDK loop guide.
+- **[Repository Map (`AGENTS.md`)](../AGENTS.md)**: Concise table-of-contents map of package boundaries, verification commands, and reading paths.
 - **[Design Principles (`design.md`)](../design.md)**: Architectural invariants, layer boundaries, and code-review anti-patterns.
 - **[Glossary](./GLOSSARY.md)**: Quick definitions of terms used across the handbook.
 - **[Source Guide](./SOURCES.md)**: Jump directly from any mechanism to its exact implementation file and test suite.
