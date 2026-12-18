@@ -4,8 +4,8 @@ Repository map for coding agents and contributors working in `OpenWebSkydive`. T
 
 ## 1. Architecture & Design Sources of Truth
 
-- **[`design.md`](./design.md)**: Eight architectural invariants, strict four-layer package boundaries, compensating vs. boundary components, and code-review anti-patterns.
-- **[`docs/agent-loop.md`](./docs/agent-loop.md)** ([English](./docs/agent-loop.en.md)): Single-page reference on how the full-duplex agent loop works (`epoch` fencing, streaming action stages, parallel vs. sequential verbs, non-blocking guardrails, three state tiers, `bus.on` hooks, `bus.tap` observers, and 7-dimension comparison with turn-based Code Agents).
+- **[`design.md`](./design.md)**: Full-duplex agent system model, 1x bootstrap + 3-lane decoupled topology, 3-tier context lifecycle (`<= 32 KiB` application context, per-frame `on("payload")` header with `#seq` confirmed ledger, optimistic-revision `VFS`), 4 slow-action & stale-world backpressure laws, triple orthogonal fencing, four-layer package boundaries, and code-review redlines.
+- **[`docs/agent-loop.md`](./docs/agent-loop.md)** ([English](./docs/agent-loop.en.md)): Single-page reference on how the full-duplex agent loop works (`epoch` fencing, 3-lane decoupled transport, 4 slow-action backpressure laws, streaming action stages, non-blocking guardrails, three state tiers, `bus.on` hooks, `bus.tap` observers, and 7-dimension comparison with turn-based Code Agents).
 - **[`docs/README.md`](./docs/README.md)** ([English](./docs/README.en.md)): Five-chapter engineering handbook:
   - [`docs/01-from-turns-to-streams.md`](./docs/01-from-turns-to-streams.md) ([English](./docs/01-from-turns-to-streams.en.md)): Loop anatomy, `epoch`, `coSpeak` / `steer` / `followUp`, `isQuiescent`, and five control primitives.
   - [`docs/02-observation-and-context.md`](./docs/02-observation-and-context.md) ([English](./docs/02-observation-and-context.en.md)): FNV-1a static-frame dedupe, `norm1000` coordinate math, `DisplayFrameFence`, `vaultShield`, `VFS`, and `ContextLedger` compaction.

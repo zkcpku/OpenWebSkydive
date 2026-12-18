@@ -141,6 +141,18 @@ When turn-based coding agents add an always-on assistant mode, they hit the same
 
 ---
 
+## 1.6 Wire topology: bootstrap once + three-lane decoupled runtime
+
+In [`design.md`](../design.md) Section 2, a live session separates one-time session negotiation (`session.bootstrap`) from three decoupled runtime lanes:
+
+1. **One-time bootstrap (`session.bootstrap`)**: Sends `reasoningEffort`, idempotent `submissionId`, pre-handshake `elapsedCreditMs` (deducted from the first `sleep`), client `capabilities` (`previews`, `canvases`, `ink`, `inspect`, `frameTelemetry`), the `<= 32 KiB` application context block, and optimistic-revision `stateSnapshot`. The bootstrap response establishes the channel without carrying model replies.
+2. **Three decoupled runtime lanes**:
+   - **Percept lane**: Live frames (`captureTs`, `tabGeneration`) and voice clauses stream continuously; fresh video frames serve directly as the visual outcome of prior actions.
+   - **Streaming action lane**: Browser commands stream as `begin -> delta -> ready / cancelled` bound to `inputFrameCaptureTs`, while session-memory verbs (`task`, `vfs`, `context`, `history`) execute synchronously in `HostSessionCoordinator` memory without a client round-trip.
+   - **Lightweight receipt lane**: `computer.command.results` reports only `#seq` completed lines, cursor position, held modifiers, and any `truncatedReason`, **never bundling screenshots** onto the control channel.
+
+---
+
 ## Key takeaways
 
 1. Turn-based loops stall on end-of-utterance, closing JSON braces, and `await` inside hooks; full-duplex replaces the turn lock with concurrent observation and action streams.

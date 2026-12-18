@@ -1,116 +1,166 @@
-# OpenWebSkydive 设计准则（`design.md`）
+# OpenWebSkydive 全双工 Agent 架构与工程准则（`design.md`）
 
-本文档记录 OpenWebSkydive 的核心架构取舍、代码分层纪律与演进红线。无论是修改微内核、调整浏览器协议，还是编写单文件扩展，都以这里的八条准则为标尺。单页循环与类型参考见 [`docs/agent-loop.md`](./docs/agent-loop.md)（[English](./docs/agent-loop.en.md)），五章教学拆解与贯穿案例见 [`docs/README.md`](./docs/README.md)。
+本文档定义全双工多模态 Agent 的核心系统模型、通信拓扑、慢动作背压容错机制、分层职责与代码审查红线。修改微内核、调整浏览器协议、实现执行器或编写单文件扩展，均以本文档为准绳。单页循环速查见 [`docs/agent-loop.md`](./docs/agent-loop.md)（[English](./docs/agent-loop.en.md)），五章渐进式工程拆解见 [`docs/README.md`](./docs/README.md)（[English](./docs/README.en.md)）。
 
 ---
 
-## 1. 核心前提：从“切回合”退回“管双流”
+## 1. 核心前提：当物理世界在工具执行期间继续流动
 
-半双工 Coding Agent 有两种很成熟的主循环写法：一种是以 [Claude Agent SDK](https://code.claude.com/docs/en/agent-sdk/agent-loop) 为代表的阶段切面循环（外层 `while (true)` 按固定阶段推进，在回合前预取记忆、回合间注入 `<system-reminder>`、在 `PreToolUse` 里挂起等待审批）；另一种是以 [`pi` (`badlogic/pi-mono`)](https://github.com/badlogic/pi-mono) 为代表的单向事件时间线（`turn_start → toolcall_end → toolresult_end → turn_end`）。两者的共同前提都是“轮流说话、回合间隙世界静止”。
+半双工 Coding Agent（如 [Claude Agent SDK](https://code.claude.com/docs/en/agent-sdk/agent-loop) 的阶段切面 `while (true)` 循环，或 [`pi` (`badlogic/pi-mono`)](https://github.com/badlogic/pi-mono) 的 `turn_start -> toolcall_end -> turn_end` 单向事件流）建立在一个隐含假设之上：**模型思考和工具执行期间，外部世界处于静止等待状态**。因此它们可以等整段 JSON 工具参数闭合后再调用函数，可以在 `PreToolUse` 或 `on("tool_call")` 里 `await` 人工弹窗，也可以把每次工具执行后的新鲜快照直接捆绑进工具返回值。
 
-接入实时麦克风与动态网页后，这个前提不再成立：用户说话时页面在动，话没说完光标就要先走，看苗头不对随时会插话喊停。因此本项目的核心改动是**去掉外层回合锁，只管两条并发管道与一个单调递增的 `epoch`**：
+接入实时麦克风与 `60 fps` 动态界面后，该假设彻底失效：
+- 用户开口说话的同时页面动画在走，话未说完光标就要提前移动；
+- 鼠标滑行需要 `30~50 ms`，抓一次大型 DOM 树需要上百毫秒，而第 `16 ms` 的新视频帧已经发往模型；
+- 用户看到光标走偏，随时会插话改口或直接动手抢回鼠标。
+
+因此，全双工 Agent 必须**去掉外层回合锁，改为管理并发演进的感知流、动作流、回执流与单调递增的抢占序号 `epoch`**：
 
 <div align="center">
   <img src="./docs/assets/duplex-agent-loop-zh.svg" width="100%" alt="OpenWebSkydive 全双工 Agent 循环与插座点位" />
 </div>
 
-- **输入管道（观察）**：语音子句、网页关键帧、执行回执随时进入，经同步过滤（`bus.on("input")`）与单次请求投影（`bus.on("payload")`）后送往模型。
-- **动作管道（执行）**：模型逐字符吐出单行指令，不等整段 JSON 闭合即增量产出 `begin / delta / ready`；遇到 `\n` 过同步阀门 `bus.on("action")`，浏览器键鼠走快轨，耗时自定义动词 `execute` 走后台慢轨。
-- **`epoch`（单调递增的抢占序号）**：取代回合制里的 `turn_id`。平时补充说明（`coSpeak`）不改 `epoch`；一旦发生纠错打断（`steer`）或进入敏感页，`epoch` 立即加 `1`，所有携带旧 `epoch` 的半行指令、网络延迟分片与后台异步回调自动丢弃。
-
-| 维度 | 阶段切面循环（如 Claude Agent SDK） | 单向事件流（如 `pi-mono`） | 全双工双流总线（`OpenWebSkydive`） |
+| 维度 | 阶段切面循环（如 Claude Agent SDK） | 单向事件流（如 `pi-mono`） | 全双工三路解耦总线（`OpenWebSkydive`） |
 | :--- | :--- | :--- | :--- |
-| **推进单元** | `Turn`（`while (true)` 轮次，受 `maxTurns` 约束） | `turn_start ... turn_end` 事件闭环 | 单调递增 **`epoch`**（无外层 `while` 锁，`coSpeak` 同 `epoch` 叠加，`steer` 触发 `epoch++`） |
-| **流上传输物** | 5 类消息（`System` / `Assistant` / `User` / `StreamEvent` / `Result`） | 10 类线性生命周期事件 | 上行 `Percept` + 下行行指令四态（`begin → delta → ready / cancelled`）+ 物理回执 `motor_ack` |
-| **工具并发与触发** | 等 `tool_use` 块收齐；只读工具并发，写状态工具串行 | 等 `toolcall_end` 收齐参数后执行 | `\n` 即触发；浏览器动作走快轨，自定义动词 `execute` 走后台慢轨（可选 `sequential` 队列） |
-| **权限与高危确认** | `PreToolUse` / `canUseTool` 可 `await` 挂起循环等人工确认 | `on("tool_call")` 里可 `await confirm()` | 主干禁 `await`；`on("action")` 同步把 `click` 改写成前端 `confirm 4000` 倒计时环，并自动跳过原 `execute` |
-| **上下文与记忆** | 固定前缀缓存 + 回合间 `<system-reminder>` + `CLAUDE.md` + `PreCompact` | 拼装 `SOUL.md` 与历史，回合末写 JSONL 与 `MEMORY.md` | 开口预热视觉 `KV` + `on("payload")` 单次元数据投影（不写历史）+ `ContextLedger` 换窗 + `VFS` 跨窗文件 + `appendEntry` 零 Token 账本 |
-| **插座与观测** | 阶段切面 Hooks + OTel / Trace | `Agent.subscribe()` 统一订阅 | 主干同步阀门 **`bus.on(...)`**（禁 `Promise`）与微任务故障隔离旁路 **`bus.tap(...)`** 分离 |
+| **时间假设与推进单元** | 世界随 `Turn` 停顿，受 `maxTurns` 约束 | 线性 `turn_start ... turn_end` 闭环 | 世界连续演进；靠单调递增 **`epoch`** 标记意图边界（`coSpeak` 同 `epoch` 叠加，`steer` 触发 `epoch++`） |
+| **动作编码与触发时刻** | JSON `tool_use` 块收齐后触发 | 等 `toolcall_end` 收齐参数后执行 | 单行紧凑指令逐字符流出 `begin -> delta -> ready / cancelled`，`\n` 前即可预移光标与逐字上屏 |
+| **视觉结果与工具回执** | 工具返回值内直接附带最新文本或截图 | `toolresult_end` 携带完整执行输出进入下一轮 | **感知与回执解耦**：回执只报「动作已注入 + 最新光标坐标」，真实视觉结果由独立视频流自然送达 |
+| **权限与高危确认** | `PreToolUse` / `canUseTool` 可 `await` 挂起循环 | `on("tool_call")` 可 `await confirm()` | 主干严禁 `await`；`on("action")` 同步改写为前端 `confirm` 倒计时圆环，执行端原地冻结后续队列 |
+| **上下文与记忆分层** | 固定前缀 + 回合间 `<system-reminder>` + `PreCompact` | 拼装 `SOUL.md` 与历史，回合末落盘 JSONL | 建连环境说明书 + `on("payload")` 逐帧瞬时状态头 + 乐观锁 `VFS` / 任务快照 + `appendEntry` 零 Token 账本 |
+| **慢动作与过期保护** | 工具串行等待完成，无画面过期问题 | `AbortSignal` 取消当前工具调用 | 四类慢动作背压法则：序号账本防连点、过期帧整批截断、探测超时退回纯视觉、落后熔断 |
 
 ---
 
-## 2. 分层纪律：什么代码该放哪一层
+## 2. 通信拓扑：1 次建连握手 + 持续三路解耦流
 
-参照 `pi-mono` 将通用内核与具体产品解耦的做法，仓库严格按职责分成四层，**禁止下层偷塞上层概念，也禁止两个宿主重复实现同一套策略**：
+全双工会话在传输结构上严格拆分为「一次性建连握手」与「运行期三路并行微循环」，避免每次动作都重传静态配置或把大体积图像塞进控制回执：
+
+### 2.1 建连瞬间（`session.bootstrap`，每会话 1 次）
+客户端在会话启动（或断线热恢复）时一次性提交宿主机环境与能力声明，服务端或本地协调器仅返回会话标识与协商后的能力集，**建连响应本身不包含任何模型推理输出**：
+- **调度与幂等参数**：目标模型、推理强度档位（`reasoningEffort: "none" | "brief"`，`"none"` 对应零思考首包直出）、请求幂等号 `submissionId`、建连前已消耗的等待抵扣额度 `elapsedCreditMs`（自动从首个 `sleep` 指令中扣减）。
+- **客户端能力开关（Capabilities）**：声明执行端是否支持半成品流式预览（`previews`，即 `begin / delta`）、结构化矢量画布（`canvases`）、光栅画笔流（`ink`）、按需无障碍树抓取（`inspect`）以及逐帧推理遥测回传（`frameTelemetry`）。
+- **环境说明书与跨会话状态**：本机环境说明书（见 3.1 节）以及带乐观锁版本号 `stateRevision` 的任务与 `VFS` 快照。
+
+### 2.2 运行期微循环（感知、动作、回执三路解耦）
+通道建立后，上行与下行按职责拆成互不阻塞的三路信号：
+1. **感知上行路（Percepts）**：
+   - 画面帧流（携带单调帧号 `frameSeq`、采集时间戳 `captureTs`、标签页切换代次 `tabGeneration`，静态画面经 `FNV-1a` 指纹去重免推）；
+   - 原生音频分片或 `200 ms` 韵律停顿切分出的语音子句（不等整句说完即可触发第一阶段准备动作或中途纠偏）；
+   - 补充文本输入与逐帧动态状态头。
+2. **动作下行路（Streaming Actions）**：
+   - 键鼠与视觉标注指令（`computer.commands`）按 `begin -> delta -> ready / cancelled` 四阶段流式下发，每条指令强制绑定其决策参考帧的采集时间戳 `inputFrameCaptureTs` 与 `tabGeneration`；
+   - **纯内存工具就地闭合**：`task`（口头任务立项与状态流转）、`vfs` / `vfs_patch`（虚拟文件读写）、`context`（切窗压缩）、`history`（历史分页回查）直接在 `HostSessionCoordinator` 内存中同步完成并把结果喂回模型，**不绕行客户端 IPC 或网络往返**。
+3. **回执与探测上行路（Receipts & Local Probes）**：
+   - **轻量物理回执（`computer.command.results`）**：只汇报批次号、已执行指令列表、当前鼠标坐标、当前长按修饰键、`sleepCredit` 抵扣毫秒数，以及是否因画面过期或人工拒绝触发了批次截断（`truncatedReason`），**绝不捆绑截图**；
+   - **人工抢占回执（`computer.input.nack`）**：用户物理移动鼠标、敲击键盘或双击 `Esc` 时立即上报冲突作用域与最新退役帧水位 `retiredFrameTs`；
+   - **按需本地探测回执（`tool.inspect.result`）**：独立回传 9 步裁剪后的无障碍树增量 Diff（或 `inspection_pending` / `inspection_timeout` 降级状态）。
+
+---
+
+## 3. 三层上下文与状态生命周期分离
+
+把静态环境说明、毫秒级瞬时状态和长期笔记混在同一个 `messages[]` 数组里，会导致 KV 缓存频繁失效、上下文迅速膨胀以及切窗后状态丢失。全双工 Agent 将上下文严格拆成生命周期正交的三层（外加一层对模型不可见的扩展账本）：
+
+| 层级 | 名称与载体 | 更新频率 | 容量与淘汰边界 | 核心内容 |
+| :--- | :--- | :--- | :--- | :--- |
+| **第 1 层** | **建连环境说明书**<br>（`Session Application Context`） | 会话启动或 `reconfigure()` 时更新 | 硬上限 **`32,768 Bytes`**（超限直接报错提示精简自定义指令） | 按固定四段拼装：① 视口尺寸与 `norm1000` / 像素坐标换算说明；② 当前启用的动作与画笔工具白名单；③ 初始 `VFS` 摘要；④ 用户自定义指令（Custom Instructions） |
+| **第 2 层** | **逐帧瞬时状态头**<br>（`PromptMetadata` via `on("payload")`） | 随每帧或每次发包动态生成 | **零历史留存**（仅当次请求可见，下一帧自动替换） | 当前时间与单调时钟 `Monotonic time`、基准帧时刻 `Frame time`、网络与推理往返时延 `Round-trip time`、长按修饰键 `Held modifiers`、带 `#序号` 的已执行动作账本 `Confirmed commands`、后台标签页与活跃任务概览 |
+| **第 3 层** | **跨窗口状态快照**<br>（`VFS` + `activeTasks`） | 模型调用 `vfs.*` / `task.*` 或扩展写入时递增 `revision` | 跨 `/compact` 切窗与重连持久保留；支持乐观锁版本校验 | 全局记忆（`memory.md`、`preferences.md`）、任务私有笔记（`v1/notes.md`）与单调递增的全局状态版本号 `revision` |
+| **附层** | **扩展事件账本**<br>（`appendEntry` / `getEntries`） | 扩展开关或内部状态变更时追加 | **零模型 Token 开销**；跨 `/reload` 热重载与 JSONL 会话恢复保留 | 扩展自有模式位（如 `/guide` 开关、录屏缓冲游标） |
+
+---
+
+## 4. 慢动作与过期世界的四类背压容错法则
+
+在全双工流式执行中，「工具或键鼠动作尚未跑完，新视频帧或新语音已经到达」是常态。系统的核心容错原则是：**宁可果断截断并依据新画面重算，绝不在过期坐标上盲目补点，也绝不挂死主循环**。
+
+<div align="center">
+  <img src="./docs/assets/slow-action-backpressure-zh.svg" width="100%" alt="全双工 Agent 四类慢动作与过期帧背压容错机制" />
+</div>
+
+### 法则 A：键鼠动作在途或流式打字未敲完（防「以为没点上而连点」）
+例如光标滑行耗时 `40 ms` 或长文本正在逐字符注入，而第 `16 ms` 采集的新画面里按钮尚未变色：
+1. **单通道 Actor 串行队列 + 满队列拒收**：客户端执行器（`CdpTabController`）是严格单通道串行队列，设队列积压硬上限（默认 `32` 批，超限立即返回 `truncatedReason: "queue_full"` 拒收新批次）；若前一条流式 `text` 尚未收尾（未收到对应 `ready`）就插进冲突键鼠动作，立即排空打字缓冲并截断后续冲突指令，返回 `command_before_typing_completed`。
+2. **靠 `Round-trip time` + `#seq` 单调确认账本抑制重发**：协调器为每条确认落盘的物理动作分配会话内单调递增序号（如 `#41 move 320,240`、`#42 click 320,240`）填入逐帧状态头的 `Confirmed commands`。模型看到 `#42 click` 尚未出现在确认列表且距发出不足一个 `Round-trip time`，即可判断动作仍在途中，输出 `idle` 等待而非重发第二次点击。
+
+### 法则 B：动作送达太晚，参考画面已过期（整批截断 + 释放长按键 + 警告先看新图）
+若因网络抖动、页面跳转、切屏或人工干预导致指令携带的 `inputFrameCaptureTs < retiredPictureTs`（或 `tabGeneration` 落后，或刚切换标签页尚无有效画面 `missing_display_picture`）：
+1. **当场丢弃并整批截断**：只要批次中某条非被动动作（非 `inspect / say / vfs / task / clear`）命中画面过期围栏，执行器**不仅跳过该条动作，而且立即截断并清空本批次排在后面的全部未执行动作**（严防前置 `click` 因过期跳过，紧随其后的 `text` 却敲进错误的旧焦点）。
+2. **强制释放所有按键并注入恢复提示**：执行器立即调用 `releaseAllHeldInputs()` 释放所有长按修饰键与鼠标键，上报 `truncatedReason: "stale_input_context"`（或 `"missing_display_picture"`）。`HostSessionCoordinator` 收到回执后立即向模型注入硬性恢复提示，要求依据最新画面重新决策，禁止盲目重放被跳过的指令序列。
+
+### 法则 C：本地慢速探测工具 `inspect` 来不及抓完（单飞防重入 + 超时退回纯视觉）
+复杂单页应用的无障碍树提取与序列化可能耗时上百毫秒，远慢于视频帧率：
+1. **挂起期防重入（`inspection_pending`）**：执行器维护 `inspectionDeadlineMs` 单飞锁。抓取尚未完成期间若再次收到 `inspect`，立即短路回传 `status: "inspection_pending"`，防止并发重入拖垮页面主线程。
+2. **超时果断降级（`inspection_timeout`）**：为单次 `inspect` 设定硬截止时间（默认 `450 ms`）。一旦超时未返回，立即解除动作队列等待并回传 `status: "inspection_timeout"`，通知模型放弃等待结构化树、直接依据实时视频帧继续操作。
+
+### 法则 D：安全审查（Guardian）或人工确认环（`confirm`）未审完与全局落后熔断
+1. **原地冻结后续动作**：遇到 `confirm MILLISECONDS X,Y` 倒计时圆环或安全审查时，串行执行器原地挂起当前动作及同批后续队列，直到用户放行或倒计时走完。
+2. **拒绝或打断即清空（`review_cancelled`）**：若用户按 `Esc`、说出急停词或审查拒绝，立即中止该动作并**清空本批后续全部未执行动作**，释放长按键并回传 `truncatedReason: "review_cancelled"`。
+3. **全局落后熔断（`lag_circuit_breaker`）**：若网络拥塞或本地推理过载导致指令参考帧落后当前最新画面超过最大容忍阈值（默认 `5000 ms`），触发滞后熔断，清空过期积压队列并强制对齐最新关键帧。
+
+---
+
+## 5. 三重正交围栏与五个控制原语
+
+### 5.1 三重正交围栏（管住不同维度的「过期」）
+全双工系统里同时存在「人改主意了」「扩展刚热重载了」「网页画面翻篇了」三种互不等价的失效场景，必须用三个正交计数分别拦截：
+1. **`epoch`（意图抢占围栏）**：用户插话纠偏（`steer`）、物理抢鼠标（`NACK`）、命中急停词或进入密码页时原子加 `1`。所有携带旧 `epoch` 的在途 Token、半行预览和后台异步动词回调在出口处 O(1) 作废。补充说明（`coSpeak`）不递增 `epoch`。
+2. **`generation`（扩展热重载围栏）**：执行 `/reload` 热更新扩展时原子加 `1`，按逆序（LIFO）执行旧扩展 `bus.on("dispose")` 并触发 `AbortSignal`，旧扩展遗留的异步回调因 `generation` 不匹配被静默丢弃，但不断开用户当前正在进行的对话。
+3. **`DisplayFrameFence`（物理画面围栏：`retiredPictureTs` + `tabGeneration`）**：即使 `epoch` 未变，只要网络延迟或页面导航使动作绑定的 `inputFrameCaptureTs` 落后于客户端退役帧水位，执行端照样按法则 B 整批截断。
+
+### 5.2 五个跨尺度控制原语
+参照 [`pi-agent-book`](https://github.com/Dante-dan/pi-agent-book) 第六章归纳，全系统的并发控制统一收束到五个原语：
+1. **唤醒（Wakeup）**：开口即预热视觉 `KV` 缓存，`200 ms` 韵律停顿切分子句（`CoSpeechClauseDetector`），静态画面靠 `FNV-1a` 指纹去重免重算。
+2. **安全点（Safe Point）**：单条动作以 `\n` 为解析提交点；`followUp` 待办队列以 `isQuiescent`（无活跃流、无等待首包、无半行残留、无在途异步动词）为唯一放行点。
+3. **取消（Cancel）**：通过级联 `AbortSignal`（`ctx.signal`）、解析器 `cancelled` 事件与客户端 `confirm.cancel` 立即停下未完成工作。
+4. **抢占（Preempt）**：靠 `epoch++` 与 `DisplayFrameFence` 让在途旧动作在出口自动失效，无需跨线程加锁。
+5. **快慢路径分离（Fast/Slow Split）**：`< 0.1 ms` 急停词匹配、密码页遮蔽、动作改写与换行前光标预移走同步快路径；耗时探测、外部请求与多模态推理走异步慢路径。
+
+---
+
+## 6. 四层同构包边界与八条工程准则
+
+### 6.1 四层包职责边界
+参照 `pi-mono` 将通用内核与领域宿主分离的做法，仓库按依赖单向分层，**严禁下层引入上层概念，也严禁网关与插件双端复制同一套协议状态机**：
 
 | 层级 | 包路径 | 只准放什么 | 严禁放什么 |
 | :--- | :--- | :--- | :--- |
-| **L0 微内核** | [`packages/duplex-core`](./packages/duplex-core) | `epoch` / `generation` 围栏、`coSpeak` / `steer` / `followUp` 投递调度、逐字符行解析器、统一扩展插座 `bus.on(...)`、微任务旁路 `tap`、`DuplexSpanRecord` | 任何浏览器 DOM、坐标像素、HTTP/WebSocket 或特定模型协议 |
-| **L1 浏览器协议** | [`packages/protocol`](./packages/protocol) | `DuplexAgent`、同构会话协调器 `HostSessionCoordinator`、34 个浏览器行指令、`norm1000` 坐标换算、`DisplayFrameFence`、无障碍树裁剪、`VFS`、窗口账本、标准与宿主扩展组合（`createHostDuplexExtensions` / `uiGroundingScaffoldExtension`） | Node.js 专属模块（必须保证能在浏览器侧边栏与服务端网关同构运行） |
-| **L2 网关与接入** | [`packages/omni-gateway`](./packages/omni-gateway) | WebSocket/HTTP 会话桥接、`.ts`/`.mjs` 扩展自动发现与内存编译加载器、多模型后端适配器、SDK、YAML 工作流、MCP | 在会话层手写本该放进 `protocol` 的会话状态机、指令分支或安全正则 |
-| **L3 浏览器端** | [`packages/chrome-extension`](./packages/chrome-extension) | CDP 截屏与键鼠派发、9 步无障碍树采集、补偿型页面锚点提取（`ui-grounding-collector.ts`）、双光标移动、逐字上屏、Shadow DOM 视觉标注与 `confirm` 倒计时圆环 | 绕过 `HostSessionCoordinator` 私自拼装另一套扩展与会话状态逻辑 |
+| **L0 微内核** | [`packages/duplex-core`](./packages/duplex-core) | `epoch` / `generation` 围栏、`coSpeak` / `steer` / `followUp` 调度、逐字符前缀解析器、统一插座 `bus.on(...)`、微任务旁路 `bus.tap(...)`、`DuplexSpanRecord` 与 Perfetto 导出 | 任何浏览器 DOM、像素坐标、HTTP/WebSocket 或特定模型协议 |
+| **L1 浏览器协议** | [`packages/protocol`](./packages/protocol) | `DuplexAgent`、同构协调器 `HostSessionCoordinator`、34 个行指令、三层上下文拼装与 `32 KiB` 校验、`DisplayFrameFence`、`SleepCreditCalculator`、乐观锁 `VFS`、无障碍树裁剪、内置与宿主扩展组合 | Node.js 专属内置模块（必须在 Chrome MV3 与 Node.js 同构运行） |
+| **L2 网关与接入** | [`packages/omni-gateway`](./packages/omni-gateway) | WebSocket/HTTP 会话桥接、`.ts`/`.mjs` 扩展自动发现与内存编译加载器、多模型实时适配器、SDK、YAML 工作流、MCP 服务 | 在会话层手写本该放在 `protocol` 的批次恢复、序号账本或安全正则 |
+| **L3 浏览器端** | [`packages/chrome-extension`](./packages/chrome-extension) | 单通道串行执行器 `CdpTabController`（含四类慢动作背压保护）、9 步无障碍树与补偿型锚点采集、双光标与逐字上屏、Shadow DOM 视觉标注与 `confirm` 倒计时圆环 | 绕过 `HostSessionCoordinator` 私自维护另一套会话状态或扩展生命周期 |
+
+### 6.2 八条工程准则
+1. **先选最小的改变位置**：按 **提示词 -> YAML 工作流 -> 单文件扩展 -> `protocol` -> `duplex-core`** 顺序向下找最轻的一层；只有跨领域通用且现有插座无法表达时才修改 `duplex-core`。
+2. **主干流插座严禁 `await`**：串在实时主干上的 `bus.on("input" | "prompt" | "payload" | "action" | "verb_result" | "compact" | "preempt")` 必须同步返回（`"action"` 与 `"payload"` 返回 `Promise` 直接抛 `TypeError` 单条拦截）；异步 I/O 只能放进 `registerVerb.execute` 或 `bus.tap(...)`。
+3. **用「流上动作改写 + 执行端冻结」替代「挂起主循环等弹窗」**：高风险点击在 `bus.on("action")` 中同步改写为 `{ action: "rewrite", command: { kind: "confirm", durationMs: 4000, ... } }`，自动跳过原动词 `execute` 副作用，交由执行端倒计时圆环原地冻结后续批次。
+4. **确定的算术与硬边界交给代码**：坐标换算（`norm1000` 转视口像素）、`32 KiB` 环境说明书上限、密码页/无痕窗口遮蔽（`on("input")` 返回 `null` + DOM 二次拒写 `input[type=password]`）一律由确定性代码执行，不靠提示词自觉。
+5. **严格遵守三层上下文与零 Token 账本分工**：建连环境走 `buildSessionApplicationContext`，逐帧瞬时状态走 `on("payload")`，跨窗工作笔记走乐观锁 `VFS`，扩展自有状态走 `appendEntry / getEntries`。
+6. **区分「补偿型部件」与「边界型部件」**：门户导航锚点配额、同音词纠偏、冷门动词折叠、EBNF 语法掩码属于迁就端侧小模型的**补偿型部件**，保持可开关以便随模型升级减薄；密码遮蔽、三重围栏、四类慢动作背压法则、`confirm` 确认环与真实 DOM 验收属于物理与风险**边界型部件**，模型再强也不可移除。
+7. **原地重配优先于销毁重建**：运行期变更视口尺寸、坐标空间、打字模式或扩展参数时，调用 `agent.reconfigure(...)` 原地更新，严禁销毁重建导致丢失动态动词与 `VFS` 状态。
+8. **查世界，不听汇报；诚实标出系统边界**：文档与注释明确区分 **【内建】**、**【扩展】**、**【边界】**；排障以 `epoch` 串联的 `DuplexSpanRecord`（Perfetto 四轨时序图）与轻量物理回执 `motor_ack` 为准；评测必须在真实 Chromium DOM 上独立断言。
 
 ---
 
-## 3. 五个跨尺度共用的控制原语
-
-参照 [`pi-agent-book`](https://github.com/Dante-dan/pi-agent-book) 第六章的归纳，全系统的实时控制统一收束到五个原语，不额外发明概念：
-
-1. **唤醒（Wakeup）**：开口即预热视觉 KV 缓存，`200 ms` 韵律停顿切分子句（`CoSpeechClauseDetector`），静态画面靠 FNV-1a 指纹去重免重算。
-2. **安全点（Safe Point）**：行指令以 `\n` 为单动作提交点；`followUp` 待办以 `isQuiescent`（无活跃流、无等待首包、无半行残留、无后台异步动词）为唯一放行点。
-3. **取消（Cancel）**：通过标准 `AbortSignal`（`ctx.signal`）、解析器 `cancelled` 事件与浏览器 `nack_cancel` 尽快停下未完成工作。
-4. **抢占（Preempt）**：`epoch++` 让在途动作与迟到回调自动过期；`DisplayFrameFence` 让旧画面或旧标签页上的滞后坐标点击自动失效。
-5. **快慢路径分离（Fast/Slow Split）**：微秒级急停词匹配、密码页遮蔽、`< 0.1 ms` 动作改写与换行前光标预移走**快路径**；数百毫秒的多模态推理与外部网络请求走**慢路径**。
-
----
-
-## 4. 八条工程准则
-
-### 准则 1：先选最小的改变位置
-动手加功能前按顺序往下找最轻的一层：**提示词（软偏好）→ YAML 工作流（固定步骤）→ 单文件扩展（宿主强制规则 / 自定义动词 / 跨窗口状态）→ 协议包 → 微内核**。只有证明现有扩展插座表达不了且跨领域通用时，才允许修改 `duplex-core`。
-
-### 准则 2：主干流插座严禁 `await`
-扩展统一通过 `bus.on(event, handler)` 介入生命周期。凡是串在实时主干上的插座（`"input"`、`"prompt"`、`"payload"`、`"action"`、`"verb_result"`、`"compact"`、`"preempt"`）必须同步返回（`"action"` 与 `"payload"` 返回 `Promise` 直接抛 `TypeError` 并单条拦截）。任何慢速网络或磁盘读写只能放进自定义动词的异步 `execute(params, ctx)` 或微任务旁路 `bus.tap(...)`。
-
-### 准则 3：用“流上动作改写”替代“暂停世界等确认”
-全双工流里不能挂起消费循环等用户点弹窗。遇到高风险动作，在 `bus.on("action")` 中同步返回 `{ action: "rewrite", command: { kind: "confirm", durationMs: 4000, ... } }`，把确认交互下沉到界面端的倒计时圆环。当 `rewrite` 改变了动作类型（`kind`）时，内核**必须自动跳过原动词的 `execute` 副作用**，保证“界面还在倒计时，后台绝不提前执行”。
-
-### 准则 4：确定的算术与硬边界交给程序，不靠提示词自觉
-- 坐标统一由模型输出 `0–1000` 相对位置（`norm1000`），由宿主代码乘回真实视口像素并裁剪边界；
-- 密码管理页、无痕窗口必须在 `bus.on("input")` 进模型之前直接丢弃（`return null`），并在 DOM 层二次拒绝操作 `<input type="password">`，绝不靠提示词劝模型“请忽略密码”。
-
-### 准则 5：分开存放“程序恢复状态”、“长期工作笔记”与“单次请求修饰”
-- 扩展自己的开关与配置走 `appendEntry` / `getEntries`，支持 `/reload` 与 JSONL 恢复，**零模型 Token 开销**；
-- 跨窗口保留的比价表、摘要笔记走会话内虚拟文件系统 `VFS`（如 `pins.md`）；
-- 只在当前模式临时附加给模型的提示（如 `/guide` 只读领航标签）走 `bus.on("payload")`，关闭模式即刻消失，不污染持久历史。
-
-### 准则 6：明确区分“补偿型部件”与“边界型部件”
-- **补偿型部件**（门户导航栏锚点配额、ASR 同音词声调纠偏、默认收起冷门动词、EBNF 语法拐杖）是为了迁就当前端侧 4B 小模型的能力短板，必须保持模块化与可开关，随模型变强随时减薄；
-- **边界型部件**（密码页遮蔽、`DisplayFrameFence` 画面过期拦截、`epoch` 抢占取消、`confirm` 高危倒计时确认、真实 DOM 独立验收）守的是物理延迟与外部风险边界，模型再强也不可移除。
-
-### 准则 7：原地重配优先于销毁重建，热重载用 `generation++` 隔离旧回调
-- 会话运行中更新视口尺寸、坐标空间、打字模式或扩展参数时，调用 `agent.reconfigure(...)` 原地更新上下文，避免把整个实例销毁再手工搬运 `VFS` 与日志；
-- 执行 `/reload` 热重载扩展时，按逆序（LIFO）调用 `bus.on("dispose")`、中断旧 `ctx.signal`，并递增 `generation++` 静默丢弃旧扩展遗留的异步回调。
-
-### 准则 8：查世界，不听汇报；诚实标出系统边界
-- 文档与注释统一区分 **【内建】**（已实现并有测试）、**【扩展】**（由扩展接口承载）、**【边界】**（单靠本框架做不到的事，如无法撤回已发往远端服务器的非幂等 HTTP 请求、同进程扩展不构成操作系统沙箱）；
-- 排障靠以 `epoch` 串起的 `DuplexSpanRecord` 与浏览器物理执行回执 `motor_ack`；
-- 评测验收必须直接读取真实浏览器 DOM、表单值或 Shadow DOM 几何节点，绝不以模型自称“已完成”作为通过依据。
-
----
-
-## 5. 反模式清单（代码审查红线）
-
-在后续迭代中，遇到以下写法应直接退回重写：
+## 7. 反模式清单与代码审查红线
 
 | 反模式 | 为什么有害 | 正确做法 |
 | :--- | :--- | :--- |
-| 在 `bus.on("action")` 或 `bus.on("input")` 里做异步请求 | 直接造成实时字符流与语音流背压卡顿 | 慢请求放进 `registerVerb` 的 `execute`（带 `ctx.signal`）或 `bus.tap` |
-| 在 `omni-gateway` 和 `chrome-extension` 两边复制同一段指令处理或扩展挂载代码 | 两端行为很快漂移，修一处漏一处 | 下沉到 `@openskydive/protocol` 的内置扩展或共享组合函数 |
-| 在会话 `bootstrap` 时销毁 `DuplexAgent` 再手动拷贝恢复状态 | 容易丢掉预挂载扩展注册的动态动词和状态 | 调用 `agent.reconfigure(...)` 原地更新配置 |
-| 用提示词“禁止访问敏感页面 / 禁止误点支付”充当安全方案 | 截图发进模型即已泄密；提示词注入可轻易绕过 | 输入侧 `on("input")` 返回 `null` 切断画面；输出侧 `on("action")` 强制改写为 `confirm` |
-| 把扩展内部标志位拼进用户聊天历史来跨轮保存 | 白占上下文窗口、干扰小模型注意力、压缩后丢失 | 使用 `ctx.appendEntry` 与 `bus.getEntries` |
-| 用生造学术名词或生硬直译包装简单工程机制 | 抬高阅读门槛，掩盖真实边界与简单的数据流 | 用直白中文讲清动作（输入流、动作流、插座、动作改写、过期拦截）；`epoch`、`generation`、`Span` 等无自然中文惯用词的标识符直接保留英文原词，不硬翻成「纪元号」「代数」 |
-| 评测脚本只检查模型输出文本中是否包含目标指令 | 页面没点中、下拉框没展开也会误判通过 | 在真实 Chromium 页面里断言最终 DOM 状态与元素几何关系 |
+| 命中 `DisplayFrameFence` 过期或 `confirm` 被拒后只跳过单条指令，继续跑同批后续动作 | 前置点击未生效，后续 `text` 或 `hotkey` 会盲目打进错误的旧焦点 | 立即截断本批剩余全部未执行动作，释放所有长按键，并回传 `truncatedReason` 触发恢复提示 |
+| 在 `computer.command.results` 回执里捆绑整张新截图 | 阻塞控制通道、重复消耗视觉 Token，且与连续视频帧冲突 | 回执只报 `#seq` 完成列表、光标坐标与长按修饰键；真实画面由视频流独立上送 |
+| 本地 `inspect` 无防重入锁、无超时上限 | 大型页面无障碍树卡顿会堵死串行执行器，重入请求加剧主线程阻塞 | 加 `inspection_pending` 单飞锁与 `450 ms` `inspection_timeout` 硬超时，超时即退回纯视觉 |
+| 在 `bus.on("action")` 或 `bus.on("input")` 里 `await` 网络或磁盘 | 直接卡停实时字符流与语音子句消费 | 慢操作放进 `registerVerb.execute`（绑 `ctx.signal`）或 `bus.tap(...)` |
+| 在 `omni-gateway` 与 `chrome-extension` 各写一套恢复提示或确认序号逻辑 | 双端行为迅速漂移，修一处漏一处 | 统一下沉到 `@openskydive/protocol` 的 `HostSessionCoordinator` |
+| 把逐帧 `RTT`、已确认动作或扩展开关直接 `push` 进对话历史 | 破坏前缀缓存、撑爆上下文窗口、切窗后丢失扩展状态 | 逐帧状态走 `bus.on("payload")` 瞬时投影；扩展状态走 `appendEntry` |
+| 用生造词或硬译包装工程机制 | 抬高阅读门槛并掩盖数据流 | 用直白中文描述动作；`epoch`、`generation`、`Span`、`Token`、`VFS`、`RTT` 保留英文原词 |
 
 ---
 
-## 6. 持续优化检查表
+## 8. 持续演进五问自检表
 
-每次合入新特性或做代码清理时，按下面五问自检：
+每次合入新特性或清理代码前，按下面五问自检：
 
-1. **能不能少写一层？** 这件事用扩展插座能做吗？能用扩展就别改 `protocol`，能放 `protocol` 就别塞进 `duplex-core`。
-2. **有没有两个地方写同一件事？** 服务端网关会话（`SkydiveGatewaySession`）与浏览器直连会话（`DirectOmniSession`）是否共享同一套 `protocol` 扩展与工具函数？
-3. **流会不会被卡住？** 新增逻辑在最坏网络抖动或扩展抛错时，主干解析与急停抢占还能保持 `< 1 ms` 吗？
-4. **打断或重载后干不干净？** 用户半途喊“停”（`epoch++`）或热重载（`generation++`）时，有没有未绑 `ctx.signal` 的悬空请求或未释放监听器？
-5. **模型变强后好不好拆？** 如果这是迁就当前小模型的补偿逻辑，它和核心循环解耦干净了吗？
+1. **能不能少写一层？** 用扩展插座能解决的事绝不改 `protocol`，能在 `protocol` 解决的事绝不塞进 `duplex-core`。
+2. **有没有双端重复代码？** 网关会话（`SkydiveGatewaySession`）与浏览器直连会话（`DirectOmniSession`）是否共享同一套 `HostSessionCoordinator` 逻辑？
+3. **慢动作会不会拖死主循环或误点旧画面？** 网络抖动、DOM 卡顿或人工拒绝确认时，是否正确触发批次截断、长按键释放与恢复提示？
+4. **打断或热重载后干不干净？** `epoch++` 或 `/reload`（`generation++`）时，是否所有异步任务均已绑定 `ctx.signal` 且监听器已逆序销毁？
+5. **模型变强后好不好拆？** 若新增的是迁就端侧小模型的补偿逻辑，是否保持了单点开关且未侵入核心循环？

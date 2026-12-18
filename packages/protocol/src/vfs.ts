@@ -4,6 +4,8 @@
  * virtual files with `list`, `read`, `write`, `append`, `search`, and anchor-based
  * `*** Begin Patch` ... `*** End Patch` incremental mutations.
  */
+import type { VfsStateSnapshotPayload } from "./events.js";
+
 export interface VFSFileEntry {
   path: string;
   content: string;
@@ -16,6 +18,11 @@ export class VirtualFileSystem {
   private mutations = 0;
 
   get mutationCount(): number {
+    return this.mutations;
+  }
+
+  /** Monotonically increasing optimistic-concurrency revision across all VFS mutations. */
+  get revision(): number {
     return this.mutations;
   }
 
@@ -252,5 +259,66 @@ export class VirtualFileSystem {
     }
     const joined = out.join("\n\n");
     return joined.length <= maxChars ? joined : `${joined.slice(0, maxChars)}...`;
+  }
+
+  /**
+   * Exports a full state snapshot with optimistic `revision` for cold-start or reconnect sync.
+   */
+  exportStateSnapshot(): VfsStateSnapshotPayload {
+    return {
+      revision: this.mutations,
+      files: this.list().map((f) => ({
+        path: f.path,
+        content: f.content,
+        revision: f.revision,
+      })),
+    };
+  }
+
+  /**
+   * Restores a `VfsStateSnapshotPayload` unless the incoming `revision` is older than
+   * the current optimistic-lock `revision` (`force: true` bypasses the version check).
+   */
+  restoreStateSnapshot(
+    snapshot: VfsStateSnapshotPayload,
+    opts?: { force?: boolean }
+  ): { applied: boolean; revision: number; conflictRevision?: number } {
+    if (!opts?.force && snapshot.revision < this.mutations) {
+      return {
+        applied: false,
+        revision: this.mutations,
+        conflictRevision: this.mutations,
+      };
+    }
+    const now = Date.now();
+    this.files.clear();
+    for (const entry of snapshot.files) {
+      const norm = this.normalizePath(entry.path);
+      if (!norm) continue;
+      this.files.set(norm, {
+        path: norm,
+        content: entry.content,
+        revision: Math.max(1, entry.revision),
+        updatedAt: now,
+      });
+    }
+    if (!this.files.has("memory.md")) {
+      this.files.set("memory.md", {
+        path: "memory.md",
+        content: "# Account Memory\n",
+        revision: 1,
+        updatedAt: now,
+      });
+    }
+    if (!this.files.has("preferences.md")) {
+      this.files.set("preferences.md", {
+        path: "preferences.md",
+        content: "# User Preferences\n",
+        revision: 1,
+        updatedAt: now,
+      });
+    }
+    this.mutations = Math.max(this.mutations, snapshot.revision);
+    return { applied: true, revision: this.mutations };
   }
 }

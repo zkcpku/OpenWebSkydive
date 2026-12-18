@@ -1025,6 +1025,9 @@ export class BrowserOmniRuntime {
         cursor: res.cursor,
         executionMs: res.executionMs,
         sleepCreditSavedMs: res.sleepCreditSavedMs,
+        skippedStaleCount: res.skippedStaleCount,
+        truncatedReason: res.truncatedReason,
+        droppedCount: res.droppedCount,
       });
       return;
     }
@@ -1055,19 +1058,25 @@ export class BrowserOmniRuntime {
     diffMarkdown: string,
     nodeCount: number,
     viewport?: { width: number; height: number },
-    cssViewport?: { width: number; height: number }
+    cssViewport?: { width: number; height: number },
+    status?: import("@openskydive/protocol").InspectProbeStatus,
+    elapsedMs?: number
   ): void {
     if (this.opts.mode === "gateway-bridge") {
       this.sendGateway({
         type: "tool.inspect.result",
         diffMarkdown,
         nodeCount,
+        status,
+        elapsedMs,
         viewport,
         cssViewport,
       });
       return;
     }
     this.host.handleInspectResult(diffMarkdown, nodeCount, viewport, {
+      status,
+      elapsedMs,
       skipCoordScaling: this.opts.mode === "direct-mock",
     });
   }

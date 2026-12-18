@@ -84,7 +84,7 @@ sequenceDiagram
   Agent--xAgent: "围栏拦截! tabGen 3 !== 4 (拒绝派发给浏览器)"
 ```
 
-每一段喂给解析器的模型输出，都会绑定它推理时所看的那一帧 `inputFrameCaptureTs` 和标签页导航序号 `tabGeneration`。一旦期间发生了抢占、页面跨站跳转、或者新标签页切换，`DisplayFrameFence` 会立刻推进过期水位线。迟到的坐标动作在派发前核对不过，就会就地作废，宁可等模型看清下一帧重来，也不盲点。
+每一段喂给解析器的模型输出，都会绑定它推理时所看的那一帧 `inputFrameCaptureTs` 和标签页导航序号 `tabGeneration`。一旦期间发生了抢占、页面跨站跳转、或者新标签页切换（或切屏后尚无有效画面 `missing_display_picture`），`DisplayFrameFence` 会立刻推进过期水位线。按照 [`design.md`](../design.md) 法则 B，只要批次中某条非被动动作命中过期围栏，执行器会**当场截断并清空本批次排在后面的全部未执行动作**（严防前置 `click` 跳过后，后续 `text` 盲敲进错误的旧输入框），强制释放所有长按修饰键与鼠标键，并在下一帧状态头注入恢复提示，让模型先看新图再决定下一步。
 
 ---
 
@@ -128,7 +128,7 @@ bus.on("input", (percept, ctx) => {
 **【内建】** 本仓库用两样东西配合解决长会话记忆：
 
 1. **把结构化笔记写进会话内虚拟文件系统 `VFS`（[`vfs.ts`](../packages/protocol/src/vfs.ts)）**：
-   就像 Coding Agent 把中间结论写进本地 Markdown 文件一样，模型或扩展可以通过 `vfs.write` / `vfs.append`（或补丁块 `*** Begin Patch`）把挑出的电脑参数写进内存里的 `pins.md`、`notes.md`。这些文件独立于滚动消息流，随时可查、可在侧边栏展示，不会因为早期对话被裁掉而丢失。
+   就像 Coding Agent 把中间结论写进本地 Markdown 文件一样，模型或扩展可以通过 `vfs.write` / `vfs.append`（或补丁块 `*** Begin Patch`）把挑出的电脑参数写进内存里的 `pins.md`、`notes.md`。`VFS` 维护单调递增的乐观锁版本号 `revision`（支持 `exportStateSnapshot` / `restoreStateSnapshot` 冷启动或重连同步），独立于滚动消息流；而建连期环境说明书（`buildSessionApplicationContext`）严格限制在 `32,768 Bytes` 以内，与逐帧瞬时状态头（`PromptMetadata`，携带 `Round-trip time` 与 `#序号` 动作确认账本）各司其职。
 2. **毫秒级无阻塞窗口切换（[`ContextWindowLedger`](../packages/protocol/src/context-window.ts) + `/compact`）**：
    当上下文使用率逼近阈值，或者模型主动发出 `context.new <一句话进展摘要>`、用户输入 `/compact` 时，宿主**不暂停实时流去等待额外的总结请求**，而是同步收集三份现成材料开启新窗口：
    - 压缩发起方给出的一句话当前焦点；

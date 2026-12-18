@@ -20,15 +20,19 @@ import {
 } from "./duplex-agent.js";
 import { createHostDuplexExtensions } from "./duplex-extensions.js";
 import type {
+  BatchTruncationReason,
   CommandStreamUpdate,
   CoordinateSpace,
   CursorSpeedPreset,
   GatewayToClientEvent,
   InputScope,
+  InspectProbeStatus,
+  OmniSessionConfig,
   Point2D,
   ReasoningEffort,
 } from "./events.js";
 import {
+  buildBatchTruncationRecoveryPrompt,
   formatPromptMetadata,
   scaleAxDiffCoords,
   scaleUiGroundingCoords,
@@ -105,8 +109,12 @@ export class HostSessionCoordinator {
   private preemptSeq = 0;
   private inHostPreempt = false;
   private utf8TokenOffset = 0;
+  private confirmedCommandSeq = 0;
   private recentConfirmedLines: string[] = [];
+  private recentConfirmedNumberedLines: string[] = [];
   private heldModifiers: string[] = [];
+  private pendingRecoveryNotice: string | null = null;
+  private acceptedSubmissionIds = new Set<string>();
   private spanRing: DuplexSpanRecord[] = [];
   private readonly maxTraceSpans: number;
 
@@ -264,6 +272,59 @@ export class HostSessionCoordinator {
 
   resetSessionClock(): void {
     this.sessionStartWallMs = Date.now();
+    this.confirmedCommandSeq = 0;
+    this.recentConfirmedLines = [];
+    this.recentConfirmedNumberedLines = [];
+    this.pendingRecoveryNotice = null;
+  }
+
+  peekPendingRecoveryNotice(): string | null {
+    return this.pendingRecoveryNotice;
+  }
+
+  /**
+   * Applies bootstrap idempotency (`submissionId`) and optimistic-lock VFS `stateSnapshot` /
+   * `stateCheckpoint` synchronization during `session.bootstrap`.
+   */
+  applyBootstrapState(
+    config: Pick<OmniSessionConfig, "submissionId" | "stateSnapshot" | "stateCheckpoint">
+  ): { duplicateSubmission: boolean; snapshotApplied: boolean; vfsRevision: number } {
+    if (config.submissionId) {
+      if (this.acceptedSubmissionIds.has(config.submissionId)) {
+        return {
+          duplicateSubmission: true,
+          snapshotApplied: false,
+          vfsRevision: this.kernel.vfs.revision,
+        };
+      }
+      this.recordSubmissionId(config.submissionId);
+    }
+
+    let snapshotApplied = false;
+    if (config.stateSnapshot) {
+      const checkpointCovers =
+        config.stateCheckpoint !== undefined &&
+        config.stateCheckpoint.revision >= config.stateSnapshot.revision &&
+        this.kernel.vfs.revision >= config.stateCheckpoint.revision;
+      if (!checkpointCovers) {
+        const res = this.kernel.vfs.restoreStateSnapshot(config.stateSnapshot);
+        snapshotApplied = res.applied;
+      }
+    }
+
+    return {
+      duplicateSubmission: false,
+      snapshotApplied,
+      vfsRevision: this.kernel.vfs.revision,
+    };
+  }
+
+  private recordSubmissionId(submissionId: string): void {
+    this.acceptedSubmissionIds.add(submissionId);
+    if (this.acceptedSubmissionIds.size > 256) {
+      const oldest = this.acceptedSubmissionIds.values().next().value;
+      if (oldest !== undefined) this.acceptedSubmissionIds.delete(oldest);
+    }
   }
 
   reconfigure(
@@ -359,17 +420,25 @@ export class HostSessionCoordinator {
     return this.kernel.followUp(text);
   }
 
-  buildMetadataHeader(includeUiGrounding = true): string {
+  buildMetadataHeader(
+    includeUiGrounding = true,
+    opts?: { consumeRecoveryNotice?: boolean }
+  ): string {
+    const notice = this.pendingRecoveryNotice ?? undefined;
+    if (notice && opts?.consumeRecoveryNotice !== false) {
+      this.pendingRecoveryNotice = null;
+    }
     const header = formatPromptMetadata({
       sessionStartWallMs: this.sessionStartWallMs,
       frameCaptureTs: this.currentFrame?.captureTs ?? Date.now(),
       tabGeneration: this.currentFrame?.tabGeneration ?? 1,
       heldModifiers: this.heldModifiers,
-      recentConfirmedCommands: this.recentConfirmedLines,
+      recentConfirmedCommands: this.recentConfirmedNumberedLines,
       activeTasks: Array.from(this.kernel.activeTasks.values()),
       openTabs: this.currentFrame?.openTabs,
       windowId: this.kernel.ledger.windowId,
       windowUsedPercent: this.kernel.ledger.usedPercent,
+      recoveryNotice: notice,
     });
     if (includeUiGrounding && this.currentFrame?.uiGrounding) {
       const scaled = scaleUiGroundingCoords(
@@ -461,6 +530,7 @@ export class HostSessionCoordinator {
     }
 
     const p = res.percept;
+    this.kernel.fence.observeFrame(frame.captureTs, frame.tabGeneration);
     const effectiveFrame: DuplexFramePercept = {
       ...frame,
       kind: "frame",
@@ -565,7 +635,14 @@ export class HostSessionCoordinator {
     this.reportedTurnTtft = false;
   }
 
-  submitSteeringText(text: string, submissionId = `sub_${Date.now()}`): boolean {
+  submitSteeringText(text: string, submissionId?: string): boolean {
+    if (submissionId) {
+      if (this.acceptedSubmissionIds.has(submissionId)) {
+        return false;
+      }
+      this.recordSubmissionId(submissionId);
+    }
+    const effectiveSubId = submissionId ?? `sub_${Date.now()}`;
     if (!isSemanticAbortUtterance(text)) {
       this.preempt("user_steering");
     }
@@ -578,7 +655,7 @@ export class HostSessionCoordinator {
     const steerRes = this.kernel.ingestPercept(
       {
         kind: "steering_text",
-        submissionId,
+        submissionId: effectiveSubId,
         text,
       },
       { deliveryMode: "interrupt" }
@@ -811,10 +888,14 @@ export class HostSessionCoordinator {
       sleepCreditSavedMs: number;
       readyToStartMs?: number;
       skippedStaleCount?: number;
+      truncatedReason?: BatchTruncationReason;
+      droppedCount?: number;
     },
     opts?: { emitTelemetry?: boolean }
   ): void {
-    this.heldModifiers = res.heldModifiers;
+    const wasTruncated =
+      Boolean(res.truncatedReason) || (res.skippedStaleCount !== undefined && res.skippedStaleCount > 0);
+    this.heldModifiers = wasTruncated ? [] : res.heldModifiers;
     this.kernel.timing.onBatchExecuted({
       actionCount: res.completedLines.length,
       readyToStartMs: res.readyToStartMs ?? 1,
@@ -827,14 +908,32 @@ export class HostSessionCoordinator {
       executionMs: res.executionMs,
       sleepCreditSavedMs: res.sleepCreditSavedMs,
       skippedStaleCount: res.skippedStaleCount,
-      heldModifiers: res.heldModifiers,
+      heldModifiers: this.heldModifiers,
       cursor: res.cursor,
     });
     if (res.completedLines.length > 0) {
+      const numbered = res.completedLines.map(
+        (line) => `#${++this.confirmedCommandSeq} ${line}`
+      );
       this.recentConfirmedLines.push(...res.completedLines);
+      this.recentConfirmedNumberedLines.push(...numbered);
       if (this.recentConfirmedLines.length > 16) {
         this.recentConfirmedLines.splice(0, this.recentConfirmedLines.length - 16);
       }
+      if (this.recentConfirmedNumberedLines.length > 16) {
+        this.recentConfirmedNumberedLines.splice(
+          0,
+          this.recentConfirmedNumberedLines.length - 16
+        );
+      }
+    }
+    if (wasTruncated) {
+      const effectiveReason: BatchTruncationReason =
+        res.truncatedReason ?? "stale_input_context";
+      this.pendingRecoveryNotice = buildBatchTruncationRecoveryPrompt(effectiveReason, {
+        retiredFrameTs: this.kernel.fence.retiredTs,
+        droppedCount: res.droppedCount ?? res.skippedStaleCount,
+      });
     }
     if (opts?.emitTelemetry) {
       this.emitTelemetry();
@@ -872,8 +971,29 @@ export class HostSessionCoordinator {
     diffMarkdown: string,
     nodeCount: number,
     viewport?: { width: number; height: number },
-    opts?: { defaultViewport?: { width: number; height: number }; skipCoordScaling?: boolean }
+    opts?: {
+      status?: InspectProbeStatus;
+      elapsedMs?: number;
+      defaultViewport?: { width: number; height: number };
+      skipCoordScaling?: boolean;
+    }
   ): string {
+    const status = opts?.status ?? "ok";
+    if (status === "inspection_pending") {
+      const msg =
+        "[inspect status=inspection_pending]: Previous AXTree inspection is still running; do not re-issue inspect yet. Use the live video frame.";
+      this.kernel.ledger.appendText("ax_inspect", msg);
+      this.dispatchProjectedTextTurn(`${this.buildMetadataHeader(false)}\n\n${msg}`, "feedback", msg);
+      return msg;
+    }
+    if (status === "inspection_timeout") {
+      const elapsedSuffix =
+        opts?.elapsedMs !== undefined ? ` (${opts.elapsedMs}ms)` : "";
+      const msg = `[inspect status=inspection_timeout${elapsedSuffix}]: AXTree inspection exceeded deadline; fall back to live video frames directly.`;
+      this.kernel.ledger.appendText("ax_inspect", msg);
+      this.dispatchProjectedTextTurn(`${this.buildMetadataHeader(false)}\n\n${msg}`, "feedback", msg);
+      return msg;
+    }
     this.markTurnStarted();
     const vpW = Math.max(
       1,

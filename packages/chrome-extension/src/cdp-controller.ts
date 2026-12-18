@@ -5,6 +5,7 @@ import {
   computePointerMoveDurationMs,
   diffPrunedAXTree,
   pruneAXTree9Steps,
+  type BatchTruncationReason,
   type CommandStreamUpdate,
   type CursorSpeedPreset,
   type DslCommand,
@@ -132,8 +133,16 @@ export class CdpTabController {
   private parentOpenerTabId: number | null = null;
   private pendingChildFollowTabId: number | null = null;
   private followActiveTab = true;
+  private static readonly MAX_QUEUED_BATCHES = 32;
+  private static readonly INSPECT_TIMEOUT_MS = 450;
+  private static readonly MAX_MODEL_LAG_MS = 15_000;
+
   private attachChain: Promise<unknown> = Promise.resolve();
   private actionQueue: Promise<void> = Promise.resolve();
+  private pendingBatchCount = 0;
+  private inFlightTypingCommandId: string | null = null;
+  private lastConfirmCancelled = false;
+  private inspectionDeadlineMs = 0;
   private pendingTypingBuf = "";
   private typingDrainPromise: Promise<void> | null = null;
   private cachedTabMeta = { url: "", title: "", incognito: false };
@@ -566,6 +575,7 @@ export class CdpTabController {
       const fp = computeFastFrameFingerprint(shot.data);
       this.lastFrameFingerprint = fp;
       const warmupCaptureTs = Date.now();
+      this.fence.observeFrame(warmupCaptureTs, this.fence.tabGeneration);
       this.recordFrameSpace(warmupCaptureTs, dims.width, dims.height, cssW, cssH);
 
       this.emitToPanel({
@@ -627,6 +637,7 @@ export class CdpTabController {
     // Guard against monotonic vs wall clock skew in Chromium screencast metadata
     const normalizedCaptureTs =
       Math.abs(Date.now() - captureTs) < 60_000 ? captureTs : Date.now();
+    this.fence.observeFrame(normalizedCaptureTs, this.fence.tabGeneration);
     this.recordFrameSpace(normalizedCaptureTs, dims.width, dims.height, cssW, cssH);
 
     this.emitToPanel({
@@ -832,6 +843,8 @@ export class CdpTabController {
     if (preemptSequence !== undefined && preemptSequence > this.lastPreemptSequence) {
       this.lastPreemptSequence = preemptSequence;
       this.executionEpoch += 1;
+      this.inFlightTypingCommandId = null;
+      this.lastConfirmCancelled = false;
       this.pendingTypingBuf = "";
       void this.releaseAllHeldInputs();
       this.cancelPendingConfirms();
@@ -846,8 +859,27 @@ export class CdpTabController {
 
     // Out-of-band 0ms preemption: unblock any awaiting `confirm` ClickPausePill countdown immediately!
     if (updates.some((u) => u.op === "cancelled" || u.command?.kind === "confirm_cancel")) {
+      this.inFlightTypingCommandId = null;
       this.pendingTypingBuf = "";
       this.cancelPendingConfirms();
+    }
+
+    // Bounded actor queue (`design.md` §4 Law A): reject excess backlog instead of unbounded queueing.
+    if (this.pendingBatchCount >= CdpTabController.MAX_QUEUED_BATCHES) {
+      this.emitToPanel({
+        type: "panel.commandResults",
+        batchSeq,
+        completedLines: [],
+        skippedStaleCount: 0,
+        truncatedReason: "queue_full",
+        droppedCount: updates.length,
+        heldModifiers: Array.from(this.heldModifiers),
+        cursor: this.cursorCss,
+        readyToStartMs: 0,
+        executionMs: 0,
+        sleepCreditSavedMs: 0,
+      });
+      return;
     }
 
     // Immediate 0ms visual cursor launch on genuinely pre-newline speculative `begin` updates!
@@ -870,9 +902,13 @@ export class CdpTabController {
       }
     }
 
+    this.pendingBatchCount += 1;
     this.actionQueue = this.actionQueue
       .then(() => this.runUpdates(batchSeq, updates, epochAtEnqueue, enqueuedAt))
-      .catch(() => {});
+      .catch(() => {})
+      .finally(() => {
+        this.pendingBatchCount = Math.max(0, this.pendingBatchCount - 1);
+      });
   }
 
   private queueLiveTypingDelta(delta: string, epoch: number): void {
@@ -911,6 +947,8 @@ export class CdpTabController {
     const readyToStartMs = Math.max(0, startedAt - enqueuedAt);
     const completedLines: string[] = [];
     let skippedStaleCount = 0;
+    let droppedCount = 0;
+    let truncatedReason: BatchTruncationReason | undefined;
     let sleepCreditSavedMs = 0;
 
     for (let i = 0; i < updates.length; i++) {
@@ -918,6 +956,7 @@ export class CdpTabController {
       if (epoch !== this.executionEpoch) break;
 
       if (upd.op === "cancelled") {
+        this.inFlightTypingCommandId = null;
         this.pendingTypingBuf = "";
         await this.flushLiveTyping();
         await this.releaseAllHeldInputs();
@@ -925,13 +964,29 @@ export class CdpTabController {
         continue;
       }
 
-      // 1. Frame-level causal fence check (`DisplayFrameFence`)
+      // 1. Frame-level causal fence check (`DisplayFrameFence`, `design.md` §4 Law B):
       // Passive commands (`inspect`, `say`, `vfs`, `task`) and `clear` never mis-click stale coordinates.
+      // Any stale non-passive command truncates the ENTIRE remaining batch and releases all held inputs.
       const bypassFence = upd.command?.scope === "passive" || upd.command?.kind === "clear";
-      const fenceCheck = this.fence.check(upd.inputFrameCaptureTs, upd.tabGeneration);
+      const fenceCheck = this.fence.check(
+        upd.inputFrameCaptureTs,
+        upd.tabGeneration,
+        upd.inputFrameCaptureTs >= 1_000_000_000_000
+          ? { maxModelLagMs: CdpTabController.MAX_MODEL_LAG_MS }
+          : undefined
+      );
       if (!bypassFence && fenceCheck.stale) {
-        skippedStaleCount += 1;
-        continue;
+        const remaining = updates
+          .slice(i)
+          .filter((u) => u.op === "ready" || u.op === "delta").length;
+        skippedStaleCount += Math.max(1, remaining);
+        droppedCount = Math.max(1, remaining);
+        truncatedReason = fenceCheck.code ?? "stale_input_context";
+        this.inFlightTypingCommandId = null;
+        this.pendingTypingBuf = "";
+        await this.flushLiveTyping();
+        await this.releaseAllHeldInputs();
+        break;
       }
 
       if (upd.op === "begin") {
@@ -941,6 +996,7 @@ export class CdpTabController {
 
       if (upd.op === "delta") {
         if (upd.typingDelta) {
+          this.inFlightTypingCommandId = upd.id;
           this.queueLiveTypingDelta(upd.typingDelta, epoch);
         }
         if (upd.inkPointsDelta && upd.inkPointsDelta.length > 0) {
@@ -953,6 +1009,23 @@ export class CdpTabController {
       }
 
       if (upd.op === "ready" && upd.command) {
+        // Law A: reject conflicting non-passive command injected before an active `LiveTyping` stream closed.
+        if (
+          this.inFlightTypingCommandId !== null &&
+          upd.id !== this.inFlightTypingCommandId &&
+          upd.command.scope !== "passive"
+        ) {
+          this.inFlightTypingCommandId = null;
+          await this.flushLiveTyping();
+          await this.releaseAllHeldInputs();
+          truncatedReason = "command_before_typing_completed";
+          droppedCount = updates.slice(i).filter((u) => u.op === "ready").length;
+          break;
+        }
+        if (upd.id === this.inFlightTypingCommandId) {
+          this.inFlightTypingCommandId = null;
+        }
+
         await this.flushLiveTyping();
         if (epoch !== this.executionEpoch) break;
 
@@ -968,6 +1041,7 @@ export class CdpTabController {
         }
         const nextIsImmediateClick = nextReadyCmd?.kind === "click";
 
+        this.lastConfirmCancelled = false;
         const saved = await this.performCommand(
           upd.id,
           upd.command,
@@ -975,6 +1049,14 @@ export class CdpTabController {
           epoch,
           nextIsImmediateClick
         );
+        // Law D: rejected `confirm` / Guardian review clears the rest of the batch (`review_cancelled`).
+        if (this.lastConfirmCancelled) {
+          this.lastConfirmCancelled = false;
+          truncatedReason = "review_cancelled";
+          droppedCount = updates.slice(i + 1).filter((u) => u.op === "ready").length;
+          await this.releaseAllHeldInputs();
+          break;
+        }
         sleepCreditSavedMs += saved;
         if (upd.rawLine) completedLines.push(upd.rawLine.trim());
       }
@@ -985,12 +1067,13 @@ export class CdpTabController {
       void this.refreshUiGrounding();
     }
 
-    if (completedLines.length > 0 || skippedStaleCount > 0) {
+    if (completedLines.length > 0 || skippedStaleCount > 0 || truncatedReason !== undefined) {
       this.emitToPanel({
         type: "panel.commandResults",
         batchSeq,
         completedLines,
         skippedStaleCount,
+        ...(truncatedReason ? { truncatedReason, droppedCount } : {}),
         heldModifiers: Array.from(this.heldModifiers),
         cursor: this.cursorCss,
         readyToStartMs,
@@ -1168,6 +1251,9 @@ export class CdpTabController {
             reason: domCheck.reason,
           });
           if (!approved || epoch !== this.executionEpoch) {
+            if (!approved && epoch === this.executionEpoch) {
+              this.lastConfirmCancelled = true;
+            }
             return 0;
           }
           await this.sendOverlaySync({
@@ -1666,6 +1752,8 @@ export class CdpTabController {
             captureTs,
             epoch
           );
+        } else if (!approved && epoch === this.executionEpoch) {
+          this.lastConfirmCancelled = true;
         }
         return 0;
       }
@@ -1897,11 +1985,32 @@ export class CdpTabController {
    * then runs Skydive's 9-step structural pruner + depth-first incremental diff.
    */
   private async captureAndEmitPrunedAXDiff(fullSnapshot = false): Promise<void> {
-    const domMeta = await this.sendCdp<{
-      result?: { value?: { cssW?: number; cssH?: number; selectedText: string; fallbackTree: RawAXNode } };
-    }>("Runtime.evaluate", {
-      returnByValue: true,
-      expression: `(() => {
+    const now = Date.now();
+    // Law C (`design.md` §4): single-flight anti-reentrancy (`inspection_pending`)
+    if (this.inspectionDeadlineMs > now) {
+      this.emitToPanel({
+        type: "panel.inspectResult",
+        diffMarkdown: "inspection_pending",
+        nodeCount: 0,
+        status: "inspection_pending",
+        viewport: { ...this.latestFrameImageSize },
+        cssViewport: { ...this.latestCssViewport },
+      });
+      return;
+    }
+
+    const startedAt = now;
+    this.inspectionDeadlineMs = startedAt + CdpTabController.INSPECT_TIMEOUT_MS;
+    let timeoutHandle: ReturnType<typeof setTimeout> | null = null;
+    const timeoutSentinel = Symbol("inspect_timeout");
+
+    try {
+      const raced = await Promise.race([
+        this.sendCdp<{
+          result?: { value?: { cssW?: number; cssH?: number; selectedText: string; fallbackTree: RawAXNode } };
+        }>("Runtime.evaluate", {
+          returnByValue: true,
+          expression: `(() => {
         const sel = window.getSelection()?.toString() || "";
         let seq = 1;
         function walk(el, depth, offX, offY) {
@@ -2007,47 +2116,74 @@ export class CdpTabController {
           fallbackTree: walk(document.body, 0, 0, 0) || { nodeId: "root", role: "WebArea", name: document.title, children: [] }
         };
       })()`,
-    });
+        }),
+        new Promise<typeof timeoutSentinel>((resolve) => {
+          timeoutHandle = setTimeout(
+            () => resolve(timeoutSentinel),
+            CdpTabController.INSPECT_TIMEOUT_MS
+          );
+        }),
+      ]);
 
-    const val = domMeta?.result?.value;
-    if (val && typeof val.cssW === "number" && typeof val.cssH === "number" && val.cssW > 0 && val.cssH > 0) {
-      if (val.cssW !== this.latestCssViewport.width || val.cssH !== this.latestCssViewport.height) {
-        this.latestCssViewport = { width: val.cssW, height: val.cssH };
-        const { maxWidth, maxHeight } = this.computeVisionScaleParams(val.cssW, val.cssH);
-        this.latestFrameImageSize = { width: maxWidth, height: maxHeight };
+      if (raced === timeoutSentinel) {
+        this.emitToPanel({
+          type: "panel.inspectResult",
+          diffMarkdown: "inspection_timeout",
+          nodeCount: 0,
+          status: "inspection_timeout",
+          elapsedMs: Date.now() - startedAt,
+          viewport: { ...this.latestFrameImageSize },
+          cssViewport: { ...this.latestCssViewport },
+        });
+        return;
       }
+
+      const domMeta = raced;
+      const val = domMeta?.result?.value;
+      if (val && typeof val.cssW === "number" && typeof val.cssH === "number" && val.cssW > 0 && val.cssH > 0) {
+        if (val.cssW !== this.latestCssViewport.width || val.cssH !== this.latestCssViewport.height) {
+          this.latestCssViewport = { width: val.cssW, height: val.cssH };
+          const { maxWidth, maxHeight } = this.computeVisionScaleParams(val.cssW, val.cssH);
+          this.latestFrameImageSize = { width: maxWidth, height: maxHeight };
+        }
+      }
+      const rawRoot: RawAXNode | null = val?.fallbackTree ?? null;
+
+      // Scale CSS bounds into current frame image coordinates so `@(x,y)` matches DSL coordinate space!
+      const scaleToImgX = this.latestFrameImageSize.width / Math.max(1, this.latestCssViewport.width);
+      const scaleToImgY = this.latestFrameImageSize.height / Math.max(1, this.latestCssViewport.height);
+
+      const scaleTreeBounds = (node: RawAXNode): void => {
+        if (node.bounds) {
+          node.bounds = {
+            x: node.bounds.x * scaleToImgX,
+            y: node.bounds.y * scaleToImgY,
+            width: node.bounds.width * scaleToImgX,
+            height: node.bounds.height * scaleToImgY,
+          };
+        }
+        node.children.forEach(scaleTreeBounds);
+      };
+
+      if (rawRoot) scaleTreeBounds(rawRoot);
+
+      const pruned = rawRoot ? pruneAXTree9Steps(rawRoot) : null;
+      const diff = diffPrunedAXTree(fullSnapshot ? null : this.prevPrunedAx, pruned, val?.selectedText);
+      this.prevPrunedAx = pruned;
+
+      this.emitToPanel({
+        type: "panel.inspectResult",
+        diffMarkdown: diff.markdown,
+        nodeCount: diff.nodeCount,
+        status: "ok",
+        elapsedMs: Date.now() - startedAt,
+        viewport: { ...this.latestFrameImageSize },
+        cssViewport: { ...this.latestCssViewport },
+      });
+    } finally {
+      if (timeoutHandle !== null) clearTimeout(timeoutHandle);
+      this.inspectionDeadlineMs = 0;
     }
-    const rawRoot: RawAXNode | null = val?.fallbackTree ?? null;
-
-    // Scale CSS bounds into current frame image coordinates so `@(x,y)` matches DSL coordinate space!
-    const scaleToImgX = this.latestFrameImageSize.width / Math.max(1, this.latestCssViewport.width);
-    const scaleToImgY = this.latestFrameImageSize.height / Math.max(1, this.latestCssViewport.height);
-
-    const scaleTreeBounds = (node: RawAXNode): void => {
-      if (node.bounds) {
-        node.bounds = {
-          x: node.bounds.x * scaleToImgX,
-          y: node.bounds.y * scaleToImgY,
-          width: node.bounds.width * scaleToImgX,
-          height: node.bounds.height * scaleToImgY,
-        };
-      }
-      node.children.forEach(scaleTreeBounds);
-    };
-
-    if (rawRoot) scaleTreeBounds(rawRoot);
-
-    const pruned = rawRoot ? pruneAXTree9Steps(rawRoot) : null;
-    const diff = diffPrunedAXTree(fullSnapshot ? null : this.prevPrunedAx, pruned, val?.selectedText);
-    this.prevPrunedAx = pruned;
-
-    this.emitToPanel({
-      type: "panel.inspectResult",
-      diffMarkdown: diff.markdown,
-      nodeCount: diff.nodeCount,
-      viewport: { ...this.latestFrameImageSize },
-      cssViewport: { ...this.latestCssViewport },
-    });
   }
 
   setTaskBadge(badge: string | null): void {

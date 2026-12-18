@@ -5,11 +5,14 @@ import {
   CoSpeechClauseDetector,
   ContextWindowLedger,
   DisplayFrameFence,
+  HostSessionCoordinator,
+  MAX_APPLICATION_CONTEXT_BYTES,
   SKYDIVE_DSL_EBNF_GRAMMAR,
   SleepCreditCalculator,
   StreamingDslParser,
   VirtualFileSystem,
   auditCommandForGuardian,
+  buildSessionApplicationContext,
   buildSkydiveBrowserSystemPrompt,
   checkForbiddenTarget,
   computeFastFrameFingerprint,
@@ -540,5 +543,151 @@ test("Zero-regex DSL fast paths cover all 34 verb edge cases & buildSystemPrompt
   assert.match(prompt, /scroll\|s down \[PX\]/);
   assert.match(prompt, /idle \| \./);
 });
+
+test("design.md §3 & §4: 32 KiB context ceiling, bootstrap elapsedCreditMs, VFS optimistic revision, #seq Confirmed commands, and 4 slow-action laws", () => {
+  // 1. 32 KiB Session Application Context ceiling + capability flags
+  const appCtx = buildSessionApplicationContext({
+    viewportWidth: 1920,
+    viewportHeight: 1200,
+    coordSpace: "norm1000",
+    capabilities: { previews: true, canvases: true, ink: false, inspect: true },
+    customInstructions: "Export UTF-8 CSV before closing.",
+  });
+  assert.match(appCtx, /previews\(begin\/delta\)/);
+  assert.doesNotMatch(appCtx, /ink\(/);
+
+  assert.throws(
+    () =>
+      buildSessionApplicationContext({
+        viewportWidth: 1280,
+        viewportHeight: 800,
+        coordSpace: "pixel",
+        customInstructions: "X".repeat(MAX_APPLICATION_CONTEXT_BYTES),
+      }),
+    /32768-byte limit/
+  );
+
+  // 2. Bootstrap `elapsedCreditMs` shaves pre-handshake wait off initial `sleep`
+  const sleepCalc = new SleepCreditCalculator(true);
+  sleepCalc.seedBootstrapCredit(140);
+  const firstSleep = sleepCalc.computeDelay(200, 1000, 1000);
+  assert.equal(firstSleep.creditAppliedMs, 140);
+  assert.equal(firstSleep.remainingMs, 60);
+  assert.equal(sleepCalc.remainingBootstrapCreditMs, 0);
+
+  // 3. VFS optimistic concurrency `revision` snapshot sync
+  const vfs = new VirtualFileSystem();
+  vfs.write("v1/notes.md", "Total: $420");
+  const snap = vfs.exportStateSnapshot();
+  assert.ok(snap.revision >= 3);
+  vfs.write("v1/notes.md", "Total: $580");
+  const staleRestore = vfs.restoreStateSnapshot(snap);
+  assert.equal(staleRestore.applied, false);
+  assert.equal(staleRestore.conflictRevision, vfs.revision);
+  const freshRestore = vfs.restoreStateSnapshot({
+    revision: vfs.revision + 5,
+    files: [{ path: "v1/notes.md", content: "Synced: $900", revision: 4 }],
+  });
+  assert.equal(freshRestore.applied, true);
+  assert.equal(vfs.readRaw("v1/notes.md"), "Synced: $900");
+
+  // 4. DisplayFrameFence: missing_display_picture, stale_input_context, and lag_circuit_breaker
+  const fence = new DisplayFrameFence();
+  fence.advanceTabGeneration(2000, { requireFreshPicture: true });
+  assert.deepEqual(fence.check(2100, fence.tabGeneration), {
+    stale: true,
+    code: "missing_display_picture",
+    reason: "Skipped OpenSkydive command without a current display picture.",
+  });
+  fence.observeFrame(8000, fence.tabGeneration);
+  assert.equal(fence.check(8000, fence.tabGeneration).stale, false);
+  assert.equal(
+    fence.check(2100, fence.tabGeneration, { maxModelLagMs: 5000 }).code,
+    "lag_circuit_breaker"
+  );
+
+  // 5. HostSessionCoordinator: #seq Confirmed commands, stale/review_cancelled recovery notice on next frame, & inspect timeout degradation
+  const dispatchedTurns: Array<{ role: string; text: string }> = [];
+  const host = new HostSessionCoordinator({
+    coordSpace: "norm1000",
+    viewportWidth: 1280,
+    viewportHeight: 800,
+    getProviderMode: () => "mock",
+    onClientEvent: () => {},
+    onDispatchTextTurn: (t) => dispatchedTurns.push({ role: t.role, text: t.text }),
+    onAbortTransport: () => {},
+  });
+
+  // Duplicate submissionId is deduplicated
+  assert.equal(host.submitSteeringText("整理报销单", "sub_fixed_01"), true);
+  assert.equal(host.submitSteeringText("整理报销单", "sub_fixed_01"), false);
+
+  // Law A: monotonic `#seq` numbering distinguishes repeated identical clicks
+  host.ackCommandResults({
+    batchSeq: 1,
+    completedLines: ["move 320,240", "click 320,240"],
+    heldModifiers: ["Shift"],
+    cursor: { x: 320, y: 240 },
+    executionMs: 18,
+    sleepCreditSavedMs: 0,
+  });
+  host.ackCommandResults({
+    batchSeq: 2,
+    completedLines: ["click 320,240"],
+    heldModifiers: ["Shift"],
+    cursor: { x: 320, y: 240 },
+    executionMs: 8,
+    sleepCreditSavedMs: 0,
+  });
+  const headerAfterAck = host.buildMetadataHeader(false);
+  assert.match(headerAfterAck, /#1 move 320,240/);
+  assert.match(headerAfterAck, /#2 click 320,240/);
+  assert.match(headerAfterAck, /#3 click 320,240/);
+  assert.match(headerAfterAck, /Held modifiers: Shift/);
+
+  // Law B: stale batch truncation clears heldModifiers & attaches recovery notice to the NEXT header once
+  host.ackCommandResults({
+    batchSeq: 3,
+    completedLines: [],
+    skippedStaleCount: 2,
+    truncatedReason: "stale_input_context",
+    droppedCount: 2,
+    heldModifiers: ["Shift"],
+    cursor: { x: 320, y: 240 },
+    executionMs: 1,
+    sleepCreditSavedMs: 0,
+  });
+  const headerWithStaleNotice = host.buildMetadataHeader(false);
+  assert.match(headerWithStaleNotice, /Held modifiers: none/);
+  assert.match(headerWithStaleNotice, /The rest of the affected reply was skipped/);
+  assert.match(headerWithStaleNotice, /Do not repeat those actions blindly/);
+  assert.doesNotMatch(host.buildMetadataHeader(false), /The rest of the affected reply was skipped/);
+
+  // Law D: rejected `confirm` (`review_cancelled`) attaches review_cancelled notice cleanly
+  host.ackCommandResults({
+    batchSeq: 4,
+    completedLines: [],
+    skippedStaleCount: 0,
+    truncatedReason: "review_cancelled",
+    droppedCount: 3,
+    heldModifiers: [],
+    cursor: { x: 320, y: 240 },
+    executionMs: 1,
+    sleepCreditSavedMs: 0,
+  });
+  assert.match(host.buildMetadataHeader(false), /Action review cancelled \(reason=review_cancelled; dropped=3\)/);
+
+  // Law C: slow local `inspect` (`inspection_pending` & `inspection_timeout`) degrades back to live video
+  const pendingMsg = host.handleInspectResult("", 0, undefined, { status: "inspection_pending" });
+  assert.match(pendingMsg, /status=inspection_pending/);
+  const timeoutMsg = host.handleInspectResult("", 0, undefined, {
+    status: "inspection_timeout",
+    elapsedMs: 452,
+  });
+  assert.match(timeoutMsg, /status=inspection_timeout \(452ms\)/);
+
+  host.dispose();
+});
+
 
 

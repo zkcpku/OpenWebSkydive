@@ -337,6 +337,19 @@ An isomorphic `HostSessionCoordinator` powers both `omni-gateway` (WS server, CL
   <img src="./assets/ch7-topology-en.svg" width="100%" alt="Chapter 7: CLI + Server + SDK Topology & Click-Through Computer Use" />
 </div>
 
+### 10.8 Four slow-action & stale-world backpressure laws (`design.md` Section 4)
+
+In full-duplex execution, new `16 ms` video frames routinely arrive before a `40 ms` pointer glide, a `200 ms` DOM inspection, or a `4000 ms` confirmation ring finishes. OpenWebSkydive enforces four deterministic backpressure laws ([`design.md`](../design.md) Section 4):
+
+<div align="center">
+  <img src="./assets/slow-action-backpressure-en.svg" width="100%" alt="Four Slow-Action and Stale-World Backpressure Laws" />
+</div>
+
+1. **Law A (In-flight pointer/typing & `#seq` ledger)**: `CdpTabController` runs a bounded single-actor serial queue (max `32` batches -> `queue_full`; conflicting command mid-`LiveTyping` -> `command_before_typing_completed`), while `HostSessionCoordinator` numbers executed lines monotonically (`#41 move 320,240`, `#42 click 320,240`) alongside `Round-trip time` so the model emits `idle` instead of double-clicking within 1 RTT.
+2. **Law B (Stale reference frame truncates entire batch)**: When any non-passive command hits `DisplayFrameFence` (`stale_input_context` or `missing_display_picture`), the actuator flushes the **entire remaining batch**, calls `releaseAllHeldInputs()`, and attaches a one-shot recovery warning onto the next outgoing frame header.
+3. **Law C (`inspect` single-flight & `450 ms` vision fallback)**: Re-entrant calls return `inspection_pending` immediately; exceeding the `450 ms` deadline returns `inspection_timeout` so the model falls back to live video frames without stalling the queue.
+4. **Law D (`confirm` freeze, `review_cancelled` & lag breaker)**: `confirm` freezes downstream commands until approved; pressing `Esc` or speaking an abort phrase emits `review_cancelled` and clears the batch tail; falling `> 15 s` behind live video trips `lag_circuit_breaker`.
+
 ---
 
 ## Next steps

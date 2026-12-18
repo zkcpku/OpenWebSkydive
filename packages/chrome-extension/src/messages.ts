@@ -158,6 +158,8 @@ export type BgToPanelEvent =
       batchSeq: number;
       completedLines: string[];
       skippedStaleCount: number;
+      truncatedReason?: import("@openskydive/protocol").BatchTruncationReason;
+      droppedCount?: number;
       heldModifiers: string[];
       cursor: Point2D;
       readyToStartMs: number;
@@ -168,6 +170,8 @@ export type BgToPanelEvent =
       type: "panel.inspectResult";
       diffMarkdown: string;
       nodeCount: number;
+      status?: import("@openskydive/protocol").InspectProbeStatus;
+      elapsedMs?: number;
       viewport?: { width: number; height: number };
       cssViewport?: { width: number; height: number };
     }

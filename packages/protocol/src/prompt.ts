@@ -1,10 +1,16 @@
 import type {
+  BatchTruncationReason,
+  ClientCapabilityFlags,
   CoordinateSpace,
   CursorSpeedPreset,
   DslCommand,
   PeekTabSummary,
   SpokenTaskState,
 } from "./events.js";
+
+/** Hard UTF-8 byte ceiling for the session application context block (`32 KiB`). */
+export const MAX_APPLICATION_CONTEXT_BYTES = 32_768;
+const APP_CTX_UTF8_ENCODER = new TextEncoder();
 
 /**
  * EBNF Grammar (`guided_grammar` / `XGrammar` compatible for vLLM & SGLang)
@@ -204,6 +210,7 @@ export interface PromptMetadataParams {
   openTabs?: PeekTabSummary[];
   windowId?: number;
   windowUsedPercent?: number;
+  recoveryNotice?: string;
 }
 
 /**
@@ -251,12 +258,14 @@ export function formatPromptMetadata(p: PromptMetadataParams): string {
   }
 
   lines.push("Confirmed commands:", confirmed);
+  if (p.recoveryNotice?.trim()) {
+    lines.push("", p.recoveryNotice.trim());
+  }
   return lines.join("\n");
 }
 
 /**
- * Exact causal recovery prompt injected after physical user input conflict (`NACK`),
- * aligned with Skydive `__cstring[7748]`.
+ * Exact causal recovery prompt injected after physical user input conflict (`NACK`).
  */
 export function buildNackRecoveryPrompt(
   scope: string,
@@ -272,6 +281,72 @@ export function buildNackRecoveryPrompt(
 }
 
 /**
+ * Causal recovery notice attached to the next frame/turn header when a command batch
+ * is truncated on the actuator (`stale_input_context`, `missing_display_picture`,
+ * `review_cancelled`, `command_before_typing_completed`, `queue_full`, or `lag_circuit_breaker`).
+ */
+export function buildBatchTruncationRecoveryPrompt(
+  reason: BatchTruncationReason,
+  opts?: { retiredFrameTs?: number; droppedCount?: number }
+): string {
+  const dropped = opts?.droppedCount !== undefined ? `; dropped=${opts.droppedCount}` : "";
+  const retired =
+    opts?.retiredFrameTs !== undefined ? `; retiredFrameTs=${opts.retiredFrameTs}` : "";
+  if (reason === "review_cancelled") {
+    return [
+      `Action review cancelled (reason=${reason}${dropped}).`,
+      `The confirmation gate was declined and the rest of the queued batch was cleared. All held keys, modifiers, and mouse buttons were released.`,
+      `Do not re-attempt the declined action unless the user explicitly asks again.`,
+    ].join("\n");
+  }
+  return [
+    `Skipped OpenSkydive command batch (reason=${reason}${retired}${dropped}).`,
+    `The rest of the affected reply was skipped. All held keys, modifiers, and mouse buttons were released.`,
+    `Earlier commands may already have taken effect. Use this fresh picture to decide what to do next. Do not repeat those actions blindly.`,
+  ].join("\n");
+}
+
+/**
+ * Assembles the 4-part Session Application Context (`design.md` §3.1) and enforces
+ * the `32,768`-byte UTF-8 ceiling so oversized custom instructions fail fast at bootstrap.
+ */
+export function buildSessionApplicationContext(opts: {
+  viewportWidth: number;
+  viewportHeight: number;
+  coordSpace: CoordinateSpace;
+  capabilities?: ClientCapabilityFlags;
+  vfsMemoryDigest?: string;
+  customInstructions?: string;
+}): string {
+  const caps = opts.capabilities ?? {};
+  const enabledTools: string[] = [];
+  if (caps.previews !== false) enabledTools.push("previews(begin/delta)");
+  if (caps.canvases !== false) enabledTools.push("canvases(platter,box,circle,arc,line,label)");
+  if (caps.ink !== false) enabledTools.push("ink(pen,pen2..7,bg,eraser,text1)");
+  if (caps.inspect !== false) enabledTools.push("inspect");
+
+  const blocks: string[] = [
+    `Active viewport (${opts.viewportWidth}x${opts.viewportHeight} px; coordSpace=${opts.coordSpace}).`,
+    `Enabled client capabilities: ${enabledTools.length > 0 ? enabledTools.join(", ") : "pointer_keyboard_only"}.`,
+  ];
+  if (opts.vfsMemoryDigest?.trim()) {
+    blocks.push(`Persistent VFS Memory:\n${opts.vfsMemoryDigest.trim()}`);
+  }
+  if (opts.customInstructions?.trim()) {
+    blocks.push(`User's custom instructions:\n${opts.customInstructions.trim()}`);
+  }
+
+  const joined = blocks.join("\n\n");
+  const byteLen = APP_CTX_UTF8_ENCODER.encode(joined).byteLength;
+  if (byteLen > MAX_APPLICATION_CONTEXT_BYTES) {
+    throw new Error(
+      `OpenSkydive application context exceeds the ${MAX_APPLICATION_CONTEXT_BYTES}-byte limit (${byteLen} bytes). Try shortening customInstructions.`
+    );
+  }
+  return joined;
+}
+
+/**
  * Builds the OpenWebSkydive System Prompt tightly constraining Omni multimodal models
  * to full-duplex co-speech behavior and the compact line-oriented DSL.
  */
@@ -281,6 +356,7 @@ export function buildSkydiveBrowserSystemPrompt(opts: {
   coordSpace: CoordinateSpace;
   cursorPreset?: CursorSpeedPreset;
   reasoningEffort?: "none" | "brief";
+  capabilities?: ClientCapabilityFlags;
   vfsMemoryDigest?: string;
   customInstructions?: string;
 }): string {
@@ -400,12 +476,15 @@ export function buildSkydiveBrowserSystemPrompt(opts: {
     `stop`,
   ];
 
-  if (opts.vfsMemoryDigest?.trim()) {
-    sections.push(``, `Persistent VFS Memory:`, opts.vfsMemoryDigest.trim());
-  }
-  if (opts.customInstructions?.trim()) {
-    sections.push(``, `User's custom instructions:`, opts.customInstructions.trim());
-  }
+  const appContext = buildSessionApplicationContext({
+    viewportWidth: opts.viewportWidth,
+    viewportHeight: opts.viewportHeight,
+    coordSpace: opts.coordSpace,
+    capabilities: opts.capabilities,
+    vfsMemoryDigest: opts.vfsMemoryDigest,
+    customInstructions: opts.customInstructions,
+  });
+  sections.push(``, appContext);
 
   return sections.join("\n");
 }

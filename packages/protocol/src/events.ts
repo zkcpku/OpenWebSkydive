@@ -219,6 +219,29 @@ export type CursorSpeedPreset = "deliberate" | "balanced" | "fast";
 export type ReasoningEffort = "none" | "brief";
 export type VisionScalePreset = "turbo" | "hd";
 
+export type BatchTruncationReason =
+  | "stale_input_context"
+  | "missing_display_picture"
+  | "review_cancelled"
+  | "queue_full"
+  | "command_before_typing_completed"
+  | "lag_circuit_breaker";
+
+export type InspectProbeStatus = "ok" | "inspection_pending" | "inspection_timeout";
+
+export interface ClientCapabilityFlags {
+  previews?: boolean;
+  canvases?: boolean;
+  ink?: boolean;
+  inspect?: boolean;
+  frameTelemetry?: boolean;
+}
+
+export interface VfsStateSnapshotPayload {
+  revision: number;
+  files: Array<{ path: string; content: string; revision: number }>;
+}
+
 export interface AVASTimingSnapshot {
   submitToAcceptedMs: number;
   acceptedToFirstActionMs: number;
@@ -254,6 +277,16 @@ export interface OmniSessionConfig {
   audioOutput?: boolean;
   strictGrammar?: boolean;
   customInstructions?: string;
+  /** Client-generated idempotency ID for initial task submission (`session.bootstrap`). */
+  submissionId?: string;
+  /** Milliseconds already elapsed before bootstrap completed, deducted from the first `sleep` command. */
+  elapsedCreditMs?: number;
+  /** Client capability switches negotiated once during `session.bootstrap`. */
+  capabilities?: ClientCapabilityFlags;
+  /** Full VFS state snapshot with optimistic `revision` for cold-start sync. */
+  stateSnapshot?: VfsStateSnapshotPayload;
+  /** Lightweight optimistic revision checkpoint for warm reconnect sync. */
+  stateCheckpoint?: { revision: number };
 }
 
 export type ClientToGatewayEvent =
@@ -310,6 +343,9 @@ export type ClientToGatewayEvent =
       cursor: Point2D;
       executionMs: number;
       sleepCreditSavedMs: number;
+      skippedStaleCount?: number;
+      truncatedReason?: BatchTruncationReason;
+      droppedCount?: number;
     }
   | {
       type: "computer.confirm.decision";
@@ -320,6 +356,8 @@ export type ClientToGatewayEvent =
       type: "tool.inspect.result";
       diffMarkdown: string;
       nodeCount: number;
+      status?: InspectProbeStatus;
+      elapsedMs?: number;
       viewport?: { width: number; height: number };
       cssViewport?: { width: number; height: number };
     }

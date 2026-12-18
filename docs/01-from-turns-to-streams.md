@@ -145,6 +145,18 @@ isQuiescent(parserHasPendingLine: boolean): boolean {
 
 ---
 
+## 1.6 传输结构：1 次建连握手 + 三路解耦微循环
+
+在工程落地上，全双工会话按 [`design.md`](../design.md) 第二节拆成「一次性建连握手（`session.bootstrap`）」与「运行期三路解耦流」：
+
+1. **建连瞬间（仅 1 次）**：一次性提交模型档位（`reasoningEffort`）、幂等请求号 `submissionId`、建连前已流逝等待抵扣 `elapsedCreditMs`、客户端能力位（`previews / canvases / ink / inspect / frameTelemetry`）、`32 KiB` 以内的本机环境说明书与乐观锁 `VFS` 快照（`stateSnapshot`），响应只返回会话标识，不夹带模型输出。
+2. **运行期三路解耦**：
+   - **感知路**：视频帧（带 `captureTs` 与 `tabGeneration`）和语音子句独立持续上送，真实画面本身充当动作后的视觉结果；
+   - **动作路**：键鼠与画笔指令按 `begin -> delta -> ready / cancelled` 流式下发；纯内存工具（`task`、`vfs`、`context`、`history`）直接在 `HostSessionCoordinator` 内存就地闭合，不绕行客户端往返；
+   - **轻量回执路**：`computer.command.results` 只回报 `#序号` 完成列表、最新光标坐标、长按修饰键和批次截断原因（`truncatedReason`），**绝不捆绑截图**，避免阻塞控制通道与重复消耗视觉 Token。
+
+---
+
 ## 练习与参考答案
 
 ### 练习 1：选对投递方式

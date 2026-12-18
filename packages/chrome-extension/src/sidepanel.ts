@@ -720,9 +720,25 @@ function handleBgEvent(evt: BgToPanelEvent): void {
       break;
     }
     case "panel.inspectResult": {
-      recordTrace("ax.inspect", { nodeCount: evt.nodeCount, preview: evt.diffMarkdown.slice(0, 240) });
-      appendChatLog("inspect", `(${evt.nodeCount} nodes)\n${evt.diffMarkdown}`);
-      runtime?.onInspectResult(evt.diffMarkdown, evt.nodeCount, evt.viewport, evt.cssViewport);
+      recordTrace("ax.inspect", {
+        nodeCount: evt.nodeCount,
+        status: evt.status ?? "ok",
+        preview: evt.diffMarkdown.slice(0, 240),
+      });
+      appendChatLog(
+        "inspect",
+        evt.status && evt.status !== "ok"
+          ? `[${evt.status}] ${evt.diffMarkdown}`
+          : `(${evt.nodeCount} nodes)\n${evt.diffMarkdown}`
+      );
+      runtime?.onInspectResult(
+        evt.diffMarkdown,
+        evt.nodeCount,
+        evt.viewport,
+        evt.cssViewport,
+        evt.status,
+        evt.elapsedMs
+      );
       break;
     }
     case "panel.humanNack": {

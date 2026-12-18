@@ -153,6 +153,7 @@ export class SkydiveGatewaySession {
         await this.adapter?.close();
         this.config = evt.config;
         this.host.resetSessionClock();
+        this.host.applyBootstrapState(evt.config);
         const coordSpace = evt.config.coordSpace ?? "pixel";
 
         this.host.reconfigure({
@@ -166,18 +167,19 @@ export class SkydiveGatewaySession {
           baseFlags: this.hostOpts.flags,
         });
 
-        const systemPrompt = this.host.kernel.buildSystemPrompt({
-          viewportWidth: evt.config.viewportWidth,
-          viewportHeight: evt.config.viewportHeight,
-          coordSpace,
-          cursorPreset: evt.config.cursorPreset,
-          reasoningEffort: evt.config.reasoningEffort,
-          customInstructions: evt.config.customInstructions,
-        });
-
-        const ebnfGrammar = this.host.kernel.buildEbnfGrammar();
-        this.adapter = this.createAdapter(evt.config.provider);
         try {
+          const systemPrompt = this.host.kernel.buildSystemPrompt({
+            viewportWidth: evt.config.viewportWidth,
+            viewportHeight: evt.config.viewportHeight,
+            coordSpace,
+            cursorPreset: evt.config.cursorPreset,
+            reasoningEffort: evt.config.reasoningEffort,
+            capabilities: evt.config.capabilities,
+            customInstructions: evt.config.customInstructions,
+          });
+
+          const ebnfGrammar = this.host.kernel.buildEbnfGrammar();
+          this.adapter = this.createAdapter(evt.config.provider);
           const info = await this.adapter.connect(
             evt.config,
             systemPrompt,
@@ -305,6 +307,8 @@ export class SkydiveGatewaySession {
           break;
         }
         this.host.handleInspectResult(evt.diffMarkdown, evt.nodeCount, evt.viewport, {
+          status: evt.status,
+          elapsedMs: evt.elapsedMs,
           defaultViewport: this.config
             ? { width: this.config.viewportWidth, height: this.config.viewportHeight }
             : undefined,

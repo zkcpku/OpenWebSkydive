@@ -86,7 +86,7 @@ bus.on("action", (impulse, ctx) => {
 ```
 
 1. **Zero stream stall**: The gateway and model stream never pause.
-2. **UI-anchored veto window**: Chrome renders a 4-second countdown ring at `(820, 740)` while microphone and keyboard stay live; saying *"No"* or pressing `Esc` bumps `epoch++` and cancels the ring.
+2. **UI-anchored veto window & `review_cancelled` tail flush**: Chrome renders a 4-second countdown ring at `(820, 740)` and freezes downstream commands in the serial queue while microphone and keyboard stay live; saying *"No"* or pressing `Esc` dismisses the ring, releases held inputs, flushes all remaining commands in that batch, and reports `truncatedReason: "review_cancelled"` ([`design.md`](../design.md) Law D).
 3. **[Built-in] Automatic `execute` skip on kind swap**: When `rewrite` changes a custom verb's action discriminator (for example `run rm -rf /tmp/x` rewritten to `confirm_cmd`), [`DuplexKernelEngine`](../packages/duplex-core/src/kernel.ts) automatically skips `run.execute` so the destructive side effect never fires behind the confirmation UI.
 
 [`coPilotGuideExtension`](../packages/protocol/src/duplex-extensions.ts) (`pi` `plan-mode` counterpart) uses the same mechanism: `/guide on` rewrites every `click X,Y` into an amber `circle X,Y,26 #f59e0b` highlight so the human stays in control of the mouse.

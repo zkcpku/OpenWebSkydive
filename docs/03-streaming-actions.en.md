@@ -57,6 +57,8 @@ stateDiagram-v2
 3. **`op: "ready"` (guarded commit)**: On `\n` (or `flush`), the parsed action enters `bus.on("action")` before dispatching to the browser or `verb.execute`.
 4. **`op: "cancelled"` (clean rollback)**: Mid-line preemption emits `cancelled` with the same `id` so the UI retracts any preview cursor.
 
+On the browser side ([`cdp-controller.ts`](../packages/chrome-extension/src/cdp-controller.ts)), `CdpTabController` enforces [`design.md`](../design.md) Law A via a bounded single-actor serial queue (max `32` batches -> `queue_full`; conflicting command mid-`LiveTyping` -> `command_before_typing_completed`), paired with `Round-trip time` and monotonic `#seq` entries in `Confirmed commands` (`#41 move 320,240`, `#42 click 320,240`) so the model never double-clicks while a glide is still in flight.
+
 ---
 
 ## 3.4 Three chunk-boundary hazards in production streams
