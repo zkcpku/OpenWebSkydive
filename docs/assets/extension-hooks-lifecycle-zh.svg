@@ -61,7 +61,7 @@
   <rect x="724" y="108" width="314" height="54" rx="5" class="chip" />
   <text x="736" y="126" class="lbl">异步预演录制 + /reload 热重载切换</text>
   <text x="736" y="143" class="mono-g">async(bus) → &lt;0.05ms 同步挂载 | generation++</text>
-  <text x="736" y="156" class="desc">LIFO onDispose 清理 · appendEntry 本地状态恢复</text>
+  <text x="736" y="156" class="desc">LIFO on("dispose") 清理 · appendEntry 本地状态恢复</text>
 
   <!-- MIDDLE BAND: Real-Time Event Bus -->
   <rect x="24" y="192" width="1032" height="252" rx="8" class="band-bus" />
@@ -107,7 +107,7 @@
   <rect x="822" y="350" width="216" height="78" rx="6" class="node-act" />
   <text x="834" y="370" class="lbl">流式行指令解析器</text>
   <text x="834" y="388" class="mono">begin → delta → ready</text>
-  <text x="834" y="404" class="desc">0.22–0.43 µs/行 · \n 前预移光标</text>
+  <text x="834" y="404" class="desc">0.22~0.43 µs/行 · \n 前预移光标</text>
   <text x="834" y="419" class="desc">preempt 立即作废未完成半行</text>
 
   <line x1="822" y1="389" x2="794" y2="389" stroke="#58a6ff" stroke-width="1.5" marker-end="url(#ab)" />

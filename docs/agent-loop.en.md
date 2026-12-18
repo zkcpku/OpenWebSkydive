@@ -342,6 +342,6 @@ An isomorphic `HostSessionCoordinator` powers both `omni-gateway` (WS server, CL
 ## Next steps
 
 - **Repository map for agents & contributors**: [`AGENTS.md`](../AGENTS.md)
-- **Five-chapter deep dive**: [Full-Duplex Agent Handbook](./README.en.md) ([01. Loop & Five Primitives](./01-from-turns-to-streams.md) · [02. Observation & Context](./02-observation-and-context.md) · [03. Streaming Line DSL](./03-streaming-actions.md) · [04. Extension System](./04-extensions.md) · [05. Observability & Evaluation](./05-observability-and-eval.md))
+- **Five-chapter deep dive**: [Full-Duplex Agent Handbook](./README.en.md) ([01. Loop & Five Primitives](./01-from-turns-to-streams.en.md) · [02. Observation & Context](./02-observation-and-context.en.md) · [03. Streaming Line DSL](./03-streaming-actions.en.md) · [04. Extension System](./04-extensions.en.md) · [05. Observability & Evaluation](./05-observability-and-eval.en.md))
 - **Architectural invariants & anti-patterns**: [`design.md`](../design.md)
 - **Microkernel package reference**: [`packages/duplex-core/README.md`](../packages/duplex-core/README.md)

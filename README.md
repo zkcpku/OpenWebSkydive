@@ -6,7 +6,7 @@
 
 [![CI](https://github.com/zkcpku/OpenWebSkydive/actions/workflows/ci.yml/badge.svg)](https://github.com/zkcpku/OpenWebSkydive/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](./LICENSE)
-[![Local Model](https://img.shields.io/badge/Local_Model-Qwen_4B_(~3.2GB)-10b981.svg)](#一键本地启动)
+[![Local Model](https://img.shields.io/badge/Local_Model-Qwen_4B_(~3.2GB)-10b981.svg)](./scripts/run-local.sh)
 [![Node](https://img.shields.io/badge/Node.js-%3E%3D20-339933.svg)](./package.json)
 [![Chrome MV3](https://img.shields.io/badge/Chrome-Manifest_V3-4285F4.svg)](./packages/chrome-extension/manifest.json)
 
@@ -92,7 +92,7 @@ vllm serve Qwen/Qwen3-VL-4B-Instruct --port 8099
 
 | 维度 | OpenAI Skydive | 自建云端 Realtime API | OpenWebSkydive（本地默认配置） |
 | :--- | :--- | :--- | :--- |
-| **月度 API / 订阅成本** | `$100 / 月`（Pro 100）或 `$200 / 月`（Pro 200）；Fastest 档需 `$500 / 月` | 约 `$40–$80 / 月`（按日均 1–2 小时流式音频+截图估算） | **`$0 / 月` API 费用**（MIT 开源，使用本机已有算力） |
+| **月度 API / 订阅成本** | `$100 / 月`（Pro 100）或 `$200 / 月`（Pro 200）；Fastest 档需 `$500 / 月` | 约 `$40~$80 / 月`（按日均 `1~2` 小时流式音频+截图估算） | **`$0 / 月` API 费用**（MIT 开源，使用本机已有算力） |
 | **后台监听消耗机制** | 麦克风开启监听期间不说话也会计入周配额；超额按 `50–500 credits/分钟` 计费 | 持续上传音频分片与页面帧，按 Token 计费 | 仅在检测到有效语音子句时触发本地 GPU 推理，静音期无负载 |
 | **本机资源占用** | 桌面客户端轻量（云端推理） | 浏览器插件轻量（云端推理） | 4-bit 量化权重 + 视觉缓存共占约 **`3.2 GB` 统一内存** |
 | **系统与隐私边界** | 仅支持 macOS 26+；语音与屏幕上传云端 | 跨平台；语音与网页画面上传第三方接口 | 支持 macOS / Windows / Linux Chrome 内核；网页与 Cookie 留在本地 |
@@ -126,11 +126,11 @@ vllm serve Qwen/Qwen3-VL-4B-Instruct --port 8099
 
 参照 `pi-mono` 将通用内核与具体产品分离的做法，本项目将浏览器 **`DuplexAgent`** 构建在零第三方依赖的通用微内核 **`@openskydive/duplex-core`**（`packages/duplex-core/src/{types,stream-parser,kernel,bus,spans}.ts`）之上。单页循环机制与 API 对照见 **[《全双工 Agent 循环工作原理》](./docs/agent-loop.md)**（[English](./docs/agent-loop.en.md)），架构红线与反模式清单见 **[`design.md`](./design.md)**，五章渐进式教学拆解见 **[《全双工 Agent 设计手册》](./docs/README.md)**（[English](./docs/README.en.md)）：
 
-- **[第一章　从回合制到全双工：循环与五个原语](./docs/01-from-turns-to-streams.md)**（唤醒、安全点、取消、抢占、快慢分离；`coSpeak` / `steer` / `followUp` 三种运行期输入）
-- **[第二章　观察空间与上下文：盯屏、坐标与窗口](./docs/02-observation-and-context.md)**（静态帧去重、`norm1000` 坐标换算、画面过期围栏 `DisplayFrameFence`、密码页遮蔽与不堵流压缩 `/compact`）
-- **[第三章　动作空间：从 JSON 工具调用到流式行指令](./docs/03-streaming-actions.md)**（单行指令省 `75%` Token、换行前 `begin` 光标预移与 `delta` 逐字上屏、按需激活 `setActiveVerbs`）
-- **[第四章　扩展系统：把规则与新动词装进流里](./docs/04-extensions.md)**（统一插座 `bus.on(event, handler)`、结账点击改写为 `confirm 4000` 倒计时环、`registerVerb`、`.ts` 热重载）
-- **[第五章　可观测性与评估：查世界，不听汇报](./docs/05-observability-and-eval.md)**（按 `epoch` 串联 `DuplexSpanRecord`、浏览器物理回执 `motor_ack`、跨领域复用与真实 DOM 验收）
+- **[第一章 · 从回合制到全双工：循环与五个原语](./docs/01-from-turns-to-streams.md)**（唤醒、安全点、取消、抢占、快慢分离；`coSpeak` / `steer` / `followUp` 三种运行期输入）
+- **[第二章 · 观察空间与上下文：盯屏、坐标与窗口](./docs/02-observation-and-context.md)**（静态帧去重、`norm1000` 坐标换算、画面过期围栏 `DisplayFrameFence`、密码页遮蔽与不堵流压缩 `/compact`）
+- **[第三章 · 动作空间：从 JSON 工具调用到流式行指令](./docs/03-streaming-actions.md)**（单行指令省 `75%` Token、换行前 `begin` 光标预移与 `delta` 逐字上屏、按需激活 `setActiveVerbs`）
+- **[第四章 · 扩展系统：把规则与新动词装进流里](./docs/04-extensions.md)**（统一插座 `bus.on(event, handler)`、结账点击改写为 `confirm 4000` 倒计时环、`registerVerb`、`.ts` 热重载）
+- **[第五章 · 可观测性与评估：查世界，不听汇报](./docs/05-observability-and-eval.md)**（按 `epoch` 串联 `DuplexSpanRecord`、浏览器物理回执 `motor_ack`、跨领域复用与真实 DOM 验收）
 - 随手查阅：**[循环工作原理速查](./docs/agent-loop.md)** · **[术语表](./docs/GLOSSARY.md)** · **[源码导读](./docs/SOURCES.md)**
 
 | 工程维度 | 阶段切面循环（如 Claude Agent SDK） | 单向事件流（如 `pi-mono`） | 全双工双流总线（`OpenWebSkydive`） |
@@ -219,8 +219,8 @@ pnpm bench:co-speech # 8.45 秒真实语音流驱动本地模型「边说边填�
 | **单子句 GPU 首包 (TTFT)** | `339.0 – 864.3 ms`（整句结束后） | **`158.1 – 398.3 ms`**（说话期间已预热 KV） | `341.0 – 756.7 ms` |
 | **首字符写入输入框时刻** | `9,854 ms`（语音结束后 `+1.4s`） | **`3,749 ms`（整句说完前 `-4.7s` 已开始输入）** | `4,120 ms`（提前 `-4.3s`） |
 | **语音结束至表单提交完成等待** | `1,946 – 3,016 ms` | **`573 ms`（`0.57 秒`）** | `880 ms`（`0.88 秒`） |
-| **MV3 标准评测 (`pnpm eval`)** | — | **`6 / 6 (100%)`** | **`6 / 6 (100%)`** |
-| **门户探索与标注评测 (`pnpm eval:hupu`)** | — | **`12 / 12 (100%)`** | **`12 / 12 (100%)`** |
+| **MV3 标准评测 (`pnpm eval`)** | `N/A` | **`6 / 6 (100%)`** | **`6 / 6 (100%)`** |
+| **门户探索与标注评测 (`pnpm eval:hupu`)** | `N/A` | **`12 / 12 (100%)`** | **`12 / 12 (100%)`** |
 
 ---
 

@@ -7,14 +7,26 @@
  * Demonstrates:
  *   1. `bus.registerFlag("flight-log", ...)` (`pi.registerFlag` counterpart)
  *   2. `bus.tap("*", ...)` wildcard side-channel observer (`0 ms` backpressure on `S_out(t)`)
- *   3. `bus.registerCommand("flight", ...)` interactive ring-buffer inspector
+ *   3. `bus.registerCommand("flight", ...)` & `bus.registerCommand("perfetto", ...)` live telemetry & 4-track Perfetto exporter
  *   4. `bus.on("dispose", ...)` LIFO teardown flushing queued async JSONL writes cleanly on `/reload`
  */
 
 import fs from "node:fs/promises";
-import { defineDuplexExtension } from "@openskydive/protocol";
+import {
+  causalSpanExtension,
+  defineDuplexExtension,
+  formatPerfettoTraceJson,
+} from "@openskydive/protocol";
 
 export default defineDuplexExtension((bus) => {
+  const spanRing = [];
+  causalSpanExtension({
+    onSpan: (span) => {
+      spanRing.push(span);
+      if (spanRing.length > 256) spanRing.shift();
+    },
+  })(bus);
+
   bus.name("user:flight-recorder-tap");
   bus.registerFlag("flight-log", {
     description: "Optional JSONL output file path for zero-backpressure flight telemetry",
@@ -107,6 +119,21 @@ export default defineDuplexExtension((bus) => {
       return tail.length > 0
         ? `FlightRecorder (${ring.length} total):\n${tail.join("\n")}`
         : "FlightRecorder: 0 events recorded";
+    },
+  });
+
+  bus.registerCommand("perfetto", {
+    description: "Export collected causal spans as 4-track Perfetto JSON (/perfetto [output_path])",
+    handler: async (args) => {
+      const json = formatPerfettoTraceJson(spanRing, {
+        processName: "OpenWebSkydive FlightRecorder",
+      });
+      const outPath = String(args ?? "").trim();
+      if (outPath) {
+        await fs.writeFile(outPath, json, "utf8");
+        return `Exported ${spanRing.length} causal spans to ${outPath} (open in https://ui.perfetto.dev)`;
+      }
+      return json;
     },
   });
 

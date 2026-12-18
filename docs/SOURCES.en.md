@@ -1,0 +1,37 @@
+# Source Guide
+
+[简体中文](./SOURCES.md) | **English**
+
+Use this index to jump directly from any concept in the handbook to its implementation file and automated test suite.
+
+## Four-Package Layout
+
+Inspired by `pi-mono`'s separation between `@mariozechner/pi-agent-core` and `@mariozechner/pi-coding-agent`, OpenWebSkydive splits the stack into four packages:
+
+1. **`packages/duplex-core/`**: Zero-dependency, domain-agnostic full-duplex microkernel (`epoch`, `coSpeak` / `steer` / `followUp`, character-code line parser, unified `bus.on(...)` sockets, `DuplexSpanRecord`, and `formatPerfettoTraceJson`).
+2. **`packages/protocol/`**: Isomorphic browser protocol (`DuplexAgent`, `HostSessionCoordinator`, 34 built-in DSL commands, `norm1000` math, `DisplayFrameFence`, `VFS`, `ContextWindowLedger`, and built-in extensions).
+3. **`packages/omni-gateway/`**: WebSocket / HTTP gateway (`GET /api/traces/perfetto`), zero-temp-file `.ts` / `.mjs` extension loader, provider adapters (local MLX, vLLM-Omni, Gemini Live, DashScope Qwen-Omni), SDK, YAML runner, and MCP server.
+4. **`packages/chrome-extension/`**: Chrome Manifest V3 sidepanel and content scripts (CDP screencast, 9-step AXTree pruner, dual-cursor flight, LiveTyping, click-through Shadow DOM overlays, and `confirm` countdown ring).
+
+## Jump by Mechanism
+
+| Mechanism | Implementation entrypoint | Test suite | Handbook chapter |
+| :--- | :--- | :--- | :--- |
+| **`epoch`, `generation` & delivery triad (`coSpeak` / `steer` / `followUp`)** | [`packages/duplex-core/src/kernel.ts`](../packages/duplex-core/src/kernel.ts) (`advanceEpoch`, `deliverIntent`, `drainFollowUps`) | [`packages/duplex-core/test/duplex-core.test.ts`](../packages/duplex-core/test/duplex-core.test.ts) | [Chapter 1](./01-from-turns-to-streams.en.md) |
+| **Domain-agnostic `DuplexBus` & cross-domain reuse** | [`packages/duplex-core/src/bus.ts`](../packages/duplex-core/src/bus.ts) | [`packages/duplex-core/test/duplex-core.test.ts`](../packages/duplex-core/test/duplex-core.test.ts) | [Chapter 1](./01-from-turns-to-streams.en.md), [Agent Loop](./agent-loop.en.md) |
+| **Isomorphic `HostSessionCoordinator` & compensatory UI grounding toggle** | [`packages/protocol/src/host-session.ts`](../packages/protocol/src/host-session.ts), [`packages/protocol/src/duplex-extensions.ts`](../packages/protocol/src/duplex-extensions.ts) (`uiGroundingScaffoldExtension`) | [`packages/protocol/test/duplex-agent.test.ts`](../packages/protocol/test/duplex-agent.test.ts) | [Agent Loop](./agent-loop.en.md) |
+| **`200 ms` clause detector & spoken abort matching** | [`packages/protocol/src/co-speech.ts`](../packages/protocol/src/co-speech.ts) (`CoSpeechClauseDetector`, `isSemanticAbortUtterance`) | [`packages/protocol/test/protocol.test.ts`](../packages/protocol/test/protocol.test.ts) | [Chapter 1](./01-from-turns-to-streams.en.md) |
+| **FNV-1a static-frame dedupe & `DisplayFrameFence`** | [`packages/protocol/src/timing.ts`](../packages/protocol/src/timing.ts), [`packages/protocol/src/fence.ts`](../packages/protocol/src/fence.ts) | [`packages/protocol/test/protocol.test.ts`](../packages/protocol/test/protocol.test.ts) | [Chapter 2](./02-observation-and-context.en.md) |
+| **9-step AXTree pruner & homophone alignment** | [`packages/protocol/src/ax-pruner.ts`](../packages/protocol/src/ax-pruner.ts), [`packages/protocol/src/co-speech.ts`](../packages/protocol/src/co-speech.ts) | [`packages/chrome-extension/test/`](../packages/chrome-extension/test/) | [Chapter 2](./02-observation-and-context.en.md) |
+| **Password/incognito shield `vaultShieldExtension`** | [`packages/protocol/src/prompt.ts`](../packages/protocol/src/prompt.ts) (`checkForbiddenTarget`), [`packages/protocol/src/duplex-extensions.ts`](../packages/protocol/src/duplex-extensions.ts) | [`packages/protocol/test/duplex-agent.test.ts`](../packages/protocol/test/duplex-agent.test.ts) | [Chapter 2](./02-observation-and-context.en.md) |
+| **In-session `VFS` & non-blocking `/compact`** | [`packages/protocol/src/vfs.ts`](../packages/protocol/src/vfs.ts), [`packages/protocol/src/context-window.ts`](../packages/protocol/src/context-window.ts) | [`packages/protocol/test/protocol.test.ts`](../packages/protocol/test/protocol.test.ts) | [Chapter 2](./02-observation-and-context.en.md) |
+| **Character-code stream parser (`<think>`, `CRLF`, UTF-16, `begin/delta/ready/cancelled`)** | [`packages/duplex-core/src/stream-parser.ts`](../packages/duplex-core/src/stream-parser.ts), [`packages/protocol/src/dsl.ts`](../packages/protocol/src/dsl.ts) | [`packages/duplex-core/test/duplex-core.test.ts`](../packages/duplex-core/test/duplex-core.test.ts) | [Chapter 3](./03-streaming-actions.en.md) |
+| **34 built-in verbs, prompt builder & scoped EBNF** | [`packages/protocol/src/dsl.ts`](../packages/protocol/src/dsl.ts), [`packages/protocol/src/prompt.ts`](../packages/protocol/src/prompt.ts) | [`packages/protocol/test/protocol.test.ts`](../packages/protocol/test/protocol.test.ts) | [Chapter 3](./03-streaming-actions.en.md) |
+| **Unified `bus.on(...)` sockets, action rewrite & `registerVerb`** | [`packages/duplex-core/src/types.ts`](../packages/duplex-core/src/types.ts), [`packages/protocol/src/duplex-agent.ts`](../packages/protocol/src/duplex-agent.ts) | [`packages/duplex-core/test/duplex-core.test.ts`](../packages/duplex-core/test/duplex-core.test.ts) | [Chapter 4](./04-extensions.en.md) |
+| **Discovery precedence, `.ts`/`.mjs` virtual loader & `/reload`** | [`packages/omni-gateway/src/extension-loader.ts`](../packages/omni-gateway/src/extension-loader.ts) | [`packages/omni-gateway/test/gateway.test.ts`](../packages/omni-gateway/test/gateway.test.ts) | [Chapter 4](./04-extensions.en.md) |
+| **Four runnable single-file extension examples** | [`examples/extensions/pin-compare-extension.mjs`](../examples/extensions/pin-compare-extension.mjs), [`deferred-verbs-extension.ts`](../examples/extensions/deferred-verbs-extension.ts), [`guide-mode-extension.mjs`](../examples/extensions/guide-mode-extension.mjs), [`flight-recorder-extension.mjs`](../examples/extensions/flight-recorder-extension.mjs) | [`packages/omni-gateway/test/gateway.test.ts`](../packages/omni-gateway/test/gateway.test.ts) | [Chapter 4](./04-extensions.en.md) |
+| **`epoch`-grouped `DuplexSpanRecord`, Perfetto export & `motor_ack`** | [`packages/duplex-core/src/spans.ts`](../packages/duplex-core/src/spans.ts) (`formatPerfettoTraceJson`), [`packages/protocol/src/duplex-extensions.ts`](../packages/protocol/src/duplex-extensions.ts) (`causalSpanExtension`) | [`packages/duplex-core/test/duplex-core.test.ts`](../packages/duplex-core/test/duplex-core.test.ts), [`packages/omni-gateway/test/gateway.test.ts`](../packages/omni-gateway/test/gateway.test.ts) | [Chapter 5](./05-observability-and-eval.en.md), [Agent Loop](./agent-loop.en.md) |
+| **Repository map `AGENTS.md` & invariants `design.md`** | [`AGENTS.md`](../AGENTS.md), [`design.md`](../design.md) | [`packages/protocol/test/duplex-agent.test.ts`](../packages/protocol/test/duplex-agent.test.ts) | [Agent Loop](./agent-loop.en.md) |
+| **Chromium MV3 external DOM evaluation suites** | [`benchmarks/run-eval.mjs`](../benchmarks/run-eval.mjs), [`benchmarks/hupu-explore-eval.mjs`](../benchmarks/hupu-explore-eval.mjs), [`benchmarks/duplex-extension-live-eval.mjs`](../benchmarks/duplex-extension-live-eval.mjs) | `pnpm eval:fast`, `pnpm eval:hupu`, `pnpm eval:duplex-live` | [Chapter 5](./05-observability-and-eval.en.md) |
+
+[Back to Index](./README.en.md)

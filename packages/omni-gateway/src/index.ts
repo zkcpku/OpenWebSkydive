@@ -2,6 +2,7 @@ import http from "node:http";
 import { WebSocketServer } from "ws";
 import {
   DuplexAgent,
+  causalSpanExtension,
   coPilotGuideExtension,
   formatPerfettoTraceJson,
   type AVASTimingSnapshot,
@@ -10,6 +11,7 @@ import {
   type DuplexExtension,
   type DuplexExtensionAPI,
   type DuplexFlagValue,
+  type DuplexSpanRecord,
 } from "@openskydive/protocol";
 import { loadDuplexExtensions, type ExtensionLoadError } from "./extension-loader.js";
 import type { OmniProviderFactory } from "./providers/types.js";
@@ -85,6 +87,8 @@ export interface GatewayServerHandle {
   setActiveVerbs: (verbs: readonly string[] | null, sessionId?: string) => DuplexDiagnostics;
   setFlag: (name: string, value: DuplexFlagValue, sessionId?: string) => DuplexDiagnostics;
   getDiagnostics: (sessionId?: string) => DuplexDiagnostics;
+  getSpans: (sessionId?: string) => readonly DuplexSpanRecord[];
+  exportPerfettoTraceJson: (sessionId?: string) => string;
   listSessions: () => BridgeSessionSummary[];
   dispatchDsl: (dslScript: string, sessionId?: string) => { sessionId: string; readyCount: number };
   dispatchDslAndWait: (
@@ -203,9 +207,16 @@ export async function startOmniGatewayServer(
     ...(options.extensions ?? []),
     ...initialLoaded.extensions,
   ];
+  const headlessSpans: DuplexSpanRecord[] = [];
+  const headlessSpanTap = causalSpanExtension({
+    onSpan: (span) => {
+      headlessSpans.push(span);
+      if (headlessSpans.length > 512) headlessSpans.shift();
+    },
+  });
   const headlessKernel = new DuplexAgent({
     flags: activeFlags,
-    extensions: [coPilotGuideExtension(), ...activeExtensions],
+    extensions: [coPilotGuideExtension(), headlessSpanTap, ...activeExtensions],
     extensionHostBindings,
   });
 
@@ -223,7 +234,7 @@ export async function startOmniGatewayServer(
       ...reloaded.extensions,
     ];
     extensionProviders.clear();
-    headlessKernel.reloadExtensions([coPilotGuideExtension(), ...activeExtensions]);
+    headlessKernel.reloadExtensions([coPilotGuideExtension(), headlessSpanTap, ...activeExtensions]);
     for (const session of sessions.values()) {
       session.reloadExtensions(activeExtensions);
     }
@@ -460,7 +471,7 @@ export async function startOmniGatewayServer(
           const explicitSessionId = reqUrl.searchParams.get("sessionId") ?? undefined;
           const hasTarget = Boolean(explicitSessionId) || sessions.size > 0;
           const target = hasTarget ? resolveSession(explicitSessionId) : null;
-          const spans = target ? target.getSpans() : [];
+          const spans = target ? target.getSpans() : [...headlessSpans];
           sendJson(res, 200, {
             ok: true,
             sessionId: target ? target.id : "headless",
@@ -476,7 +487,9 @@ export async function startOmniGatewayServer(
           const target = hasTarget ? resolveSession(explicitSessionId) : null;
           const rawJson = target
             ? target.exportPerfettoTraceJson()
-            : formatPerfettoTraceJson([], { processName: "OpenWebSkydive Gateway (idle)" });
+            : formatPerfettoTraceJson(headlessSpans, {
+                processName: "OpenWebSkydive Gateway (headless)",
+              });
           res.writeHead(200, {
             "Content-Type": "application/json; charset=utf-8",
             "Access-Control-Allow-Origin": "*",
@@ -593,6 +606,20 @@ export async function startOmniGatewayServer(
         return resolveSession(sessionId).getDiagnostics();
       }
       return headlessKernel.diagnostics();
+    },
+    getSpans: (sessionId?: string) => {
+      if (sessionId || sessions.size > 0) {
+        return resolveSession(sessionId).getSpans();
+      }
+      return [...headlessSpans];
+    },
+    exportPerfettoTraceJson: (sessionId?: string) => {
+      if (sessionId || sessions.size > 0) {
+        return resolveSession(sessionId).exportPerfettoTraceJson();
+      }
+      return formatPerfettoTraceJson(headlessSpans, {
+        processName: "OpenWebSkydive Gateway (headless)",
+      });
     },
     listSessions: () => Array.from(sessions.values()).map((s) => s.getSummary()),
     dispatchDsl: (dslScript: string, sessionId?: string) => {

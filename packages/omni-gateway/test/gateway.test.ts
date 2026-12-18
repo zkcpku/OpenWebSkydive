@@ -748,9 +748,23 @@ test("Examples gallery: composes pin-compare, domain-reflex, flight-recorder, an
     "Flight recorder tap captured checkout click -> confirm transmutation asynchronously"
   );
 
-  // 4. Slash commands (`/pins` & `/guide on` — Full-Duplex counterpart to `pi` `plan-mode`)
+  // 4. Slash commands (`/pins`, `/perfetto` & `/guide on` — Full-Duplex counterpart to `pi` `plan-mode`)
   const pinsOut = await kernel.executeCommand("/pins");
   assert.match(pinsOut.output ?? "", /Studio Display/);
+
+  const perfettoOut = await kernel.executeCommand("/perfetto");
+  assert.equal(perfettoOut.handled, true);
+  const perfettoParsed = JSON.parse(perfettoOut.output ?? "{}");
+  assert.ok(
+    Array.isArray(perfettoParsed.traceEvents) &&
+      perfettoParsed.traceEvents.some(
+        (e: any) =>
+          e.ph === "X" &&
+          e.name === "duplex.impulse" &&
+          e.args?.rewrittenFrom === "click"
+      ),
+    "Flight recorder /perfetto exports 4-track Perfetto JSON including rewritten click impulse"
+  );
 
   kernel.ingestPercept({
     kind: "frame",
@@ -1816,6 +1830,35 @@ test("OmniGateway unified onPreempt transport bridge (spoken semantic barge-in +
       });
       const fuParsed = JSON.parse((mcpFu?.result as any).content[0].text);
       assert.equal(fuParsed.mode, "follow-up");
+
+      const mcpSpans = await handleMcpJsonRpcRequest(bridgeAgent, {
+        jsonrpc: "2.0",
+        id: 77,
+        method: "tools/call",
+        params: {
+          name: "openskydive_extensions",
+          arguments: { action: "spans" },
+        },
+      });
+      const spansParsed = JSON.parse((mcpSpans?.result as any).content[0].text);
+      assert.equal(spansParsed.ok, true);
+      assert.ok(spansParsed.count >= 2, "MCP spans action returns causal spans from headless kernel");
+
+      const mcpPerfetto = await handleMcpJsonRpcRequest(bridgeAgent, {
+        jsonrpc: "2.0",
+        id: 78,
+        method: "tools/call",
+        params: {
+          name: "openskydive_extensions",
+          arguments: { action: "perfetto" },
+        },
+      });
+      const perfettoParsed = JSON.parse((mcpPerfetto?.result as any).content[0].text);
+      assert.ok(
+        Array.isArray(perfettoParsed.traceEvents) &&
+          perfettoParsed.traceEvents.some((e: any) => e.ph === "i" && String(e.name).startsWith("epoch++ ->")),
+        "MCP perfetto action exports 4-track Perfetto JSON with epoch++ marker"
+      );
     } finally {
       await bridgeAgent.destroy();
     }

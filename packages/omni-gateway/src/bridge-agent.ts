@@ -2,6 +2,7 @@ import type {
   DuplexDiagnostics,
   DuplexExtension,
   DuplexFlagValue,
+  DuplexSpanRecord,
 } from "@openskydive/protocol";
 import {
   startOmniGatewayServer,
@@ -157,6 +158,24 @@ export class AgentOverChromeBridge {
    */
   getDuplexDiagnostics(): DuplexDiagnostics | null {
     return this.server?.getDiagnostics(this.boundSessionId ?? undefined) ?? null;
+  }
+
+  /**
+   * Returns collected `DuplexSpanRecord` items for the bound (or latest) browser session,
+   * falling back to headless Gateway spans when no browser tab is connected yet.
+   */
+  getSpans(): readonly DuplexSpanRecord[] {
+    return this.server?.getSpans(this.boundSessionId ?? undefined) ?? [];
+  }
+
+  /**
+   * Exports collected causal spans as Chrome Trace Event Format JSON (`ui.perfetto.dev`).
+   */
+  exportPerfettoTraceJson(): string {
+    return (
+      this.server?.exportPerfettoTraceJson(this.boundSessionId ?? undefined) ??
+      JSON.stringify({ traceEvents: [] })
+    );
   }
 
   /**

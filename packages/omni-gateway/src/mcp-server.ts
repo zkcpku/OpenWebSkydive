@@ -130,9 +130,11 @@ export const OPENSKYDIVE_MCP_TOOLS = [
             "cospeak",
             "steer",
             "followup",
+            "spans",
+            "perfetto",
           ],
           description:
-            "Inspect mounted extensions ('status'), hot-reload ('reload'), execute a slash command ('command'), update active verbs ('set_verbs'), set an extension flag ('set_flag'), or deliver intent via the Full-Duplex Triad ('cospeak' | 'steer' | 'followup')",
+            "Inspect mounted extensions ('status'), hot-reload ('reload'), execute a slash command ('command'), update active verbs ('set_verbs'), set an extension flag ('set_flag'), deliver intent via the Full-Duplex Triad ('cospeak' | 'steer' | 'followup'), or export causal epoch telemetry ('spans' | 'perfetto')",
         },
         text: {
           type: "string",
@@ -307,6 +309,11 @@ export async function handleMcpJsonRpcRequest(
               if (!text) throw new Error("followup requires non-empty 'text'");
               const out = await agent.aiFollowUp(text);
               textResult = JSON.stringify({ ok: true, mode: "follow-up", ...out });
+            } else if (args.action === "spans") {
+              const spans = agent.getSpans();
+              textResult = JSON.stringify({ ok: true, count: spans.length, spans });
+            } else if (args.action === "perfetto") {
+              textResult = agent.exportPerfettoTraceJson();
             } else {
               await agent.start();
               textResult = JSON.stringify({

@@ -60,7 +60,7 @@
 动手加功能前按顺序往下找最轻的一层：**提示词（软偏好）→ YAML 工作流（固定步骤）→ 单文件扩展（宿主强制规则 / 自定义动词 / 跨窗口状态）→ 协议包 → 微内核**。只有证明现有扩展插座表达不了且跨领域通用时，才允许修改 `duplex-core`。
 
 ### 准则 2：主干流插座严禁 `await`
-扩展统一通过 `bus.on(event, handler)` 介入生命周期。凡是串在实时主干上的插座——`"input"`、`"prompt"`、`"payload"`、`"action"`、`"verb_result"`、`"compact"`、`"preempt"`——必须同步返回（`"action"` 与 `"payload"` 返回 `Promise` 直接抛 `TypeError` 并单条拦截）。任何慢速网络或磁盘读写只能放进自定义动词的异步 `execute(params, ctx)` 或微任务旁路 `bus.tap(...)`。
+扩展统一通过 `bus.on(event, handler)` 介入生命周期。凡是串在实时主干上的插座（`"input"`、`"prompt"`、`"payload"`、`"action"`、`"verb_result"`、`"compact"`、`"preempt"`）必须同步返回（`"action"` 与 `"payload"` 返回 `Promise` 直接抛 `TypeError` 并单条拦截）。任何慢速网络或磁盘读写只能放进自定义动词的异步 `execute(params, ctx)` 或微任务旁路 `bus.tap(...)`。
 
 ### 准则 3：用“流上动作改写”替代“暂停世界等确认”
 全双工流里不能挂起消费循环等用户点弹窗。遇到高风险动作，在 `bus.on("action")` 中同步返回 `{ action: "rewrite", command: { kind: "confirm", durationMs: 4000, ... } }`，把确认交互下沉到界面端的倒计时圆环。当 `rewrite` 改变了动作类型（`kind`）时，内核**必须自动跳过原动词的 `execute` 副作用**，保证“界面还在倒计时，后台绝不提前执行”。

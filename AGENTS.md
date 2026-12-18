@@ -7,12 +7,12 @@ Repository map for coding agents and contributors working in `OpenWebSkydive`. T
 - **[`design.md`](./design.md)**: Eight architectural invariants, strict four-layer package boundaries, compensating vs. boundary components, and code-review anti-patterns.
 - **[`docs/agent-loop.md`](./docs/agent-loop.md)** ([English](./docs/agent-loop.en.md)): Single-page reference on how the full-duplex agent loop works (`epoch` fencing, streaming action stages, parallel vs. sequential verbs, non-blocking guardrails, three state tiers, `bus.on` hooks, `bus.tap` observers, and 7-dimension comparison with turn-based Code Agents).
 - **[`docs/README.md`](./docs/README.md)** ([English](./docs/README.en.md)): Five-chapter engineering handbook:
-  - [`docs/01-from-turns-to-streams.md`](./docs/01-from-turns-to-streams.md): Loop anatomy, `epoch`, `coSpeak` / `steer` / `followUp`, `isQuiescent`, and five control primitives.
-  - [`docs/02-observation-and-context.md`](./docs/02-observation-and-context.md): FNV-1a static-frame dedupe, `norm1000` coordinate math, `DisplayFrameFence`, `vaultShield`, `VFS`, and `ContextLedger` compaction.
-  - [`docs/03-streaming-actions.md`](./docs/03-streaming-actions.md): 34-verb single-line DSL, pre-newline `begin` / `delta`, `<think>` stripping, and `setActiveVerbs` EBNF pruning.
-  - [`docs/04-extensions.md`](./docs/04-extensions.md): Unified `bus.on(event, handler)` sockets, `rewrite` to `confirm 4000`, `registerVerb`, `appendEntry`, and `.ts` / `.mjs` hot `/reload`.
-  - [`docs/05-observability-and-eval.md`](./docs/05-observability-and-eval.md): `DuplexSpanRecord`, Perfetto trace export (`formatPerfettoTraceJson`), Chrome `motor_ack`, and real Chromium DOM evaluation.
-- **[`docs/SOURCES.md`](./docs/SOURCES.md)** & **[`docs/GLOSSARY.md`](./docs/GLOSSARY.md)**: Exact mechanism-to-file index and terminology rules.
+  - [`docs/01-from-turns-to-streams.md`](./docs/01-from-turns-to-streams.md) ([English](./docs/01-from-turns-to-streams.en.md)): Loop anatomy, `epoch`, `coSpeak` / `steer` / `followUp`, `isQuiescent`, and five control primitives.
+  - [`docs/02-observation-and-context.md`](./docs/02-observation-and-context.md) ([English](./docs/02-observation-and-context.en.md)): FNV-1a static-frame dedupe, `norm1000` coordinate math, `DisplayFrameFence`, `vaultShield`, `VFS`, and `ContextLedger` compaction.
+  - [`docs/03-streaming-actions.md`](./docs/03-streaming-actions.md) ([English](./docs/03-streaming-actions.en.md)): 34-verb single-line DSL, pre-newline `begin` / `delta`, `<think>` stripping, and `setActiveVerbs` EBNF pruning.
+  - [`docs/04-extensions.md`](./docs/04-extensions.md) ([English](./docs/04-extensions.en.md)): Unified `bus.on(event, handler)` sockets, `rewrite` to `confirm 4000`, `registerVerb`, `appendEntry`, and `.ts` / `.mjs` hot `/reload`.
+  - [`docs/05-observability-and-eval.md`](./docs/05-observability-and-eval.md) ([English](./docs/05-observability-and-eval.en.md)): `DuplexSpanRecord`, Perfetto trace export (`formatPerfettoTraceJson`, `GET /api/traces/perfetto`), Chrome `motor_ack`, and real Chromium DOM evaluation.
+- **[`docs/SOURCES.md`](./docs/SOURCES.md)** ([English](./docs/SOURCES.en.md)) & **[`docs/GLOSSARY.md`](./docs/GLOSSARY.md)** ([English](./docs/GLOSSARY.en.md)): Exact mechanism-to-file index and terminology rules.
 - **[`SECURITY.md`](./SECURITY.md)**: Password/incognito vault shield and two-stage destructive action gate.
 
 ## 2. Four-Layer Package Boundaries

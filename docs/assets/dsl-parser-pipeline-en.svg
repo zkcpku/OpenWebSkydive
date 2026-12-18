@@ -1,0 +1,123 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1080 520" width="1080" height="520">
+  <defs>
+    <style>
+      .bg { fill: #0d1117; }
+      .panel { fill: #161b22; stroke: #30363d; stroke-width: 1.2; }
+      .stage-in { fill: #132620; stroke: #2ea043; stroke-width: 1.3; }
+      .stage-parse { fill: #13253e; stroke: #58a6ff; stroke-width: 1.4; }
+      .stage-out { fill: #241b36; stroke: #a371f7; stroke-width: 1.3; }
+      .chip { fill: #0d1117; stroke: #30363d; stroke-width: 1; }
+      .bar-r { fill: #da3633; }
+      .bar-y { fill: #d29922; }
+      .bar-b { fill: #2f81f7; }
+      .bar-g { fill: #2ea043; }
+      .title { font: 600 17.5px -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif; fill: #e6edf3; }
+      .subtitle { font: 400 12px -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif; fill: #8b949e; }
+      .sec { font: 600 13.5px -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif; fill: #e6edf3; }
+      .lbl { font: 600 11.5px -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif; fill: #e6edf3; }
+      .desc { font: 400 10.6px -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif; fill: #9ca3af; }
+      .mono { font: 500 10.8px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; fill: #79c0ff; }
+      .mono-g { font: 500 10.8px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; fill: #56d364; }
+      .mono-p { font: 500 10.8px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; fill: #d2a8ff; }
+      .mono-y { font: 500 10.8px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; fill: #e3b341; }
+    </style>
+    <marker id="arrow-b" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M 0 1.5 L 8.5 5 L 0 8.5 z" fill="#58a6ff" />
+    </marker>
+    <marker id="arrow-p" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M 0 1.5 L 8.5 5 L 0 8.5 z" fill="#a371f7" />
+    </marker>
+  </defs>
+
+  <rect width="1080" height="520" rx="10" class="bg" />
+
+  <!-- Title -->
+  <text x="26" y="34" class="title">Streaming Line DSL &amp; Character-Code Parser Pipeline</text>
+  <text x="26" y="54" class="subtitle">Chunk-invariant across arbitrary TCP/SSE splits  |  Measured 2.3M-4.6M lines/s (0.22-0.43 us/line)</text>
+
+  <!-- Stage 1: Chunk Boundary Normalization -->
+  <rect x="24" y="74" width="320" height="236" rx="8" class="stage-in" />
+  <text x="42" y="100" class="sec">Stage 1: Chunk Boundary Guards</text>
+  <text x="42" y="119" class="mono-g">1-byte feed == whole-buffer feed</text>
+
+  <rect x="42" y="132" width="284" height="48" rx="5" class="chip" />
+  <text x="54" y="151" class="lbl">1. &lt;think&gt; 12-Byte Lookahead Stripper</text>
+  <text x="54" y="168" class="desc">Strips reasoning blocks across 1B splits, zero regex</text>
+
+  <rect x="42" y="188" width="284" height="48" rx="5" class="chip" />
+  <text x="54" y="207" class="lbl">2. CRLF (\r | \n) Cross-Chunk Folding</text>
+  <text x="54" y="224" class="desc">pendingCarriageReturn avoids duplicate ready events</text>
+
+  <rect x="42" y="244" width="284" height="52" rx="5" class="chip" />
+  <text x="54" y="263" class="lbl">3. UTF-16 Surrogate Guard (0xD800-0xDBFF)</text>
+  <text x="54" y="281" class="desc">Holds trailing high surrogates to keep Emoji intact</text>
+
+  <line x1="344" y1="192" x2="374" y2="192" stroke="#58a6ff" stroke-width="1.6" marker-end="url(#arrow-b)" />
+
+  <!-- Stage 2: O(1) Verb & Spaceless Harmonic Scanner -->
+  <rect x="376" y="74" width="336" height="236" rx="8" class="stage-parse" />
+  <text x="394" y="100" class="sec">Stage 2: Zero-Regex O(1) Prefix Scanner</text>
+  <text x="394" y="119" class="mono">ASCII charCode dispatch · zero backtracking</text>
+
+  <rect x="394" y="132" width="300" height="54" rx="5" class="chip" />
+  <text x="406" y="151" class="lbl">Spaceless Short-Verb &amp; Coordinate Split</text>
+  <text x="406" y="170" class="mono">c420,310 | tap320,240 | pin320,480:Air</text>
+
+  <rect x="394" y="194" width="300" height="50" rx="5" class="chip" />
+  <text x="406" y="213" class="lbl">O(1) Verb Map + activeVerbs Gate</text>
+  <text x="406" y="231" class="desc">34 built-in verbs + extension registerVerb specs</text>
+
+  <rect x="394" y="252" width="300" height="44" rx="5" class="chip" />
+  <text x="406" y="271" class="lbl">Multi-Line Patch Mode Switch</text>
+  <text x="406" y="287" class="mono-y">*** Begin Patch ... *** End Patch</text>
+
+  <line x1="712" y1="192" x2="742" y2="192" stroke="#a371f7" stroke-width="1.6" marker-end="url(#arrow-p)" />
+
+  <!-- Stage 3: 4-Stage Streaming Action Updates -->
+  <rect x="744" y="74" width="312" height="236" rx="8" class="stage-out" />
+  <text x="762" y="100" class="sec">Stage 3: 4-Stage Action Lifecycle</text>
+  <text x="762" y="119" class="mono-p">StreamActionUpdate&lt;TAction, TPreview&gt;</text>
+
+  <rect x="762" y="132" width="276" height="40" rx="5" class="chip" />
+  <text x="774" y="150" class="mono-g">op: "begin"</text>
+  <text x="858" y="150" class="desc">Pre-\n cursor flight to target</text>
+  <text x="774" y="165" class="desc">Records preNewlineHeadStartMs</text>
+
+  <rect x="762" y="178" width="276" height="38" rx="5" class="chip" />
+  <text x="774" y="196" class="mono">op: "delta"</text>
+  <text x="858" y="196" class="desc">Live per-char text typing</text>
+  <text x="774" y="210" class="desc">1st character lands at token #4</text>
+
+  <rect x="762" y="222" width="276" height="38" rx="5" class="chip" />
+  <text x="774" y="240" class="mono-p">op: "ready"</text>
+  <text x="858" y="240" class="desc">\n reached -&gt; on("action")</text>
+  <text x="774" y="254" class="desc">allow / block / rewrite to confirm</text>
+
+  <rect x="762" y="266" width="276" height="34" rx="5" class="chip" />
+  <text x="774" y="287" class="mono-y">op: "cancelled"</text>
+  <text x="884" y="287" class="desc">Aborts partial line on preempt</text>
+
+  <!-- Bottom Panel: Empirical Qwen3-VL-4B BPE Token Tax Comparison -->
+  <rect x="24" y="328" width="1032" height="172" rx="8" class="panel" />
+  <text x="44" y="354" class="sec">Measured Qwen3-VL-4B Tokenizer: 5 Canonical Actions (click / move / text / scroll / idle)</text>
+
+  <!-- Bar 1 -->
+  <text x="44" y="384" class="lbl">OpenAI JSON tool_call</text>
+  <rect x="242" y="371" width="474" height="18" rx="3" class="bar-r" />
+  <text x="728" y="385" class="mono">113 tok (1.00x · 22 tok wait for closing "}")</text>
+
+  <!-- Bar 2 -->
+  <text x="44" y="414" class="lbl">Compact JSON {"tool":...}</text>
+  <rect x="242" y="401" width="256" height="18" rx="3" class="bar-y" />
+  <text x="510" y="415" class="mono">61 tok  (1.85x · 11 tok wait for closing "}")</text>
+
+  <!-- Bar 3 -->
+  <text x="44" y="444" class="lbl">Standard Verb Line DSL</text>
+  <rect x="242" y="431" width="130" height="18" rx="3" class="bar-b" />
+  <text x="384" y="445" class="mono">31 tok  (3.65x · pre-\n cursor flight · idle = 1 tok)</text>
+
+  <!-- Bar 4 -->
+  <text x="44" y="474" class="lbl">Short-Alias Line DSL</text>
+  <rect x="242" y="461" width="118" height="18" rx="3" class="bar-g" />
+  <text x="372" y="475" class="mono-g">28 tok  (4.04x · -75.2% tokens · 1st char at 4 tok · "." = idle)</text>
+</svg>
