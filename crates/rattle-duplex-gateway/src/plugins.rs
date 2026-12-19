@@ -626,6 +626,7 @@ fn click_hits_high_risk_target(cx: u32, cy: u32, ui_grounding: &str) -> bool {
         let is_danger = line.contains("HIGH_RISK")
             || line.contains("清空")
             || line.contains("删除")
+            || line.contains("退订")
             || line.contains("注销");
         if !is_danger {
             continue;
@@ -717,9 +718,9 @@ mod tests {
     fn declarative_digest_verb_expands_and_confirm_guard_rewrites() {
         let mut host = PluginHost::new(None, "node");
         host.mount_declarative(DeclarativePluginManifest {
-            id: "hupu-copilot".into(),
-            description: "Hupu sports portal co-browsing plugin".into(),
-            url_glob: "*hupu*|*127.0.0.1*".into(),
+            id: "qqnews-copilot".into(),
+            description: "Tencent News portal co-browsing plugin".into(),
+            url_glob: "*qq.com*|*127.0.0.1*".into(),
             verb_mask: DeclarativeVerbMask {
                 restrict_core: false,
                 allow_only: vec![],
@@ -728,13 +729,13 @@ mod tests {
             custom_verbs: vec![CustomVerbSpec {
                 verb: "digest".into(),
                 syntax: "digest X1,Y1,X2,Y2 : <headline summary>".into(),
-                description: "Highlight post card and archive headline into hupu/digest.md".into(),
+                description: "Highlight news card and archive headline into qqnews/digest.md".into(),
                 expand_lines: vec![
                     "box {bbox} #f97316".into(),
                     "label {x2},{y1} #f97316 : {note}".into(),
-                    "vfs.write hupu/digest.md : {note}".into(),
+                    "vfs.write qqnews/digest.md : {note}".into(),
                 ],
-                vfs_record_path: Some("hupu/digest.md".into()),
+                vfs_record_path: Some("qqnews/digest.md".into()),
             }],
             prompt_rules: vec![],
             action_guards: vec![DeclarativeActionGuard {
@@ -748,12 +749,12 @@ mod tests {
             commands: BTreeMap::new(),
         });
 
-        // 1. Custom `digest` verb blocked on non-matching URL, expanded on Hupu URL!
+        // 1. Custom `digest` verb blocked on non-matching URL, expanded on Tencent News URL!
         let blocked = host.evaluate_plane_a(
             1,
             "digest",
-            "80,220,640,280 : BLG晋级决赛",
-            "digest 80,220,640,280 : BLG晋级决赛",
+            "80,220,640,280 : 科技强国要闻焦点",
+            "digest 80,220,640,280 : 科技强国要闻焦点",
             "https://example.org",
             "",
         );
@@ -762,9 +763,9 @@ mod tests {
         let expanded = host.evaluate_plane_a(
             1,
             "digest",
-            "80,220,640,280 : BLG晋级决赛",
-            "digest 80,220,640,280 : BLG晋级决赛",
-            "https://www.hupu.com",
+            "80,220,640,280 : 科技强国要闻焦点",
+            "digest 80,220,640,280 : 科技强国要闻焦点",
+            "https://news.qq.com/",
             "",
         );
         match expanded {
@@ -774,8 +775,8 @@ mod tests {
                 assert!(rewritten);
                 assert_eq!(lines.len(), 3);
                 assert_eq!(lines[0], "box 80,220,640,280 #f97316");
-                assert_eq!(lines[1], "label 640,220 #f97316 : BLG晋级决赛");
-                assert_eq!(lines[2], "vfs.write hupu/digest.md : BLG晋级决赛");
+                assert_eq!(lines[1], "label 640,220 #f97316 : 科技强国要闻焦点");
+                assert_eq!(lines[2], "vfs.write qqnews/digest.md : 科技强国要闻焦点");
             }
             other => panic!("Expected DispatchLines, got {other:?}"),
         }
@@ -787,7 +788,7 @@ mod tests {
             "click",
             "860,295",
             "click 860,295",
-            "https://www.hupu.com",
+            "https://news.qq.com/",
             ui,
         );
         assert_eq!(

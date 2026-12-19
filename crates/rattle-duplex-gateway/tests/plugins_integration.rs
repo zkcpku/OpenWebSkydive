@@ -49,13 +49,13 @@ fn loads_all_three_example_plugins_including_node_worker_and_hot_reloads() {
     );
     assert!(matches!(v_ro_confirm, PlaneAVerdict::DispatchLines { .. }));
 
-    // 1. Declarative `digest` verb expands on Hupu URL
+    // 1. Declarative `digest` verb expands on Tencent News URL
     let v_digest = host.evaluate_plane_a(
         1,
         "digest",
-        "90,200,660,260 : 约基奇三双掘金获胜",
-        "digest 90,200,660,260 : 约基奇三双掘金获胜",
-        "https://www.hupu.com",
+        "90,200,660,260 : 年度十大科学突破中国占两席",
+        "digest 90,200,660,260 : 年度十大科学突破中国占两席",
+        "https://news.qq.com/",
         "",
     );
     match v_digest {
@@ -63,7 +63,7 @@ fn loads_all_three_example_plugins_including_node_worker_and_hot_reloads() {
             assert!(rewritten);
             assert_eq!(lines.len(), 3);
             assert_eq!(vfs_records.len(), 1);
-            assert_eq!(vfs_records[0].0, "hupu/digest.md");
+            assert_eq!(vfs_records[0].0, "qqnews/digest.md");
         }
         other => panic!("Unexpected digest verdict: {other:?}"),
     }
@@ -72,9 +72,9 @@ fn loads_all_three_example_plugins_including_node_worker_and_hot_reloads() {
     let v_radar = host.evaluate_plane_a(
         2,
         "radar",
-        "320,240 : 库里",
-        "radar 320,240 : 库里",
-        "https://www.hupu.com",
+        "320,240 : 人工智能",
+        "radar 320,240 : 人工智能",
+        "https://news.qq.com/",
         "",
     );
     match v_radar {
@@ -83,7 +83,7 @@ fn loads_all_three_example_plugins_including_node_worker_and_hot_reloads() {
             assert_eq!(lines.len(), 3);
             assert!(lines[0].starts_with("circle 320,240,32"));
             assert_eq!(vfs_records.len(), 1);
-            assert_eq!(vfs_records[0].0, "hupu/radar.md");
+            assert_eq!(vfs_records[0].0, "qqnews/radar.md");
         }
         other => panic!("Unexpected radar verdict: {other:?}"),
     }
@@ -94,7 +94,7 @@ fn loads_all_three_example_plugins_including_node_worker_and_hot_reloads() {
         "goto",
         "https://adclick.example.com/banner",
         "goto https://adclick.example.com/banner",
-        "https://www.hupu.com",
+        "https://news.qq.com/",
         "",
     );
     assert!(matches!(v_ad, PlaneAVerdict::Blocked { fail_closed_fault: false, .. }));

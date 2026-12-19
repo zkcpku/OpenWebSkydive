@@ -4,10 +4,10 @@ This directory contains four production-tested plugins mounted by `crates/rattle
 
 | Plugin File | Mode | URL Scope | Capabilities Demonstrated |
 |---|---|---|---|
-| [01-hupu-copilot.json](01-hupu-copilot.json) | Declarative JSON | `*hupu*\|*127.0.0.1*` | Unmasks custom streaming verbs `digest` (expands to `box` + `label` + `vfs.write hupu/digest.md`) and `spotlight`; injects 18-token `EXTENSION DSL VERBS` block |
-| [02-danger-confirm-guard.json](02-danger-confirm-guard.json) | Declarative JSON | `*` | Plane A synchronous safety guard (`10.7 µs`) rewriting raw `click` near destructive controls (`清空`, `删除`, `HIGH_RISK`) into `confirm 5000 X,Y` |
-| [03-hupu-topic-radar.mjs](03-hupu-topic-radar.mjs) | Node.js NDJSON Worker | `*hupu*\|*127.0.0.1*` | Persistent stdio RPC plugin (`102 µs` round-trip): implements custom `radar CX,CY : <entity>` verb, logs entity tracking into `hupu/radar.md`, and suppresses ad/tracker `goto` URLs |
-| [04-readonly-audit-scope.json](04-readonly-audit-scope.json) | Declarative JSON | `*readonly-audit.local*` | Demonstrates `restrict_core: true` `BitVerbMask` lattice: disables `click`/`text`/`press` on read-only audit pages while preserving annotations and `PINNED_SAFETY_MASK` (`confirm`, `stop`, `idle`, `release`) |
+| [01-qqnews-copilot.json](01-qqnews-copilot.json) | Declarative JSON | `*qq.com*\|*127.0.0.1*` | Unmasks custom streaming verbs `digest` (expands to `box` + `label` + `vfs.write qqnews/digest.md`) and `spotlight`; injects compact `EXTENSION DSL VERBS` block |
+| [02-danger-confirm-guard.json](02-danger-confirm-guard.json) | Declarative JSON | `*` | Inline synchronous safety guard (`~10 µs`) rewriting raw `click` near destructive controls (`清空`, `删除`, `退订全部`) into detached `confirm 5000 X,Y` |
+| [03-qqnews-topic-radar.mjs](03-qqnews-topic-radar.mjs) | Node.js NDJSON Worker | `*qq.com*\|*127.0.0.1*` | Persistent stdio RPC plugin (`~100 µs` round-trip): implements custom `radar CX,CY : <entity>` verb, logs entity tracking into `qqnews/radar.md`, and suppresses ad/tracker `goto` URLs |
+| [04-readonly-audit-scope.json](04-readonly-audit-scope.json) | Declarative JSON | `*readonly-audit.local*` | Demonstrates `restrict_core: true` `BitVerbMask`: disables `click`/`text`/`press` on read-only audit pages while preserving annotations and `PINNED_SAFETY_MASK` (`confirm`, `stop`, `idle`, `release`) |
 
 ## Quick Commands
 
@@ -18,9 +18,9 @@ This directory contains four production-tested plugins mounted by `crates/rattle
   --upstream "ws://127.0.0.1:8099/v1/realtime?duplex=1" \
   --plugin-dir ./examples/rattle-plugins
 
-# Trigger LIFO hot-reload (Theorem 12: exact base-state recovery + generation++)
+# Trigger LIFO hot-reload (exact base-state recovery + generation++)
 curl -X POST http://127.0.0.1:8199/api/reload
 
-# Inspect live epoch, verb lattice, VFS, and TTFT telemetry
+# Inspect live epoch, verb mask, VFS, and TTFT telemetry
 curl -s http://127.0.0.1:8199/api/telemetry | jq .
 ```

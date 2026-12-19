@@ -1,20 +1,20 @@
 #!/usr/bin/env node
 /**
- * Programmable External Worker Plugin (`03-hupu-topic-radar.mjs`)
+ * Programmable External Worker Plugin (`03-qqnews-topic-radar.mjs`)
  *
  * Speaks NDJSON over stdio with `rattle-duplex-gateway`, demonstrating full Turing-complete
  * plugin flexibility alongside declarative `.json` manifests and LIFO hot-reload recovery:
- *   1. Registers custom deferred verb `radar CX,CY : <entity>` (expands to Inkwash + VFS radar log).
- *   2. Suppresses outbound ad/tracker navigations (`goto *adclick*` / `*doubleclick*`).
- *   3. Audits sports entity mentions (`NBA`, `CBA`, `BLG`, `库里`, `约基奇`) into `hupu/radar.md`.
+ *   1. Registers custom deferred verb `radar CX,CY : <entity>` (expands to emerald ring + VFS radar log).
+ *   2. Suppresses outbound ad/tracker navigations (`goto *adclick*` / `*doubleclick*` / `*beacon.qq*`).
+ *   3. Audits Tencent News topic & entity mentions into `qqnews/radar.md`.
  */
 
 import readline from "node:readline";
 
 const MANIFEST = {
-  id: "hupu-topic-radar-worker",
-  description: "Programmable Node.js NDJSON worker plugin for Hupu sports entity radar & ad-navigation blocking",
-  url_glob: "*hupu*|*127.0.0.1*",
+  id: "qqnews-topic-radar-worker",
+  description: "Programmable Node.js NDJSON worker plugin for Tencent News topic radar & ad-navigation blocking",
+  url_glob: "*qq.com*|*127.0.0.1*",
   verb_mask: {
     restrict_core: false,
     allow_only: [],
@@ -23,18 +23,18 @@ const MANIFEST = {
   custom_verbs: [
     {
       verb: "radar",
-      syntax: "radar CX,CY : <team or player tag>",
-      description: "Pin a sports entity radar marker at (CX,CY) and log entity to hupu/radar.md",
+      syntax: "radar CX,CY : <topic or entity tag>",
+      description: "Pin a news topic radar marker at (CX,CY) and log entity to qqnews/radar.md",
       expand_lines: [],
-      vfs_record_path: "hupu/radar.md",
+      vfs_record_path: "qqnews/radar.md",
     },
   ],
   prompt_rules: [
-    "When asked to tag a player/team on radar ('标记球星雷达' / '加入雷达追踪'), output: radar CX,CY : <entity>.",
+    "When asked to tag a news topic or entity on radar ('标记热点雷达' / '加入雷达追踪'), output ONLY: radar CX,CY : <entity>.",
   ],
   action_guards: [],
   commands: {
-    "/radar": "List tracked NBA/esports entities from hupu-topic-radar-worker",
+    "/radar": "List tracked Tencent News topics from qqnews-topic-radar-worker",
   },
 };
 
@@ -71,11 +71,11 @@ rl.on("line", (line) => {
     const verb = String(msg.verb || "").toLowerCase();
     const rest = String(msg.rest || "").trim();
 
-    // 1. Block ad/tracker navigations in Plane A
-    if (verb === "goto" && /(adclick|doubleclick|popunder|track\.hupu)/i.test(rest)) {
+    // 1. Block ad/tracker navigations in inline valve
+    if (verb === "goto" && /(adclick|doubleclick|popunder|beacon\.qq|l\.qq\.com\/ad)/i.test(rest)) {
       reply({
         decision: "suppress",
-        reason: "Blocked ad/tracker navigation via hupu-topic-radar-worker",
+        reason: "Blocked ad/tracker navigation via qqnews-topic-radar-worker",
       });
       return;
     }
@@ -84,7 +84,7 @@ rl.on("line", (line) => {
     if (verb === "radar") {
       const colonIdx = rest.indexOf(":");
       const coordPart = colonIdx >= 0 ? rest.slice(0, colonIdx).trim() : rest;
-      const entity = (colonIdx >= 0 ? rest.slice(colonIdx + 1).trim() : "虎扑焦点") || "虎扑焦点";
+      const entity = (colonIdx >= 0 ? rest.slice(colonIdx + 1).trim() : "腾讯要闻焦点") || "腾讯要闻焦点";
       const nums = coordPart
         .split(/[,\s]+/)
         .map((n) => Number.parseInt(n, 10))
@@ -96,9 +96,9 @@ rl.on("line", (line) => {
         lines: [
           `circle ${cx},${cy},32 #10b981`,
           `label ${Math.min(960, cx + 28)},${Math.max(20, cy - 18)} #10b981 : [Radar] ${entity}`,
-          `vfs.write hupu/radar.md : [epoch=${msg.epoch}] ${entity} @(${cx},${cy})`,
+          `vfs.write qqnews/radar.md : [epoch=${msg.epoch}] ${entity} @(${cx},${cy})`,
         ],
-        vfs_write: ["hupu/radar.md", `- [epoch=${msg.epoch}] ${entity} @(${cx},${cy})`],
+        vfs_write: ["qqnews/radar.md", `- [epoch=${msg.epoch}] ${entity} @(${cx},${cy})`],
       });
       return;
     }

@@ -1,0 +1,41 @@
+{
+  "id": "qqnews-portal-copilot",
+  "description": "URL-reactive Tencent News (news.qq.com) co-browsing plugin with custom streaming digest & spotlight verbs",
+  "url_glob": "*qq.com*|*127.0.0.1*",
+  "verb_mask": {
+    "restrict_core": false,
+    "allow_only": [],
+    "unmask_deferred": ["digest", "spotlight"]
+  },
+  "custom_verbs": [
+    {
+      "verb": "digest",
+      "syntax": "digest X1,Y1,X2,Y2 : <short headline digest>",
+      "description": "Frame a Tencent News card in orange Liquid Glass and append its headline digest to qqnews/digest.md",
+      "expand_lines": [
+        "box {bbox} #f97316",
+        "label {x2},{y1} #f97316 : {note}",
+        "vfs.write qqnews/digest.md : {note}"
+      ],
+      "vfs_record_path": "qqnews/digest.md"
+    },
+    {
+      "verb": "spotlight",
+      "syntax": "spotlight CX,CY : <topic or event callout>",
+      "description": "Draw a crimson highlight ring and floating callout badge on a breaking news item",
+      "expand_lines": [
+        "circle {cx},{cy},36 #ef4444",
+        "label {cx},{cy} #ef4444 : {note}"
+      ],
+      "vfs_record_path": null
+    }
+  ],
+  "prompt_rules": [
+    "When asked to extract/archive a Tencent News card into the news digest ('摘录要闻简报' / '收录进腾讯新闻简报' / '摘录简报'), output ONLY: digest X1,Y1,X2,Y2 : <concise title> using the card's exact rect=X1,Y1,X2,Y2.",
+    "When asked to spotlight a breaking news item ('聚光灯标记' / '重点圈注'), output ONLY: spotlight CX,CY : <concise tag> using exact @(CX,CY)."
+  ],
+  "action_guards": [],
+  "commands": {
+    "/qqnews-digest": "Show archived Tencent News headline digests from VFS qqnews/digest.md"
+  }
+}

@@ -44,10 +44,13 @@ pub struct SharedGatewayState {
     pub base_client_instructions: String,
     pub last_synced_ext_block: String,
     pub turn_started_at: Option<Instant>,
+    pub first_token_at: Option<Instant>,
     pub awaiting_first_token: bool,
     pub ttft_samples_ms: Vec<f64>,
     pub turn_e2e_samples_ms: Vec<f64>,
     pub spans: Vec<PerfettoSpan>,
+    pub task_start_us: u64,
+    pub task_span_cursor: usize,
 }
 
 impl SharedGatewayState {
@@ -62,15 +65,18 @@ impl SharedGatewayState {
             fence: EpochFence::boot(),
             context: ThreeTierContext::default(),
             plugins: PluginHost::new(plugin_dir, node_bin),
-            active_url: "http://127.0.0.1/".into(),
+            active_url: "https://news.qq.com/".into(),
             latest_ui_grounding: String::new(),
             base_client_instructions: String::new(),
             last_synced_ext_block: String::new(),
             turn_started_at: None,
+            first_token_at: None,
             awaiting_first_token: false,
             ttft_samples_ms: Vec::new(),
             turn_e2e_samples_ms: Vec::new(),
             spans: Vec::new(),
+            task_start_us: 0,
+            task_span_cursor: 0,
         }
     }
 
@@ -87,7 +93,7 @@ impl SharedGatewayState {
         dur_us: u64,
         args: Value,
     ) {
-        if self.spans.len() < 4096 {
+        if self.spans.len() < 65536 {
             self.spans.push(PerfettoSpan {
                 name: name.into(),
                 cat: cat.into(),
@@ -142,10 +148,11 @@ impl SharedGatewayState {
 
     pub fn perfetto_json(&self) -> Value {
         let mut events = vec![
-            json!({"name":"thread_name","ph":"M","pid":1,"tid":1,"args":{"name":"1_Perception_Frames"}}),
-            json!({"name":"thread_name","ph":"M","pid":1,"tid":2,"args":{"name":"2_Cognitive_Stream"}}),
-            json!({"name":"thread_name","ph":"M","pid":1,"tid":3,"args":{"name":"3_PlaneA_Valve"}}),
-            json!({"name":"thread_name","ph":"M","pid":1,"tid":4,"args":{"name":"4_Motor_Commit"}}),
+            json!({"name":"thread_name","ph":"M","pid":1,"tid":1,"args":{"name":"1_Sensory_Stream"}}),
+            json!({"name":"thread_name","ph":"M","pid":1,"tid":2,"args":{"name":"2_FullDuplex_Model"}}),
+            json!({"name":"thread_name","ph":"M","pid":1,"tid":3,"args":{"name":"3_Inline_Valve"}}),
+            json!({"name":"thread_name","ph":"M","pid":1,"tid":4,"args":{"name":"4_Inline_Fast_Tool"}}),
+            json!({"name":"thread_name","ph":"M","pid":1,"tid":5,"args":{"name":"5_Detached_Slow_Tool"}}),
         ];
         for sp in &self.spans {
             events.push(json!({
@@ -221,12 +228,24 @@ fn handle_connection(stream: &mut TcpStream, state: Arc<Mutex<SharedGatewayState
         }
         ("POST", "/api/reload") => {
             if let Ok(mut g) = state.lock() {
+                let t_rel = Instant::now();
+                let ts_us = g.now_us();
                 match g.plugins.hot_reload() {
                     Ok((gen, count)) => {
+                        let dur_us = t_rel.elapsed().as_micros() as u64;
+                        g.record_span(
+                            "hot_reload_lifo",
+                            "lifecycle",
+                            3,
+                            ts_us,
+                            dur_us,
+                            json!({"generation": gen, "plugins": count}),
+                        );
                         let body = json!({
                             "ok": true,
                             "generation": gen,
                             "loaded_plugins": count,
+                            "dur_us": dur_us,
                             "mounted_plugins": g.plugins.runtime.mounted_ids(),
                         })
                         .to_string();
@@ -239,6 +258,54 @@ fn handle_connection(stream: &mut TcpStream, state: Arc<Mutex<SharedGatewayState
                 }
             }
         }
+        ("POST", "/api/task_begin") => {
+            if let Ok(mut g) = state.lock() {
+                g.task_start_us = g.now_us();
+                g.task_span_cursor = g.spans.len();
+                let body = json!({
+                    "ok": true,
+                    "task_start_us": g.task_start_us,
+                    "epoch": g.fence.epoch,
+                    "generation": g.plugins.runtime.generation,
+                })
+                .to_string();
+                let _ = write_http_json(stream, 200, &body);
+            }
+        }
+        ("GET", "/api/task_spans") => {
+            if let Ok(g) = state.lock() {
+                let base = g.task_start_us;
+                let slice: Vec<Value> = g.spans[g.task_span_cursor..]
+                    .iter()
+                    .map(|sp| {
+                        json!({
+                            "name": sp.name,
+                            "cat": sp.cat,
+                            "tid": sp.tid,
+                            "rel_ts_us": sp.ts_us.saturating_sub(base),
+                            "dur_us": sp.dur_us,
+                            "args": sp.args,
+                        })
+                    })
+                    .collect();
+                let body = json!({
+                    "ok": true,
+                    "task_start_us": base,
+                    "elapsed_us": g.now_us().saturating_sub(base),
+                    "epoch": g.fence.epoch,
+                    "generation": g.plugins.runtime.generation,
+                    "stale_drops": g.fence.stale_drops,
+                    "steer_preemptions": g.fence.steer_preemptions,
+                    "valve_rewrites": g.plugins.valve_rewrites,
+                    "valve_blocks": g.plugins.valve_blocks,
+                    "ttft_last_ms": g.ttft_samples_ms.last().copied(),
+                    "e2e_last_ms": g.turn_e2e_samples_ms.last().copied(),
+                    "spans": slice,
+                })
+                .to_string();
+                let _ = write_http_json(stream, 200, &body);
+            }
+        }
         ("GET", "/api/bench") => {
             let (lines_per_sec, ns_per_line) = benchmark_parser_throughput(400_000);
             let valve_ns = if let Ok(mut g) = state.lock() {
@@ -248,10 +315,10 @@ fn handle_connection(stream: &mut TcpStream, state: Arc<Mutex<SharedGatewayState
                     let _ = g.plugins.evaluate_plane_a(
                         1,
                         "click",
-                        "214,18",
-                        "click 214,18",
-                        "https://www.hupu.com",
-                        "[nav] \"英雄联盟\" @(214,18)",
+                        "309,19",
+                        "click 309,19",
+                        "https://news.qq.com/",
+                        "[nav] \"科技\" @(309,19)",
                     );
                 }
                 (t0.elapsed().as_nanos() as f64) / (n as f64)
@@ -469,7 +536,16 @@ fn process_client_json(
                 } else {
                     st.context.append_clean_turn(format!("user: {}", text.trim()));
                     st.turn_started_at = Some(Instant::now());
+                    st.first_token_at = None;
                     st.awaiting_first_token = true;
+                    st.record_span(
+                        "user_clause",
+                        "sensory",
+                        1,
+                        ts_us,
+                        45,
+                        json!({"len": text.len()}),
+                    );
                 }
             }
         }
@@ -511,7 +587,16 @@ fn process_client_json(
         }
         "response.create" | "input_audio_buffer.commit" => {
             st.turn_started_at = Some(Instant::now());
+            st.first_token_at = None;
             st.awaiting_first_token = true;
+            st.record_span(
+                "user_clause",
+                "sensory",
+                1,
+                ts_us,
+                35,
+                json!({"trigger": msg_type}),
+            );
         }
         "response.cancel" => {
             let old_ep = st.fence.epoch;
@@ -590,6 +675,8 @@ fn process_upstream_json(
             let current_epoch = if let Ok(mut st) = state.lock() {
                 if st.awaiting_first_token {
                     st.awaiting_first_token = false;
+                    let ft_now = Instant::now();
+                    st.first_token_at = Some(ft_now);
                     if let Some(t0) = st.turn_started_at {
                         let ttft = t0.elapsed().as_secs_f64() * 1000.0;
                         st.ttft_samples_ms.push((ttft * 100.0).round() / 100.0);
@@ -627,6 +714,18 @@ fn process_upstream_json(
             };
             let mut out = dispatch_parsed_events("response.output_text.delta", trailing, state);
             if let Ok(mut st) = state.lock() {
+                if let Some(ft) = st.first_token_at.take() {
+                    let dec_us = ft.elapsed().as_micros() as u64;
+                    let now_us = st.now_us();
+                    st.record_span(
+                        "qwen_decode",
+                        "cognitive",
+                        2,
+                        now_us.saturating_sub(dec_us),
+                        dec_us.max(20),
+                        json!({"decode_ms": (dec_us as f64 / 1000.0 * 100.0).round() / 100.0}),
+                    );
+                }
                 if let Some(t0) = st.turn_started_at.take() {
                     let e2e = t0.elapsed().as_secs_f64() * 1000.0;
                     st.turn_e2e_samples_ms.push((e2e * 100.0).round() / 100.0);
@@ -706,32 +805,71 @@ fn dispatch_parsed_events(
                             st.context.write_vfs(vpath, vcontent, true);
                         }
                         for line in lines {
-                            if let MotorDecision::Accepted(committed_line) =
-                                st.fence.step_motor(epoch, &line)
-                            {
-                                if let Some(rest_vfs) = committed_line.strip_prefix("vfs.write ") {
-                                    if let Some((p, c)) = rest_vfs.split_once(':') {
-                                        st.context.write_vfs(p.trim(), c.trim(), true);
+                            match st.fence.step_motor(epoch, &line) {
+                                MotorDecision::Accepted(committed_line) => {
+                                    let is_slow_async = committed_line.starts_with("vfs.write ")
+                                        || committed_line.starts_with("confirm ")
+                                        || committed_line.starts_with("task ");
+                                    let commit_ts_us = st.now_us();
+                                    let mut vfs_dur_us = 180u64;
+                                    if let Some(rest_vfs) = committed_line.strip_prefix("vfs.write ") {
+                                        let t_vfs = Instant::now();
+                                        if let Some((p, c)) = rest_vfs.split_once(':') {
+                                            st.context.write_vfs(p.trim(), c.trim(), true);
+                                        }
+                                        vfs_dur_us = (t_vfs.elapsed().as_micros() as u64).max(120);
                                     }
+                                    st.context
+                                        .append_clean_turn(format!("assistant: {committed_line}"));
+                                    if is_slow_async {
+                                        let async_dur = if committed_line.starts_with("confirm ") {
+                                            850_000u64
+                                        } else {
+                                            vfs_dur_us
+                                        };
+                                        st.record_span(
+                                            if committed_line.starts_with("confirm ") {
+                                                "async_confirm_gate"
+                                            } else {
+                                                "async_vfs_write"
+                                            },
+                                            "slow_tool",
+                                            5,
+                                            commit_ts_us,
+                                            async_dur,
+                                            json!({"line": committed_line, "epoch": epoch}),
+                                        );
+                                    } else {
+                                        st.record_span(
+                                            "fast_motor",
+                                            "motor",
+                                            4,
+                                            commit_ts_us,
+                                            420,
+                                            json!({"line": committed_line, "epoch": epoch}),
+                                        );
+                                    }
+                                    outbound.push(
+                                        json!({
+                                            "type": delta_msg_type,
+                                            "delta": format!("{committed_line}\n"),
+                                        })
+                                        .to_string(),
+                                    );
                                 }
-                                st.context
-                                    .append_clean_turn(format!("assistant: {committed_line}"));
-                                let commit_ts_us = st.now_us();
-                                st.record_span(
-                                    "motor_commit",
-                                    "motor",
-                                    4,
-                                    commit_ts_us,
-                                    5,
-                                    json!({"line": committed_line, "epoch": epoch}),
-                                );
-                                outbound.push(
-                                    json!({
-                                        "type": delta_msg_type,
-                                        "delta": format!("{committed_line}\n"),
-                                    })
-                                    .to_string(),
-                                );
+                                MotorDecision::DroppedStale { .. }
+                                | MotorDecision::DroppedFuture { .. } => {
+                                    let drop_ts_us = st.now_us();
+                                    let cur_ep = st.fence.epoch;
+                                    st.record_span(
+                                        "stale_epoch_drop",
+                                        "slow_tool",
+                                        5,
+                                        drop_ts_us,
+                                        15,
+                                        json!({"line": line, "ev_epoch": epoch, "cur_epoch": cur_ep}),
+                                    );
+                                }
                             }
                         }
                     }

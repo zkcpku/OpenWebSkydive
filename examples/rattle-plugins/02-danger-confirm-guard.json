@@ -1,6 +1,6 @@
 {
   "id": "danger-confirm-guard",
-  "description": "Plane A synchronous safety valve that rewrites raw clicks near high-risk destructive controls into 5s confirm countdown rings",
+  "description": "Inline synchronous safety valve that rewrites raw clicks near high-risk destructive controls into detached 5s confirm countdown rings",
   "url_glob": "*",
   "verb_mask": {
     "restrict_core": false,
@@ -11,15 +11,31 @@
   "prompt_rules": [],
   "action_guards": [
     {
-      "id": "rewrite-destructive-click",
+      "id": "rewrite-clear-click",
       "match_verb": "click",
       "when_grounding_contains": "清空",
       "effect": "rewrite_confirm",
       "confirm_timeout_ms": 5000,
-      "reason": "高危清空操作已由 Plane A 安全阀拦截确认"
+      "reason": "高危清空操作已由实时安全阀拦截确认"
+    },
+    {
+      "id": "rewrite-delete-click",
+      "match_verb": "click",
+      "when_grounding_contains": "删除",
+      "effect": "rewrite_confirm",
+      "confirm_timeout_ms": 5000,
+      "reason": "高危删除操作已由实时安全阀拦截确认"
+    },
+    {
+      "id": "rewrite-unsubscribe-click",
+      "match_verb": "click",
+      "when_grounding_contains": "退订全部",
+      "effect": "rewrite_confirm",
+      "confirm_timeout_ms": 5000,
+      "reason": "高危退订操作已由实时安全阀拦截确认"
     }
   ],
   "commands": {
-    "/safety-status": "Inspect Plane A fail-closed safety guard counters"
+    "/safety-status": "Inspect inline fail-closed safety guard counters"
   }
 }
