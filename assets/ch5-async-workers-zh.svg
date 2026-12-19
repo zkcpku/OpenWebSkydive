@@ -86,6 +86,6 @@
   <line x1="622" y1="234" x2="622" y2="256" stroke="#3fb950" stroke-width="1.5" marker-end="url(#ak)" />
   <line x1="840" y1="234" x2="840" y2="256" stroke="#3fb950" stroke-width="1.5" marker-end="url(#ak)" />
   <rect x="520" y="258" width="422" height="54" rx="6" class="c-grn" />
-  <text x="731" y="282" class="bt">回包过期校验门：(epoch, generation) -&gt; on(&quot;verb_result&quot;)</text>
+  <text x="731" y="282" class="bt">回包过期校验门：(epoch, generation) -&gt; on(&quot;tool_result&quot;)</text>
   <text x="731" y="297.5" class="bs">仅当意图未变才回注观察流；打断前的过期慢任务结果自动丢弃</text>
 </svg>

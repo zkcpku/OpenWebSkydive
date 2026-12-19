@@ -5,7 +5,7 @@
 | 术语 | 在本手册中的含义 |
 | :--- | :--- |
 | **Agent** | 把模型、上下文和动作接口组织成“观察环境 → 采取行动 → 观察新变化”闭环的系统。 |
-| **Harness（运行框架）** | 环绕模型的宿主程序，负责收发音视频与网页状态、解析动作指令、执行安全检查、管理会话与扩展。在本仓库中主要由 `@openskydive/duplex-core`、`@openskydive/protocol` 和 `@openskydive/omni-gateway` 组成。 |
+| **Harness（运行框架）** | 环绕模型的宿主程序，负责收发音视频与网页状态、解析动作指令、执行安全检查、管理会话与扩展。在本仓库中按单向分层由 `@openskydive/stream`、`@openskydive/duplex-core`、`@openskydive/protocol`、`@openskydive/omni-gateway` 与 `@openskydive/chrome-extension` 组成。 |
 | **回合制（Half-Duplex / Turn-based）** | 说完一句、模型生成一段、工具跑完一次，再进入下一轮的交替模式。同一时刻只有一方主导。 |
 | **全双工（Full-Duplex）** | 输入流（语音、网页画面、工具回执）与动作流（移动光标、点击、打字、画框、语音播报）同时开启，互不等对方完全结束。 |
 | **`epoch`** | 单调递增的整数序号（取代回合制的 `turn_id`）。每次发生打断（用户喊停、新指令覆盖旧指令、页面切入敏感区）时 `epoch` 加 `1`，所有带着旧 `epoch` 的未完成动作与异步回调都会被直接丢弃。 |
@@ -20,10 +20,10 @@
 | **四步动作状态（`begin` / `delta` / `ready` / `cancelled`）** | 一行指令从开始生成到落地的四个阶段：换行前读出坐标先移光标（`begin`）、文本指令逐字上屏（`delta`）、遇到换行符正式执行（`ready`）、中途被打断作废（`cancelled`）。 |
 | **`norm1000` 归一化坐标** | 把无论多宽多高的浏览器视口统一映射成 `0–1000` 网格。模型只报千分比位置，由宿主程序乘回真实像素，避免小模型做乘除法算错。 |
 | **画面过期拦截（`DisplayFrameFence`）** | 给模型生成的点击或画框指令打上它所依据的那一帧截图时间戳；如果执行前页面已经导航或大幅滚动，就拦住这记“闭眼点击”。 |
-| **插座（`bus.on(event, handler)`）** | 扩展介入运行生命周期的统一入口，包括 `"input"`、`"prompt"`、`"payload"`、`"action"`、`"verb_result"`、`"compact"`、`"preempt"` 和 `"dispose"`。 |
-| **动作改写（Action Rewrite）** | 在 `bus.on("action")` 中不暂停流，直接把高风险动作换成一个安全动作（例如把结账页的 `click` 改写成带 4 秒倒计时环的 `confirm 4000`），并自动跳过原动作的副作用。 |
+| **拦截插座（`pi.on(event, handler)`）** | 扩展介入运行生命周期的主干入口，包括同步热路径 `"percept"`、`"before_prompt"`、`"transform_outbound"`、`"before_action"`、`"tool_result"`、`"before_compact"`、`"preempt"`，以及允许 `await` 的 `"session_start"` 和 LIFO `"session_shutdown"`。 |
+| **动作改写（Action Rewrite）** | 在 Fail-Closed 安全门 `pi.on("before_action")` 中不暂停流，直接把高风险动作换成一个安全动作（例如把结账页的 `click` 改写成带 4 秒倒计时环的 `confirm 4000`），自动跳过原动作的副作用并通过 `ToolReceipt` 闭环。 |
 | **`appendEntry`（程序状态记录）** | 扩展写进本地事件日志的结构化状态，用来在 `/reload` 或重启后恢复自身模式，**不会拼进模型上下文消耗 Token**。 |
-| **旁路观察（`bus.tap`）** | 放在微任务队列里异步执行的只读观察接口，用于记日志、算指标或写追踪数据；即使慢或报错，也不会拖慢主干动作流。 |
+| **旁路观察与监视（`pi.observe` / `watch()`）** | `pi.observe` 是放在微任务队列里异步执行的只读观察接口（即使慢或报错也不会拖慢主干动作流）；`agent.watch()` 则为外部面板提供首包快照加增量事件的无损异步迭代流。 |
 | **`motor_ack`（执行回执）** | 浏览器插件真正执行完一批鼠标键盘动作后发回网关的轻量回执（不含截图），记录 `#序号` 已完成指令、光标坐标、长按修饰键与跳过的等待时间，用来区分“模型发出了指令”和“网页真的点到了”。 |
 | **批次截断原因（`BatchTruncationReason`）** | 当动作过慢或画面过期时，执行器整批截断未执行尾队列并回传的确定性状态码，含 `stale_input_context`、`missing_display_picture`、`review_cancelled`、`queue_full`、`command_before_typing_completed` 与 `lag_circuit_breaker`。 |
 | **补偿型部件 vs 边界型部件** | 补偿型部件（如分层锚点配额、同音词纠偏、默认收起冷门动词）是为了迁就当前小模型能力不足，模型变强后可以精简；边界型部件（如密码页遮蔽、画面过期拦截、取消、高危倒计时确认、独立验收）守的是真实世界风险边界，模型再强也不能省。 |

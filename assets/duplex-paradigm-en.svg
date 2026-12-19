@@ -49,7 +49,7 @@
   <rect x="778" y="47" width="12" height="12" rx="2" fill="#2a1d1f" stroke="#da3633" />
   <text x="796" y="57" class="legend-text">Turn / Framing Stall</text>
   <rect x="954" y="47" width="12" height="12" rx="2" fill="#241d33" stroke="#8957e5" stroke-dasharray="3 2" />
-  <text x="972" y="57" class="legend-text">Side-Channel Tap</text>
+  <text x="972" y="57" class="legend-text">Detached observe</text>
 
   <!-- LEFT PANEL: Half-Duplex ReAct Paradigm (pi) -->
   <rect x="24" y="86" width="532" height="432" rx="8" class="panel" />
@@ -85,14 +85,14 @@
 
   <!-- RIGHT PANEL: Full-Duplex Event Bus -->
   <rect x="574" y="86" width="562" height="432" rx="8" class="panel-accent" />
-  <text x="594" y="114" class="sec-title">B. Full-Duplex Event Bus (@openskydive/duplex-core + DuplexAgent)</text>
+  <text x="594" y="114" class="sec-title">B. Full-Duplex Event Bus (@openskydive/stream + duplex-core + DuplexAgent)</text>
   <text x="594" y="134" class="desc">Premise: Model watches/listens continuously and emits "." to stay silent</text>
 
   <rect x="594" y="152" width="522" height="76" rx="6" class="box-in" />
   <text x="610" y="173" class="label">1. Input Stream + Delivery Modes</text>
-  <text x="1102" y="173" text-anchor="end" class="mono-green">on("input" | "payload")</text>
+  <text x="1102" y="173" text-anchor="end" class="mono-green">percept · transform_outbound</text>
   <text x="610" y="193" class="desc">• coSpeak (concurrent) / steer (0ms preempt) / followUp (quiescent drain)</text>
-  <text x="610" y="211" class="desc">• Vault shield, static-frame dedupe, voice barge-in &amp; payload projection</text>
+  <text x="610" y="211" class="desc">• Vault shield, static-frame dedupe, voice barge-in &amp; ephemeralTail</text>
 
   <line x1="650" y1="228" x2="650" y2="250" stroke="#3fb950" stroke-width="1.4" marker-end="url(#arrow-green)" />
   <text x="662" y="243" class="desc">Multimodal Duplex Model (co-speech KV pre-warm · "." active silence)</text>
@@ -107,15 +107,15 @@
   <line x1="762" y1="336" x2="762" y2="356" stroke="#58a6ff" stroke-width="1.4" marker-end="url(#arrow-blue)" />
 
   <rect x="594" y="358" width="334" height="78" rx="6" class="box-out" />
-  <text x="608" y="379" class="label">3. Sync Action Guard</text>
-  <text x="914" y="379" text-anchor="end" class="mono">bus.on("action")</text>
+  <text x="608" y="379" class="label">3. Fail-Closed Gate</text>
+  <text x="914" y="379" text-anchor="end" class="mono">pi.on("before_action")</text>
   <text x="608" y="398" class="desc">No await allowed; fail-closed per action;</text>
   <text x="608" y="415" class="desc">rewrites checkout click → confirm 4000</text>
 
   <line x1="928" y1="397" x2="948" y2="397" stroke="#a371f7" stroke-width="1.3" stroke-dasharray="3 2" marker-end="url(#arrow-purple)" />
 
   <rect x="950" y="358" width="166" height="78" rx="6" class="box-tap" />
-  <text x="964" y="379" class="label">Detached tap('*')</text>
+  <text x="964" y="379" class="label">pi.observe('*')</text>
   <text x="964" y="398" class="desc">motor_ack &amp; Epoch</text>
   <text x="964" y="415" class="desc">Spans (0ms stall)</text>
 

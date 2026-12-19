@@ -6,12 +6,13 @@
 
 ## 分层一览
 
-本仓库参照 `pi-mono` 把通用微内核与浏览器业务层拆成四个包：
+本仓库参照 `pi-mono` 的单向分层哲学，按职责由底向上拆成五包四层：
 
-1. **`packages/duplex-core/`**：零第三方依赖的通用双工微内核。不知道浏览器、DOM 或具体模型协议，只管 `epoch`、三种投递方式、逐字符行解析器、扩展插座 `bus.on(...)` 与追踪 Span。
-2. **`packages/protocol/`**：浏览器领域的 `DuplexAgent`、同构会话协调器 `HostSessionCoordinator`、34 个内置动作指令定义、`norm1000` 坐标换算、画面过期拦截 `DisplayFrameFence`、虚拟文件系统 `VFS`、滑动上下文账本以及默认扩展组合。
-3. **`packages/omni-gateway/`**：WebSocket / HTTP 双工网关、`.ts` / `.mjs` 扩展自动发现与零临时文件加载器、多模型后端适配器（本地 MLX、vLLM-Omni、Gemini Live、百炼 Qwen-Omni）、TypeScript SDK、YAML 工作流与 MCP 服务。
-4. **`packages/chrome-extension/`**：Chrome Manifest V3 侧边栏与内容脚本，负责 CDP 截屏、9 步无障碍树提取、双光标移动、逐字输入、Shadow DOM 视觉标注与倒计时确认环。
+0. **`packages/stream/`（L0）**：零 DOM/Node 全局依赖的同构双工模型流底座（`EventStream`、`DuplexProviderPort`、保护前缀 KV 缓存的 `CascadedDuplexProvider`、`VllmOmniProvider`、`GeminiLiveProvider`、`DashScopeOmniProvider`、`MockDuplexProvider`）。
+1. **`packages/duplex-core/`（L1）**：零第三方依赖的通用双工微内核。不知道浏览器、DOM 或具体模型协议，只管 `epoch`、`TimelineLedger`、三种投递方式、逐字符行解析器、三平面扩展接口（`pi.on` + `pi.observe` + `watch()`）、可组合 `VerbMask` 与追踪 Span。
+2. **`packages/protocol/`（L2）**：浏览器领域的 `DuplexAgent`、同构会话协调器 `HostSessionCoordinator`、单表 `BUILTIN_BROWSER_VERBS`、`norm1000` 坐标换算、画面过期拦截 `DisplayFrameFence`、虚拟文件系统 `VFS`、`ToolReceipt` 闭环以及默认扩展组合。
+3. **`packages/omni-gateway/`（L3）**：WebSocket / HTTP 双工网关、鉴权 WS 控制面、`.ts` / `.mjs` 扩展自动发现与零临时文件加载器、TypeScript SDK、YAML 工作流与 MCP 服务。
+4. **`packages/chrome-extension/`（L3）**：Chrome Manifest V3 侧边栏与内容脚本，复用 `@openskydive/stream` 与 `HostSessionCoordinator`，负责 CDP 截屏、9 步无障碍树提取、双光标移动、逐字输入、Shadow DOM 视觉标注与倒计时确认环。
 
 ## 按问题查源码
 
@@ -28,8 +29,8 @@
 | **会话内虚拟文件系统 `VFS` 与不堵流的窗口压缩 `/compact`** | [`packages/protocol/src/vfs.ts`](../packages/protocol/src/vfs.ts)、[`packages/protocol/src/context-window.ts`](../packages/protocol/src/context-window.ts) | [`packages/protocol/test/protocol.test.ts`](../packages/protocol/test/protocol.test.ts) | [第二章](./02-observation-and-context.md) |
 | **逐字符行解析器（`<think>` 剥离、`CRLF`、代理对守卫、`begin`/`delta`/`ready`/`cancelled`）** | [`packages/duplex-core/src/stream-parser.ts`](../packages/duplex-core/src/stream-parser.ts)、[`packages/protocol/src/dsl.ts`](../packages/protocol/src/dsl.ts) | [`packages/duplex-core/test/duplex-core.test.ts`](../packages/duplex-core/test/duplex-core.test.ts)（含 1,000 种子随机分块测试） | [第三章](./03-streaming-actions.md) |
 | **34 个内置动作语法、提示词生成与受限解码 EBNF** | [`packages/protocol/src/dsl.ts`](../packages/protocol/src/dsl.ts)、[`packages/protocol/src/prompt.ts`](../packages/protocol/src/prompt.ts) | [`packages/protocol/test/protocol.test.ts`](../packages/protocol/test/protocol.test.ts) | [第三章](./03-streaming-actions.md) |
-| **统一扩展插座 `bus.on(...)`、动作改写与 `registerVerb`** | [`packages/duplex-core/src/types.ts`](../packages/duplex-core/src/types.ts)、[`packages/protocol/src/duplex-agent.ts`](../packages/protocol/src/duplex-agent.ts) | [`packages/duplex-core/test/duplex-core.test.ts`](../packages/duplex-core/test/duplex-core.test.ts) | [第四章](./04-extensions.md) |
-| **自动发现、AST 虚拟模块 `.ts`/`.mjs` 加载与 `/reload` 热重载** | [`packages/omni-gateway/src/extension-loader.ts`](../packages/omni-gateway/src/extension-loader.ts) | [`packages/omni-gateway/test/gateway.test.ts`](../packages/omni-gateway/test/gateway.test.ts) | [第四章](./04-extensions.md) |
+| **三平面扩展接口（`pi.on` / `pi.observe` / `watch()`）、快捷键、动态切模型、可组合 `VerbMask` 与 `registerVerb`** | [`packages/duplex-core/src/types.ts`](../packages/duplex-core/src/types.ts)、[`packages/protocol/src/duplex-agent.ts`](../packages/protocol/src/duplex-agent.ts) | [`packages/duplex-core/test/duplex-core.test.ts`](../packages/duplex-core/test/duplex-core.test.ts) | [第四章](./04-extensions.md) |
+| **`package.json` `"openskydive"` 插件包清单、零 `eval` 声明式扩展（`.ext.json`）与 `.ts` 热重载** | [`packages/omni-gateway/src/extension-loader.ts`](../packages/omni-gateway/src/extension-loader.ts)、[`packages/protocol/src/declarative-extension.ts`](../packages/protocol/src/declarative-extension.ts) | [`packages/omni-gateway/test/gateway.test.ts`](../packages/omni-gateway/test/gateway.test.ts)、[`packages/protocol/test/duplex-agent.test.ts`](../packages/protocol/test/duplex-agent.test.ts) | [第四章](./04-extensions.md) |
 | **四个可直接运行的单文件扩展示例** | [`examples/extensions/pin-compare-extension.mjs`](../examples/extensions/pin-compare-extension.mjs)、[`deferred-verbs-extension.ts`](../examples/extensions/deferred-verbs-extension.ts)、[`guide-mode-extension.mjs`](../examples/extensions/guide-mode-extension.mjs)、[`flight-recorder-extension.mjs`](../examples/extensions/flight-recorder-extension.mjs) | [`packages/omni-gateway/test/gateway.test.ts`](../packages/omni-gateway/test/gateway.test.ts) | [第四章](./04-extensions.md) |
 | **按 `epoch` 串联的 `DuplexSpanRecord`、Perfetto 火焰图导出与物理回执 `motor_ack`** | [`packages/duplex-core/src/spans.ts`](../packages/duplex-core/src/spans.ts)（`formatPerfettoTraceJson`）、[`packages/protocol/src/duplex-extensions.ts`](../packages/protocol/src/duplex-extensions.ts)（`causalSpanExtension`） | [`packages/duplex-core/test/duplex-core.test.ts`](../packages/duplex-core/test/duplex-core.test.ts) | [第五章](./05-observability-and-eval.md)、[循环工作原理](./agent-loop.md) |
 | **仓库目录导航 `AGENTS.md` 与架构防退化准则 `design.md`** | [`AGENTS.md`](../AGENTS.md)、[`design.md`](../design.md) | [`packages/protocol/test/duplex-agent.test.ts`](../packages/protocol/test/duplex-agent.test.ts) | [循环工作原理](./agent-loop.md) |

@@ -54,7 +54,7 @@ stateDiagram-v2
 
 1. **`op: "begin"` (pre-newline cursor flight)**: As soon as `click 420,310` finishes its digits, `preview` maps `(420, 310)` and glides the visual cursor toward the target *before* `\n` is decoded, giving both a latency head start (`preNewlineHeadStartMs`) and visual intent preview. Reversible cursor motion is safe before `\n`; irreversible mouse-down waits for `ready`.
 2. **`op: "delta"` (live typing)**: Each decoded character of `t 16GB Air comparison` appends immediately into the focused field.
-3. **`op: "ready"` (guarded commit)**: On `\n` (or `flush`), the parsed action enters `bus.on("action")` before dispatching to the browser or `verb.execute`.
+3. **`op: "ready"` (guarded commit)**: On `\n` (or `flush`), the parsed action enters `pi.on("before_action")` before dispatching to the browser or `verb.execute`.
 4. **`op: "cancelled"` (clean rollback)**: Mid-line preemption emits `cancelled` with the same `id` so the UI retracts any preview cursor.
 
 On the browser side ([`cdp-controller.ts`](../packages/chrome-extension/src/cdp-controller.ts)), `CdpTabController` enforces [`design.md`](../design.md) Law A via a bounded single-actor serial queue (max `32` batches -> `queue_full`; conflicting command mid-`LiveTyping` -> `command_before_typing_completed`), paired with `Round-trip time` and monotonic `#seq` entries in `Confirmed commands` (`#41 move 320,240`, `#42 click 320,240`) so the model never double-clicks while a glide is still in flight.
@@ -75,10 +75,10 @@ Using character-code range checks instead of regexes on the hot path sustains **
 
 ## 3.5 Dynamic verb masking (`setActiveVerbs`) & model co-design
 
-Exposing fifty specialized verbs at once dilutes a 4B model's logits. **[Built-in] + [Extension]** Mirroring `pi`'s `setActiveTools`, OpenWebSkydive pairs **`bus.setActiveVerbs(verbs)`** with live EBNF regeneration:
+Exposing fifty specialized verbs at once dilutes a 4B model's logits. **[Built-in] + [Extension]** Mirroring `pi`'s `setActiveTools`, OpenWebSkydive pairs host `bus.setActiveVerbs(verbs)` and composable extension **`ctx.setVerbMask(...)`** with live EBNF regeneration:
 
 - **Lean default verb set**: Keep core navigation/pointer verbs plus `use <capability>` active by default.
-- **Zero-turn URL unmasking**: In [`examples/extensions/deferred-verbs-extension.ts`](../examples/extensions/deferred-verbs-extension.ts), `bus.on("input")` inspects `frame.url` and unmasks `cite` and `tag` in `< 0.05 ms` when entering `arxiv.org` or `scholar.google.com`, avoiding an extra `tool_search` turn.
+- **Zero-turn URL unmasking**: In [`examples/extensions/deferred-verbs-extension.ts`](../examples/extensions/deferred-verbs-extension.ts), `pi.on("percept")` inspects `frame.url` and calls `ctx.setVerbMask({ unmaskDeferred: ["cite", "tag"] })` in `< 0.05 ms` when entering `arxiv.org` or `scholar.google.com` (composing cleanly with read-only `allowOnly` masks), avoiding an extra `tool_search` turn.
 - **Synchronized EBNF grammar**: [`buildEbnfGrammar`](../packages/duplex-core/src/bus.ts) prunes inactive verbs from the constrained decoding grammar while [`design.md`](../design.md) Rule 6 keeps compensating small-model scaffolds separate from permanent permission boundaries:
 
 <div align="center">

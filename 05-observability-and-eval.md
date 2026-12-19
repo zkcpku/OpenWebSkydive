@@ -2,7 +2,7 @@
 
 **简体中文** | [English](./05-observability-and-eval.en.md)
 
-> **阅读路线**：先解决没有离散轮次号以后“出了事故怎么串起整条证据链”（5.1）；再看旁路观察 `bus.tap` 怎样做到写慢日志也不拖慢主干流（5.2）；接着用同一套微内核跑通浏览器、语音改代码和机械臂限位三个场景，检验抽象有没有夹带私货（5.3）；最后落实 `pi-agent-book` 第七章的核心准则：评估对象是“模型 + Harness”，验收要查真实世界状态，不听模型口头汇报（5.4）。
+> **阅读路线**：先解决没有离散轮次号以后“出了事故怎么串起整条证据链”（5.1）；再看旁路观察 `pi.observe` 怎样做到写慢日志也不拖慢主干流（5.2）；接着用同一套微内核跑通浏览器、语音改代码和机械臂限位三个场景，检验抽象有没有夹带私货（5.3）；最后落实 `pi-agent-book` 第七章的核心准则：评估对象是“模型 + Harness”，验收要查真实世界状态，不听模型口头汇报（5.4）。
 
 ---
 
@@ -16,7 +16,7 @@
 
 ### 1. 以 `epoch` 分组的追踪记录 `DuplexSpanRecord`
 
-[`causalSpanExtension`](../packages/protocol/src/duplex-extensions.ts)（底层复用 [`createCoreSpanExtension`](../packages/duplex-core/src/spans.ts)）把同一个 `epoch` 内发生的所有关键节点串在同一个 `traceId`（如 `skydive:epoch:3`）下面：
+[`causalSpanExtension`](../packages/protocol/src/duplex-extensions.ts)（底层复用 [`createCausalSpanExtension`](../packages/duplex-core/src/spans.ts)）把同一个 `epoch` 内发生的所有关键节点串在同一个 `traceId`（如 `skydive:epoch:3`）下面：
 
 | Span 名称 | 记录什么事实 | 关键诊断字段 |
 | :--- | :--- | :--- |
@@ -46,32 +46,32 @@
 
 ---
 
-## 5.2 旁路观察 `bus.tap`：慢日志绝不能反压快动作
+## 5.2 旁路观察 `pi.observe`：慢日志绝不能反压快动作
 
 假设你写了一个黑匣子扩展（如 [`examples/extensions/flight-recorder-extension.mjs`](../examples/extensions/flight-recorder-extension.mjs)），把每一条 Span 实时写进本地 `.jsonl` 文件，或者通过 HTTP 发给远端 Langfuse / OpenTelemetry 收集器。如果磁盘偶发卡顿 100 毫秒，甚至远端收集器挂了抛异常，能影响正在进行的语音浏览吗？
 
 **绝对不能。**
 
-**【内建】** 这就是为什么内核把“改变行为的插座 `bus.on(...)`”和“只看不改的旁路 `bus.tap(...)`”严格分开：
+**【内建】** 这就是为什么内核把“改变行为的拦截插座 `pi.on(...)`”和“只看不改的观测旁路 `pi.observe(...)`”严格分开：
 
 ```ts
 // 简化自 packages/duplex-core/src/kernel.ts
-emitTap(channel, payload, ctxFactory) {
-  for (const entry of this.taps) {
+emitObservation(channel, payload, ctxFactory) {
+  for (const entry of this.observers) {
     // 放进微任务异步派发，主干动作流耗时严格为 0
     queueMicrotask(async () => {
       try {
-        await entry.observer(payload, ctxFactory(entry.owner.name));
+        await entry.observer(payload, ctxFactory(entry.owner));
       } catch (err) {
         // 慢 I/O 报错只记入该扩展自己的诊断计数，绝不往主循环冒泡
-        this.recordExtensionError(`tap:${channel}`, err, entry.owner.name);
+        this.recordExtensionError(`observe:${channel}`, err, entry.owner.name);
       }
     });
   }
 }
 ```
 
-哪怕某个 `tap("*")` 观察者在里面 `await` 慢网络请求，甚至直接 `throw new Error("disk full")`，主干上的光标移动、打字和急停抢占也不会受到一丝拖累，错误还会按扩展名字精确记在 `diagnostics().errorsByExtension` 名下，一眼定位是谁坏了。
+哪怕某个 `pi.observe("*")` 观察者在里面 `await` 慢网络请求，甚至直接 `throw new Error("disk full")`，主干上的光标移动、打字和急停抢占也不会受到一丝拖累，错误还会按扩展名字精确记在 `diagnostics().errorsByExtension` 名下，一眼定位是谁坏了。
 
 ---
 
@@ -81,7 +81,7 @@ emitTap(channel, payload, ctxFactory) {
 
 **【内建】** 在 [`packages/duplex-core/test/duplex-core.test.ts`](../packages/duplex-core/test/duplex-core.test.ts) 与 [`examples/duplex-paradigm-demo.mjs`](../examples/duplex-paradigm-demo.mjs) 中，同一套 `DuplexBus` 跑通了三个时间尺度各异的闭环：
 
-| 场景 | 输入流喂什么 | 行指令长什么样 | `bus.on("action")` 护栏管什么 | 抢占 `epoch++` 发生时干什么 |
+| 场景 | 输入流喂什么 | 行指令长什么样 | `pi.on("before_action")` 护栏管什么 | 抢占 `epoch++` 发生时干什么 |
 | :--- | :--- | :--- | :--- | :--- |
 | **1. 浏览器共览（毫秒至秒级）** | 网页帧 + 语音子句 | `c420,310`、`pin 320,480 : Air` | 结账页把 `click` 改写成 `confirm 4000` 倒计时 | 作废半行指令、撤掉未点下的确认环 |
 | **2. 语音辅助改代码（秒级）** | 口述需求 + 测试输出 | `edit src/a.ts`、`run rm -rf ...` | 把危险 `run rm -rf` 改写成待确认命令并自动跳过 `run.execute` | 通过 `ctx.signal` 终止正在跑的长耗时单测 |
@@ -156,7 +156,7 @@ flowchart TB
 ## 带走几句话
 
 1. 全双工流里没有轮次号，靠 `epoch` 把输入、换行前预移、护栏改写、异步动词和浏览器物理回执 `motor_ack` 串成完整证据链。
-2. 只读观察一律走 `bus.tap` 微任务旁路：慢日志、写磁盘或远端上报就算挂了，也不能给实时动作流增加一毫秒背压。
+2. 只读观察一律走 `pi.observe` 微任务旁路：慢日志、写磁盘或远端上报就算挂了，也不能给实时动作流增加一毫秒背压。
 3. 同一个 `@openskydive/duplex-core` 微内核能原样跑通网页共览、语音改代码和机械臂限速，说明五个控制原语不依赖特定业务外壳。
 4. 验收永远查真实世界状态（DOM 值、页面跳转、标注几何位置），不听模型口头汇报，并同时盯住任务完成率与流式延迟两根标尺。
 

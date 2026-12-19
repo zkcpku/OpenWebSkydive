@@ -85,13 +85,13 @@
   <text x="586" y="195" class="bt">FNV-1a Dedupe</text>
   <text x="586" y="210.5" class="bmg">Skip static frames</text>
   <rect x="665" y="164" width="132" height="68" rx="6" class="c-amb" />
-  <text x="731" y="195" class="bt">on(&quot;payload&quot;)</text>
-  <text x="731" y="210.5" class="bmy">1-call wire only</text>
+  <text x="731" y="195" class="bt">ephemeralTail</text>
+  <text x="731" y="210.5" class="bmy">transform_outbound</text>
   <rect x="810" y="164" width="132" height="68" rx="6" class="c-blue" />
-  <text x="876" y="195" class="bt">ContextLedger</text>
-  <text x="876" y="210.5" class="bm">Clean clauses only</text>
+  <text x="876" y="195" class="bt">TimelineLedger</text>
+  <text x="876" y="210.5" class="bm">cleanText clauses</text>
   <line x1="731" y1="232" x2="731" y2="258" stroke="#58a6ff" stroke-width="1.5" marker-end="url(#ab)" />
   <rect x="520" y="260" width="422" height="52" rx="6" class="c-sky" />
-  <text x="731" y="283" class="bt">Watermark Rollover: on(&quot;compact&quot;) + VFS (pins.md)</text>
+  <text x="731" y="283" class="bt">Watermark Rollover: before_compact + VFS (pins.md)</text>
   <text x="731" y="298.5" class="bs">Rolls window without stalling audio; VFS keeps notes</text>
 </svg>

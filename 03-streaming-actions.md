@@ -60,7 +60,7 @@ stateDiagram-v2
 
 1. **`op: "begin"`（光标提前移动）**：当模型正在输出 `click 420,310`，只要两个坐标数字一成形，哪怕行尾换行符还没解码出来，解析器就已经触发 `preview` 回调算出屏幕像素，让页面上的虚拟光标平滑移向 `(420, 310)`。等几十毫秒后 `\n` 到达时，光标已经在按钮上方就位了，用户还能提前从光标轨迹看出“它打算点哪儿”，不对劲立刻喊停。
 2. **`op: "delta"`（逐字实时上屏）**：当模型输出 `t 16G 轻薄本对比` 时，每解码出一个完整字符，就发出一条 `delta` 追加到输入框里，视觉体验就像真人在打字，而不是卡顿两秒后突然啪地粘贴一整段。
-3. **`op: "ready"`（正式执行检查）**：遇到 `\n`（或流结束 `flush`）时，整行参数解析完毕，进入第四章的 `bus.on("action")` 安全检查，通过后才真正触发鼠标按下或自定义动词的 `execute`。
+3. **`op: "ready"`（正式执行检查）**：遇到 `\n`（或流结束 `flush`）时，整行参数解析完毕，进入第四章的 `pi.on("before_action")` 安全门检查，通过后才真正触发鼠标按下或自定义动词的 `execute`。
 4. **`op: "cancelled"`（半途作废）**：如果这行还没遇到 `\n` 用户就喊了“停”，解析器立即发出同 `id` 的 `cancelled`，通知前端收起预移光标或停止后续键入。
 
 在浏览器落地侧（[`cdp-controller.ts`](../packages/chrome-extension/src/cdp-controller.ts)），`CdpTabController` 按 [`design.md`](../design.md) 法则 A 维护有界单通道串行队列（最多 `32` 批，超限返回 `queue_full`；流式 `text` 未闭合前插进冲突指令返回 `command_before_typing_completed`），并配合逐帧状态头里的 `Round-trip time` 与单调序号账本 `Confirmed commands`（如 `#41 move 320,240`、`#42 click 320,240`），防止模型在动作滑行途中误判没点上而重复连点。
@@ -85,10 +85,10 @@ stateDiagram-v2
 
 随着你往系统里装入比价插件、科研文献引用插件、内网报销插件，可用指令会从十几个涨到四五十个。这时候如果把所有指令说明一股脑全塞进系统提示词，本地 4B 小模型很快就会出现两个毛病：一是提示词变长拖慢首包；二是模型在普通购物页上莫名其妙去调论文引用指令 `cite`。
 
-**【内建】+【扩展】** 对照 `pi` 的 `setActiveTools`，本仓库提供了 **`bus.setActiveVerbs(verbs)`** 与受限解码语法（[`prompt.ts`](../packages/protocol/src/prompt.ts)）两层手段：
+**【内建】+【扩展】** 对照 `pi` 的 `setActiveTools`，本仓库提供了宿主级 `bus.setActiveVerbs(verbs)`、扩展级可组合 **`ctx.setVerbMask(...)`** 与受限解码语法（[`prompt.ts`](../packages/protocol/src/prompt.ts)）两层手段：
 
 - **默认只露高频基础动作**：启动时只激活 `move`、`click`、`scroll`、`text`、`goto`、`say`、`idle` 等十来个核心动作，外加一个轻量的解锁动词 `use <能力名>`。
-- **看页面域名零回合自动解锁**：在 [`examples/extensions/deferred-verbs-extension.ts`](../examples/extensions/deferred-verbs-extension.ts) 中，扩展在 `bus.on("input")` 里检查当前帧 URL。一旦发现你打开了 `arxiv.org` 或 `scholar.google.com`，当场调用 `ctx.setActiveVerbs(...)` 把 `cite` 和 `tag` 加进活跃列表，**不需要像回合制那样先浪费一轮模型调用去跑 `tool_search`**。
+- **看页面域名零回合自动解锁**：在 [`examples/extensions/deferred-verbs-extension.ts`](../examples/extensions/deferred-verbs-extension.ts) 中，扩展在 `pi.on("percept")` 里检查当前帧 URL。一旦发现你打开了 `arxiv.org` 或 `scholar.google.com`，当场调用 `ctx.setVerbMask({ unmaskDeferred: ["cite", "tag"] })` 把 `cite` 和 `tag` 并集解锁（同时不破坏其他扩展设置的只读 `allowOnly` 交集掩码），**不需要像回合制那样先浪费一轮模型调用去跑 `tool_search`**。
 - **同步收紧 EBNF 解码语法**：调用 `setActiveVerbs` 后，不仅未激活的动词在执行层会被拒绝，[`buildEbnfGrammar`](../packages/duplex-core/src/bus.ts) 生成的 EBNF 语法也会同步剔除这些动词分支。在支持受限解码的本地推理后端（如 MLX / vLLM / llama.cpp）上，模型在采样层就根本吐不出未激活或格式错误的指令。
 
 > **能力标尺提醒**：用 EBNF 硬性约束输出格式、以及把冷门动词藏在 `use` 后面，对 4B 小模型效果极好（属于高价值的**补偿型部件**）；而在动作执行入口按 `activeVerbs` 拒绝当前模式不允许的动词（例如只读领航模式 `/guide strict` 下禁用 `click` 和 `text`），则是实打实的权限**边界型部件**。
@@ -109,7 +109,7 @@ stateDiagram-v2
 
 **绝对不能。** 原因有两条：
 1. 在换行符到达前，数字本身可能还没输完。例如模型想输出 `click 82,74` 时，刚吐到 `click 82,7` 坐标就已经是合法数字了；一旦提前点下去，点的就是 `(82, 7)` 这个半截坐标。
-2. 更关键的是，移动虚拟光标是**无外部副作用的可逆预览**，而鼠标点击会产生不可撤回的页面副作用，必须等整行闭合进入 `ready` 阶段、通过 `bus.on("action")` 护栏检查后才能触发。
+2. 更关键的是，移动虚拟光标是**无外部副作用的可逆预览**，而鼠标点击会产生不可撤回的页面副作用，必须等整行闭合进入 `ready` 阶段、通过 `pi.on("before_action")` 护栏检查后才能触发。
 
 </details>
 

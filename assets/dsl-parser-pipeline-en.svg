@@ -64,7 +64,7 @@
   <text x="406" y="170" class="mono">c420,310 | tap320,240 | pin320,480:Air</text>
 
   <rect x="394" y="194" width="300" height="50" rx="5" class="chip" />
-  <text x="406" y="213" class="lbl">O(1) Verb Map + activeVerbs Gate</text>
+  <text x="406" y="213" class="lbl">O(1) Verb Map + setVerbMask Gate</text>
   <text x="406" y="231" class="desc">34 built-in verbs + extension registerVerb specs</text>
 
   <rect x="394" y="252" width="300" height="44" rx="5" class="chip" />
@@ -90,7 +90,7 @@
 
   <rect x="762" y="222" width="276" height="38" rx="5" class="chip" />
   <text x="774" y="240" class="mono-p">op: "ready"</text>
-  <text x="858" y="240" class="desc">\n reached -&gt; on("action")</text>
+  <text x="858" y="240" class="desc">\n -&gt; on("before_action")</text>
   <text x="774" y="254" class="desc">allow / block / rewrite to confirm</text>
 
   <rect x="762" y="266" width="276" height="34" rx="5" class="chip" />

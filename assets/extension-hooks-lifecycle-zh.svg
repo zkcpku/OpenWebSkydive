@@ -41,7 +41,7 @@
   <rect width="1080" height="580" rx="10" class="bg" />
 
   <!-- Header -->
-  <text x="26" y="34" class="title">扩展系统结构：目录自动发现、.ts 加载与统一 bus.on(...) 插座</text>
+  <text x="26" y="34" class="title">扩展系统结构：目录自动发现、.ts 加载与三平面 pi.on / observe 接口</text>
   <text x="26" y="54" class="subtitle">延续 pi 扩展的事件插座设计，按流上时延约束区分输入、请求载荷、动作检查与旁路观察</text>
 
   <!-- TOP BAND: Loader, Precedence & Hot-Reload -->
@@ -55,19 +55,19 @@
 
   <rect x="364" y="108" width="346" height="54" rx="5" class="chip" />
   <text x="376" y="126" class="lbl">AST 虚拟模块编译加载（原生 .ts 与 .mjs）</text>
-  <text x="376" y="143" class="mono">@openskydive/{protocol,duplex-core,omni-gateway}</text>
+  <text x="376" y="143" class="mono">@openskydive/{stream,duplex-core,protocol}</text>
   <text x="376" y="156" class="desc">零临时文件 Data URL · 原样保留 import.meta.url/dirname</text>
 
   <rect x="724" y="108" width="314" height="54" rx="5" class="chip" />
-  <text x="736" y="126" class="lbl">异步预演录制 + /reload 热重载切换</text>
-  <text x="736" y="143" class="mono-g">async(bus) → &lt;0.05ms 同步挂载 | generation++</text>
-  <text x="736" y="156" class="desc">LIFO on("dispose") 清理 · appendEntry 本地状态恢复</text>
+  <text x="736" y="126" class="lbl">Pkg 清单 / .ext.json + /reload 热重载切换</text>
+  <text x="736" y="143" class="mono-g">useAsync 原生挂载 · setModel | generation++</text>
+  <text x="736" y="156" class="desc">LIFO session_shutdown 清理 · appendEntry 状态恢复</text>
 
   <!-- MIDDLE BAND: Real-Time Event Bus -->
   <rect x="24" y="192" width="1032" height="252" rx="8" class="band-bus" />
-  <text x="42" y="216" class="sec">2. 流上的四个生命周期插座（DuplexKernelEngine · 按扩展独立记录来源与报错）</text>
+  <text x="42" y="216" class="sec">2. 主干流同步拦截插座（DuplexKernelEngine · Fail-Closed 门禁与按扩展归因）</text>
 
-  <!-- Row 1: Input -> on("input") -> on("payload") -> Model -->
+  <!-- Row 1: Input -> pi.on("percept") -> transform_outbound -> Model -->
   <rect x="42" y="232" width="186" height="78" rx="6" class="node-in" />
   <text x="54" y="252" class="lbl">三种运行中输入</text>
   <text x="54" y="269" class="mono-g">coSpeak  (边听边做)</text>
@@ -77,33 +77,33 @@
   <line x1="228" y1="271" x2="254" y2="271" stroke="#3fb950" stroke-width="1.5" marker-end="url(#ag)" />
 
   <rect x="256" y="232" width="228" height="78" rx="6" class="node-in" />
-  <text x="268" y="252" class="lbl">① 输入过滤</text>
-  <text x="472" y="252" text-anchor="end" class="mono-g">on("input")</text>
+  <text x="268" y="252" class="lbl">① 感知过滤</text>
+  <text x="472" y="252" text-anchor="end" class="mono-g">pi.on("percept")</text>
   <text x="268" y="270" class="desc">• 区分投递方式与当前是否空闲</text>
-  <text x="268" y="285" class="desc">• 返回 null 直接丢弃敏感页或噪声帧</text>
-  <text x="268" y="300" class="desc">• 按页面域名自动开关活跃动词</text>
+  <text x="268" y="285" class="desc">• suppress 丢弃敏感页或噪声帧</text>
+  <text x="268" y="300" class="desc">• 按域名用 setVerbMask 解锁动词</text>
 
   <line x1="484" y1="271" x2="510" y2="271" stroke="#3fb950" stroke-width="1.5" marker-end="url(#ag)" />
 
   <rect x="512" y="232" width="232" height="78" rx="6" class="node-wire" />
-  <text x="524" y="252" class="lbl">② 本次载荷改写</text>
-  <text x="732" y="252" text-anchor="end" class="mono">on("payload")</text>
+  <text x="524" y="252" class="lbl">② 瞬时尾部</text>
+  <text x="732" y="252" text-anchor="end" class="mono">transform_outbound</text>
   <text x="524" y="270" class="desc">• 禁 Promise · 仅改本次发出的请求</text>
-  <text x="524" y="285" class="desc">• 如 /guide 临时附加只读提示</text>
-  <text x="524" y="300" class="desc">• 不污染持久会话记录与文件</text>
+  <text x="524" y="285" class="desc">• ephemeralTail 附加 /guide 与锚点</text>
+  <text x="524" y="300" class="desc">• 保护 cleanText 前缀 KV 缓存</text>
 
   <line x1="744" y1="271" x2="770" y2="271" stroke="#58a6ff" stroke-width="1.5" marker-end="url(#ab)" />
 
   <rect x="772" y="232" width="266" height="78" rx="6" class="node-llm" />
-  <text x="784" y="252" class="lbl">多模态模型 + 活跃动词表</text>
-  <text x="784" y="270" class="mono">on("prompt") + setActiveVerbs</text>
+  <text x="784" y="252" class="lbl">多模态模型 + 可组合动词掩码</text>
+  <text x="784" y="270" class="mono">before_prompt + setVerbMask</text>
   <text x="784" y="286" class="desc">逐字符流式输出单行动作指令</text>
   <text x="784" y="301" class="mono-g">pin320,480:Air\nc820,740\n.</text>
 
   <!-- Down connector from Model to action row -->
   <path d="M 905 310 L 905 334 L 960 334 L 960 348" fill="none" stroke="#58a6ff" stroke-width="1.5" marker-end="url(#ab)" />
 
-  <!-- Row 2: Parser -> on("action") -> Actuator & execute -> on("verb_result") -->
+  <!-- Row 2: Parser -> before_action -> Actuator & execute -> tool_result -->
   <rect x="822" y="350" width="216" height="78" rx="6" class="node-act" />
   <text x="834" y="370" class="lbl">流式行指令解析器</text>
   <text x="834" y="388" class="mono">begin → delta → ready</text>
@@ -113,9 +113,9 @@
   <line x1="822" y1="389" x2="794" y2="389" stroke="#58a6ff" stroke-width="1.5" marker-end="url(#ab)" />
 
   <rect x="534" y="350" width="258" height="78" rx="6" class="node-valve" />
-  <text x="546" y="370" class="lbl">③ 动作检查</text>
-  <text x="780" y="370" text-anchor="end" class="mono-r">on("action") (禁 await)</text>
-  <text x="546" y="388" class="desc">• 返回 Promise 立即抛 TypeError</text>
+  <text x="546" y="370" class="lbl">③ 安全门</text>
+  <text x="780" y="370" text-anchor="end" class="mono-r">before_action (禁 await)</text>
+  <text x="546" y="388" class="desc">• 抛错或返回 Promise 当场阻断</text>
   <text x="546" y="403" class="desc">• 动作改写 click → confirm 4000</text>
   <text x="546" y="418" class="desc">• 改写类型后自动跳过原动词 execute</text>
 
@@ -124,28 +124,28 @@
   <rect x="272" y="350" width="232" height="78" rx="6" class="node-act" />
   <text x="284" y="370" class="lbl">浏览器执行器 &amp; 动词 execute</text>
   <text x="284" y="388" class="mono">CDP / 硬件 + execute(ctx.signal)</text>
-  <text x="284" y="404" class="desc">• 回传 motor_ack 实际执行回执</text>
+  <text x="284" y="404" class="desc">• 回传 ToolReceipt 与 motor_ack</text>
   <text x="284" y="419" class="desc">• 支持 ctx.emitDsl 触发屏幕标注</text>
 
   <line x1="272" y1="389" x2="250" y2="389" stroke="#a371f7" stroke-width="1.5" marker-end="url(#ap)" />
 
   <rect x="42" y="350" width="206" height="78" rx="6" class="node-fb" />
-  <text x="54" y="370" class="lbl">④ 结果整理</text>
-  <text x="236" y="370" text-anchor="end" class="mono-p">on("verb_result")</text>
-  <text x="54" y="388" class="desc">• 脱敏 / 截断 / 错误文案整理</text>
-  <text x="54" y="403" class="desc">• 返回 null 抑制结果回注</text>
-  <text x="54" y="418" class="desc">• 检查 epoch 未过期后交回输入流</text>
+  <text x="54" y="370" class="lbl">④ 回执</text>
+  <text x="236" y="370" text-anchor="end" class="mono-p">pi.on("tool_result")</text>
+  <text x="54" y="388" class="desc">• 按字段补丁脱敏与裁剪输出</text>
+  <text x="54" y="403" class="desc">• { suppress: true } 静默不回注</text>
+  <text x="54" y="418" class="desc">• 校验 (epoch, generation) 未变</text>
 
-  <!-- Loop arrow from onVerbResult up to S_in(t) -->
+  <!-- Loop arrow from tool_result up to S_in(t) -->
   <line x1="135" y1="350" x2="135" y2="312" stroke="#a371f7" stroke-width="1.5" marker-end="url(#ap)" />
 
-  <!-- BOTTOM BAND: Zero-Backpressure Taps & Causal Observability -->
+  <!-- BOTTOM BAND: Zero-Backpressure Observers & Causal Observability -->
   <rect x="24" y="460" width="1032" height="98" rx="8" class="band-tap" />
-  <text x="42" y="484" class="sec">3. 旁路观察与按 epoch 追踪（queueMicrotask 微任务隔离 · 主干流延迟严格 +0.00 ms）</text>
+  <text x="42" y="484" class="sec">3. 旁路观察 pi.observe、无损 watch() 与按 epoch 追踪（微任务隔离 · +0.00 ms 反压）</text>
 
   <rect x="42" y="496" width="510" height="48" rx="5" class="chip" />
-  <text x="54" y="515" class="mono-p">bus.tap("*" | "percept" | "impulse" | "verb_result" | "motor_ack")</text>
-  <text x="54" y="532" class="desc">异常与慢 I/O 完全隔离至 tapErrors / errorsByExtension，绝不反压实时音视频流</text>
+  <text x="54" y="515" class="mono-p">pi.observe("*" | "percept" | "action" | "tool_result" | "motor_ack" | "model_switched")</text>
+  <text x="54" y="532" class="desc">异常与慢 I/O 完全隔离至 observerErrors / errorsByExtension，绝不反压实时音视频流</text>
 
   <rect x="564" y="496" width="474" height="48" rx="5" class="chip" />
   <text x="576" y="515" class="mono-g">core:causal-spans → DuplexSpanRecord (traceId="skydive:epoch:N")</text>
