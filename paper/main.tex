@@ -160,79 +160,106 @@ When audio clauses and viewport frames arrive continuously, this turn-locked loo
 \section{Full-Duplex Stream Harness}
 \label{sec:method}
 
-To eliminate loop stalls without sacrificing safety, our harness restructures execution around three mechanisms: dual-speed non-blocking tool dispatch (\S\ref{sec:dual-speed}), monotonic causal epochs with prosodic course-correction handling (\S\ref{sec:epochs}), and co-speech prefix-preserving context projection (\S\ref{sec:context}).
-Table~\ref{tab:transitions} summarizes how each runtime event is processed without blocking the model stream.
+To eliminate loop stalls without inventing complex middleware layers, we redesign the agent harness around a simple division of labor between the streaming model and the runtime (\S\ref{sec:philosophy}), pairing fast inline actions with non-blocking slow-tool patterns (\S\ref{sec:dual-speed}), integer epoch cancellation (\S\ref{sec:epochs}), a \texttt{pi}-style hook and plugin system adapted for real-time streams (\S\ref{sec:hooks}), and a stable prompt prefix for KV caching (\S\ref{sec:context}).
+Table~\ref{tab:transitions} summarizes how each runtime event is handled without pausing the model.
 
 \begin{table}[t]
   \centering
   \resizebox{\textwidth}{!}{%
   \begin{tabular}{llll}
     \toprule
-    \textbf{Runtime Event} & \textbf{Stream Source} & \textbf{Kernel Check} & \textbf{Non-Blocking Harness Action} \\
+    \textbf{Runtime Event} & \textbf{Source} & \textbf{Harness Check} & \textbf{Non-Blocking Action} \\
     \midrule
-    Active speech PCM16 frames & Sensory audio & Prosodic VAD active & Speculatively pre-warm ViT + clean prefix KV cache during user speech \\
-    Spoken command / repair clause & CTC ASR stream & Command or repair preamble & Strip negation preamble if repair; append clean clause + reuse warm KV \\
-    Pure user barge-in (\eg, \emph{``Stop''}) & CTC ASR stream & Standalone abort matched & Increment $\text{epoch} \leftarrow \text{epoch} + 1$; cancel active countdown \& speculative buffer \\
-    Action line parsed & Model output & $\text{ev\_epoch} == \text{epoch}$ & Run inline safety valve ($12.8\ \mu\text{s}$ declarative, $69.6\ \mu\text{s}$ worker) \\
-    Fast UI primitive & Post-valve dispatch & Latency class $<1\text{ ms}$ & Execute inline via CDP / Shadow DOM; commit action to clean ledger \\
-    Slow / interactive tool & Post-valve dispatch & Async I/O or $5\text{ s}$ gate & Fork off-loop task tagged with $\text{src\_epoch} = \text{epoch}$ ($0\text{ ms}$ model stall) \\
-    Async tool receipt & Background task & $\text{src\_epoch} == \text{epoch}$ & Re-inject receipt into sensory stream; drop silently if $\text{src\_epoch} < \text{epoch}$ \\
-    Plugin hot-reload & Control HTTP API & LIFO undo stack $U$ & Unwind $U$ in reverse mount order; increment generation; remount cleanly \\
+    Ongoing user speech & Audio stream & Speech active & Pre-encode latest screen frame + stable prefix into GPU KV cache \\
+    Spoken command or repair & ASR stream & Command or negation prefix & Strip negation prefix on repair; append clause and reuse warm KV cache \\
+    User interruption (\emph{``Stop''}) & ASR stream & Standalone abort matched & Increment $\text{epoch} \leftarrow \text{epoch} + 1$; clear partial lines and active countdowns \\
+    Action line emitted & Model stream & $\text{ev\_epoch} == \text{epoch}$ & Run synchronous \texttt{before\_action} valve ($12.8\ \mu\text{s}$ JSON, $69.6\ \mu\text{s}$ worker) \\
+    Fast tool (\eg, \texttt{click}, \texttt{box}) & Post-valve & Latency $<1\text{ ms}$ & Execute inline via CDP / Shadow DOM; append line to clean history \\
+    Slow tool (\eg, \texttt{vfs.write}, \texttt{confirm}) & Post-valve & Async I/O or $5\text{ s}$ gate & Run in background tagged with $\text{src\_epoch} = \text{epoch}$ ($0\text{ ms}$ model stall) \\
+    Slow tool timeout or late return & Background task & Deadline or $\text{src\_epoch} < \text{epoch}$ & Drop timed-out or outdated result silently; never block or overwrite newer state \\
+    Observer / plugin hot-reload & Control plane & Generation \& LIFO stack & Emit read-only \texttt{observe} events off-loop; unwind and remount plugins cleanly \\
     \bottomrule
   \end{tabular}%
   }
-  \caption{\textbf{Event handling in our full-duplex stream harness.} Co-speech pre-warming hides vision prefill behind human speech, fast actions run inline, slow tools detach off-loop, and pure barge-ins bump the causal epoch in $O(1)$ time.}
+  \caption{\textbf{Event handling in our full-duplex stream harness.} Multimodal I/O flows continuously through the model, fast tools execute inline, slow tools run in the background or drop on timeout/interruption, and hooks never block token streaming.}
   \label{tab:transitions}
 \end{table}
 
-\subsection{Dual-Speed Tool Dispatch}
+\subsection{Design Philosophy: Model Handles I/O, Harness Handles Tools}
+\label{sec:philosophy}
+
+In traditional turn-based systems, the agent harness carries heavy orchestration logic because the underlying model only answers isolated request-response calls: the harness must manage conversation turns, decide when to stop listening and start generating, stitch audio or screen snapshots into discrete messages, and drive multi-step planning loops.
+
+In a full-duplex agent, this boundary shifts fundamentally.
+\emph{Continuous multimodal input and output are handled natively by the model itself}: the streaming model watches incoming viewport frames, listens to incremental user speech, speaks back, and emits compact action commands concurrently, without needing the harness to manage turn-taking or dialogue state.
+Leaving multimodal I/O to the model makes the responsibility of the harness much simpler and sharper:
+\ding{182}~execute \textbf{fast tools} inline at sub-millisecond speed so cursor motion and UI actions stay locked to live speech and video;
+\ding{183}~isolate \textbf{slow tools} in the background (or drop them when they time out or become outdated) so sluggish I/O never drags down the model; and
+\ding{184}~provide lightweight \textbf{hooks and plugins} that extend agent behavior without introducing blocking waits on the streaming path.
+
+\subsection{Fast Tools and Slow Tools}
 \label{sec:dual-speed}
 
-Rather than encoding actions as verbose JSON objects, the model emits compact, newline-delimited DSL commands (\eg, \texttt{click 518,33}, \texttt{box 180,210,740,295 \#38bdf8}, or \texttt{say : <summary>}) in normalized $[0, 1000]$ viewport coordinates.
-A zero-regex slice scanner strips optional reasoning tags (\texttt{<think>...\allowbreak</think>}), surfaces early verb heads so the virtual cursor can begin gliding immediately, and emits complete candidate lines in $200.6\text{ ns}$ per line.
+To avoid waiting for closing JSON braces before acting, the model outputs compact, newline-delimited commands (\eg, \texttt{click 518,33}, \texttt{box 180,210,740,295 \#38bdf8}, or \texttt{say : <summary>}) in normalized $[0, 1000]$ viewport coordinates.
+A zero-regex slice scanner strips optional reasoning blocks (\texttt{<think>...\allowbreak</think>}), previews the action verb early so the virtual cursor can start moving right away, and parses complete lines in $200.6\text{ ns}$ per line.
 
-Once an action line clears the inline safety valve (\S\ref{sec:valves}), the harness dispatches it according to execution latency so slow tools never drag down the model (Figure~\ref{fig:paradigm}(b)):
-\ding{182}~\textbf{Inline fast tools ($<1\text{ ms}$)} cover reversible pointer motion (\texttt{move}), viewport actuation (\texttt{click}, \texttt{drag}, \texttt{scroll}, \texttt{text}, \texttt{press}, \texttt{back}), and Shadow DOM visual co-browsing overlays (\texttt{box}, \texttt{platter}, \texttt{bg}, \texttt{circle}, \texttt{line}, \texttt{label}, \texttt{clear}). These execute immediately on the browser page without pausing token generation, with post-navigation warmup frames automatically refreshed upon \texttt{Page.frameNavigated} and scroll settlement.
-\ding{183}~\textbf{Detached slow tools (asynchronous off-loop)} cover high-latency or human-in-the-loop operations, including $5{,}000\text{ ms}$ visual confirmation countdown rings (\texttt{confirm 5000 X,Y}), out-of-band virtual filesystem writes (\texttt{vfs.write}), and external worker tasks. The harness spawns each slow tool on a background task stamped with the current causal epoch and immediately frees the model to process incoming speech or enter warm standby.
+Once a line passes the synchronous safety check, the harness routes it by execution speed so slow operations never stall the model (Figure~\ref{fig:paradigm}(b)):
+\begin{itemize}[leftmargin=14pt,itemsep=3pt,parsep=0pt]
+  \item[\ding{182}] \textbf{Fast tools ($<1\text{ ms}$ inline execution):} Optimizing the fast-tool path is the primary engineering focus of a full-duplex harness. Reversible pointer motion (\texttt{move}), standard browser actions (\texttt{click}, \texttt{drag}, \texttt{scroll}, \texttt{text}, \texttt{press}, \texttt{back}), and Shadow DOM visual highlights (\texttt{box}, \texttt{platter}, \texttt{bg}, \texttt{circle}, \texttt{line}, \texttt{label}, \texttt{clear}) execute directly inline as each line completes, clamping coordinates to the viewport and refreshing a warmup frame immediately after page navigation or scroll settlement.
+  \item[\ding{183}] \textbf{Slow tools (background execution, timeout, and drop):} Operations that take tens to thousands of milliseconds (\eg, writing structured notes via \texttt{vfs.write}, querying external workers, inspecting heavy DOM subtrees, or waiting on a $5{,}000\text{ ms}$ user confirmation ring via \texttt{confirm 5000 X,Y}) cannot run inline without freezing the stream. We handle slow tools with three practical patterns:
+  (i)~\emph{background handoff with stream receipts}, which starts the task in the background ($0\text{ ms}$ model stall) and feeds its completion receipt (\texttt{ok}, \texttt{confirmed}, \texttt{review\_cancelled}, or \texttt{error}) back into the model's input stream when ready;
+  (ii)~\emph{deadline timeout and drop}, which attaches a strict time limit to slow inspections or external calls and drops the tool (\texttt{inspection\_timeout}) if it runs too slowly to remain useful for the current screen; and
+  (iii)~\emph{outdated-result discard}, which drops any background tool result if a newer request has superseded it or the user has already redirected the agent.
+\end{itemize}
 
-\subsection{Causal Epochs for Barge-In and Mid-Stream Self-Repair}
+\subsection{Interruption and Mid-Sentence Correction}
 \label{sec:epochs}
 
-In continuous minute-long voice streams, human speakers routinely interrupt in-flight actions in two distinct ways: \emph{pure aborts} (\eg, \emph{``Wait, stop, cancel that!''} during a destructive countdown) and \emph{compound course corrections} (\eg, \emph{``No, my mistake, switch to the Tech channel instead''} or \emph{``Cancel the box, circle it instead''}).
-Without a shared logical clock across token chunks, DOM actuators, and background slow tools, canceling inference alone leaves buffered commands and late callbacks mutating the page; conversely, treating every negation word as a blind client abort discards the replacement command that immediately follows in the same breath.
+During minute-long spoken sessions, users interrupt in-flight work in two common ways: \emph{direct aborts} (\eg, \emph{``Wait, stop, cancel that!''} during a destructive countdown) and \emph{mid-sentence corrections} (\eg, \emph{``Open Auto... no, my mistake, switch to Tech instead''} or \emph{``Box it... actually clear that and circle it''}).
+Without a shared counter across token chunks, browser actions, and background slow tools, stopping model generation alone still lets buffered clicks or late background tasks fire on the page; conversely, treating every negation word as a blind abort accidentally cancels the replacement instruction that follows in the same sentence.
 
-We address both cases cleanly.
-First, inside the kernel state we maintain a monotonically increasing integer \emph{causal epoch} $e \ge 1$ alongside an append-only ledger of committed actions and a transient buffer of uncommitted speculative fragments.
-Every streaming parser event, motor command, and detached slow-tool receipt carries its originating epoch $e_{\mathrm{ev}}$, checked in $O(1)$ time against $e$ before commit (Appendix~\ref{app:proofs}, Theorem~\ref{thm:epoch-safety}).
-When a pure abort arrives, \texttt{preempt\_steer} increments $e \leftarrow e + 1$, flushes uncommitted speculative fragments in $0\text{ ms}$, and dispatches \texttt{confirm.cancel} to disarm any active $5\text{ s}$ destructive countdown ring.
-Second, in our prosodic $200\text{ ms}$-pause CTC speech slicer, clauses pairing a negation preamble (\eg, \emph{``No / My mistake / Scratch that''}) with a replacement action verb preempt stale work while stripping the negation preamble and forwarding a tagged \texttt{course\_correction} directive directly to the model, enabling smooth single-breath self-repair.
+We handle both cases with a monotonic integer counter \emph{epoch} ($e \ge 1$) stored in the harness state alongside committed action history and uncommitted partial lines.
+Every parsed command and background slow-tool receipt carries the epoch $e_{\mathrm{ev}}$ from when it was created, checked in $O(1)$ time against the current $e$ before taking effect (Appendix~\ref{app:proofs}, Theorem~\ref{thm:epoch-safety}).
+When a standalone abort arrives, \texttt{preempt\_steer} increments $e \leftarrow e + 1$, clears partial lines in $0\text{ ms}$, and sends \texttt{confirm.cancel} to disarm any active $5\text{ s}$ confirmation countdown; any late token chunk or slow-tool receipt with $e_{\mathrm{ev}} < e$ is simply ignored.
+When our $200\text{ ms}$-pause speech slicer detects a negation phrase followed immediately by a replacement action verb, it preempts outdated work while stripping the negation prefix and passing the new command straight to the model as a tagged \texttt{course\_correction} event.
 
-\subsection{Co-Speech Prefix-Preserving Context Layout}
+\subsection{Hooks and Plugins Without Blocking the Stream}
+\label{sec:hooks}
+
+Developer ergonomics matter just as much in streaming agents as in turn-based coding agents.
+Our extension design draws inspiration from the \texttt{pi} agent harness~\citep{pi2026harness}, where plugins customize behavior cleanly through event hooks (\texttt{pi.on(...)}), custom commands, and lightweight UI widgets.
+However, in a turn-based loop, hooks can freely \texttt{await} asynchronous network or disk calls between turns.
+In a $60\text{ fps}$ full-duplex loop, putting an unconstrained \texttt{async await} hook in front of incoming frames or outgoing actions immediately stalls the stream.
+
+To keep \texttt{pi}'s clean programming model without introducing stalls, our TypeScript, Python, and Rust runtimes split extension points by whether they sit on the live stream:
+\begin{itemize}[leftmargin=14pt,itemsep=3pt,parsep=0pt]
+  \item[\ding{182}] \textbf{Fast synchronous hooks on the live path (no \texttt{await}):} Hooks that filter incoming observations (\texttt{percept}, \texttt{user\_input}), adjust prompt assembly (\texttt{before\_prompt}, \texttt{transform\_outbound}), check actions before execution (\texttt{before\_action}), or patch tool receipts (\texttt{tool\_result}) must return synchronously within microseconds. In our TypeScript and Python kernels, returning a coroutine or \texttt{Promise} from these hooks raises an immediate error, and any exception fails closed. For example, \texttt{percept} can drop noisy frames (\texttt{\{action: "suppress"\}}), \texttt{transform\_outbound} injects live DOM hints into the current request without saving them into chat history, and \texttt{before\_action} can \texttt{allow}, \texttt{block}, or \texttt{rewrite} a risky \texttt{click} into \texttt{confirm 5000}.
+  \item[\ding{183}] \textbf{Background read-only observers (\texttt{observe}):} Telemetry, flame-chart recording, and analytics subscribe to a post-commit stream (\texttt{pi.observe("action" | "tool\_result" | "preempt")}) that runs asynchronously off the critical path and cannot block or mutate live execution.
+  \item[\ding{184}] \textbf{Custom verbs, non-blocking UI cards, and safe hot-reload:} Plugins register concise domain commands via \texttt{registerVerb} (\eg, \texttt{digest}, \texttt{spotlight}, \texttt{radar}) whose visual highlights fire inline while slower file or worker tasks run in the background, alongside non-blocking sidebar widgets (\texttt{ui.setWidget}, \texttt{ui.confirm}) and hot-reload (\texttt{/reload}) guarded by a generation check that rejects stale callbacks from unloaded plugin instances.
+\end{itemize}
+
+\subsection{Keeping the Prompt Prefix Stable for KV Caching}
 \label{sec:context}
 
-Sustaining sub-$250\text{ ms}$ interactive response times across minute-long multi-page sessions requires hitting the Transformer prefix KV cache while hiding vision encoding latency.
-If raw screenshots or changing DOM grounding lists were appended permanently to every turn, conversation tokens would balloon and shift token offsets whenever old frames were pruned.
+Maintaining sub-$250\text{ ms}$ responses across minute-long multi-page browsing requires hitting the Transformer prefix KV cache on consecutive clauses (aligning with prefix-freezing principles in recent coding harnesses~\citep{minimax2026code}).
+If screenshots or changing DOM bounding-box lists were inserted into permanent chat history on every step, token counts would grow rapidly and invalidate cached KV blocks whenever old frames were trimmed.
 
-We separate session state into three regions that preserve exact prefix invariance:
-\ding{182}~an \emph{immutable clean text prefix} $H_{\mathrm{clean}}$ recording only finalized user clauses and compact committed DSL lines;
-\ding{183}~an \emph{out-of-band virtual filesystem (VFS)} storing structured notes and plugin digests (\eg, \texttt{qqnews/digest.md} and \texttt{qqnews/radar.md}) outside the prompt token stream; and
-\ding{184}~an \emph{ephemeral outbound tail} $\tau_k$ carrying only the latest viewport frame and visible in-viewport DOM bounding-box hints ($[0, 1000]$ clamped).
-At step $k$, outbound projection forms $H_{\mathrm{clean}} \mathbin{+\!+} \tau_k$, keeping the first $|H_{\mathrm{clean}}|$ tokens bitwise identical across frame updates (Appendix~\ref{app:proofs}, Theorem~\ref{thm:prefix-invariance}).
-Furthermore, while the user is actively speaking a $1.5$--$3.0\text{ s}$ Mandarin clause, our realtime server speculatively pre-fills $[H_{\mathrm{clean}} \mathbin{+\!+} \tau_k]$ into GPU SRAM (\texttt{PromptCacheState} + \texttt{VisionFeatureCache}), so once prosodic end-of-clause fires and \texttt{SenseVoiceSmall} transcribes the audio ($\sim 55\text{ ms}$), only the short spoken text suffix requires prefill before first-token emission.
+We keep session state in three simple parts:
+\ding{182}~a \emph{stable text prefix} $H_{\mathrm{clean}}$ containing only finalized user clauses and compact committed action lines;
+\ding{183}~an \emph{out-of-band virtual filesystem (VFS)} storing longer notes and plugin outputs (\eg, \texttt{qqnews/digest.md} and \texttt{qqnews/radar.md}) outside the prompt; and
+\ding{184}~a \emph{transient frame tail} $\tau_k$ holding only the latest viewport screenshot and visible DOM bounding-box hints ($[0, 1000]$ clamped) injected via \texttt{transform\_outbound}.
+At step $k$, the model receives $H_{\mathrm{clean}} \mathbin{+\!+} \tau_k$, so the first $|H_{\mathrm{clean}}|$ tokens stay byte-for-byte identical across frame updates (Appendix~\ref{app:proofs}, Theorem~\ref{thm:prefix-invariance}).
+While the user is speaking a $1.5$--$3.0\text{ s}$ clause, our server pre-fills $[H_{\mathrm{clean}} \mathbin{+\!+} \tau_k]$ into GPU memory (\texttt{PromptCacheState} + \texttt{VisionFeatureCache}), leaving only the short transcribed text clause to prefill once speech pauses.
 
-\section{Safe Extensibility, Verification, and Tri-Language Parity}
+\section{Safety Guarantees, Verification, and Tri-Language Parity}
 \label{sec:rattle}
 
-\subsection{Inline Valves and LIFO Hot-Reload}
+\subsection{Declarative Valves, Persistent Workers, and LIFO Hot-Reload}
 \label{sec:valves}
 
-A practical agent harness must let developers customize domain capabilities (\eg, adding news briefing macros or blocking ad trackers on \texttt{news.qq.com}) without risking unbounded hook delays or unsafe state leaks during hot-reload.
-On the hot action path, an \emph{inline safety valve} evaluates active guards under a strict sub-millisecond budget before any actuator fires, returning \texttt{Pass}, \texttt{Suppress}, \texttt{Rewrite}, or \texttt{Fault}.
-Timeouts, malformed worker replies, or exceptions map immediately to \texttt{Fault} and fail closed.
-Specifically, \texttt{Rewrite} enables non-blocking governance of irreversible mutations: when the model emits \texttt{click X,Y} on a destructive button (\eg, \emph{Clear Favorites}, \emph{Delete History}, or \emph{Unsubscribe All}), the inline valve rewrites the line in $12.8\ \mu\text{s}$ into \texttt{confirm 5000 X,Y}, converting an immediate mutation into a detached $5\text{ s}$ visual countdown ring that the user can cancel by voice (\texttt{confirm.cancel}) without stalling the model.
-
-Out of band, plugins mount onto runtime state via paired forward and inverse transformations $(f, g)$ pushed onto a LIFO undo stack~\citep{shi2026spatiotemporal}, supporting both zero-\texttt{eval} declarative JSON manifests and persistent cross-process NDJSON stdio workers.
-Invoking \texttt{POST /api/reload} mid-stream unwinds all inverse closures in reverse mount order, increments the generation counter, and remounts updated plugins while keeping the model's GPU KV cache warm (Appendix~\ref{app:proofs}, Theorem~\ref{thm:lifo-recovery}).
+To enforce sub-millisecond hook budgets in production (\S\ref{sec:hooks}), our gateway executes hot-path \texttt{before\_action} guards as a fail-closed inline valve returning \texttt{Pass}, \texttt{Suppress}, \texttt{Rewrite}, or \texttt{Fault}, where timeouts, malformed replies, or exceptions map directly to \texttt{Fault} and block actuation.
+We support both zero-\texttt{eval} declarative JSON manifests (\eg, rewriting destructive clicks on \emph{Clear Favorites}, \emph{Delete History}, or \emph{Unsubscribe All} into \texttt{confirm 5000 X,Y} in $12.8\ \mu\text{s}$) and persistent cross-process NDJSON stdio workers (\eg, \texttt{03-qqnews-topic-radar.mjs} in $69.6\ \mu\text{s}$).
+Out of band, each mounted plugin pushes paired forward and inverse state hooks $(f, g)$ onto a LIFO undo stack~\citep{shi2026spatiotemporal}: calling \texttt{POST /api/reload} mid-stream unwinds all inverse hooks in reverse mount order, increments the generation counter, and remounts updated plugins without dropping the warm GPU KV cache (Appendix~\ref{app:proofs}, Theorem~\ref{thm:lifo-recovery}).
 
 \subsection{Pinned Safety Bitmasks}
 \label{sec:verbs}
@@ -428,7 +455,7 @@ Inspecting the $20$ panoramic flame charts (Appendix~\ref{app:flames}) accounts 
 \label{sec:related}
 
 \paragraph{Agent Harnesses and Modularity.}
-Mainstream LLM agent frameworks including ReAct~\citep{yao2023react}, Toolformer~\citep{schick2023toolformer}, CodeAct~\citep{wang2024executable}, SWE-agent~\citep{yang2024sweagent}, AutoGen~\citep{wu2024autogen}, and OpenHands~\citep{wang2025openhands} structure execution as turn-based observe-think-act loops over JSON tool schemas, complemented by memory and tool protocols such as MemGPT~\citep{packer2023memgpt} and MCP~\citep{anthropic2024mcp}. For dynamic plugin composition, \citet{shi2026spatiotemporal} formalize revertible context mutations and reactive coeffects in discrete quiescent runtimes, building on classical software modularity~\citep{parnas1972criteria,gamma1994design}, bidirectional lenses~\citep{foster2007combinators}, and transactional sagas~\citep{gray1981transaction,garciamolina1987sagas,herlihy1993transactional}. Our work redesigns the agent loop itself for continuous full-duplex streams where global quiescence does not hold, introducing dual-speed non-blocking tool dispatch and causal-epoch fencing across Rust, TypeScript, and Python.
+Mainstream LLM agent frameworks including ReAct~\citep{yao2023react}, Toolformer~\citep{schick2023toolformer}, CodeAct~\citep{wang2024executable}, SWE-agent~\citep{yang2024sweagent}, AutoGen~\citep{wu2024autogen}, OpenHands~\citep{wang2025openhands}, \texttt{pi}~\citep{pi2026harness}, and MiniMax Code~\citep{minimax2026code} structure execution as turn-based observe-think-act or batched-tool loops, complemented by memory and tool protocols such as MemGPT~\citep{packer2023memgpt} and MCP~\citep{anthropic2024mcp}. While recent harness engineering optimizes asynchronous token and batch efficiency~\citep{minimax2026code} and \citet{shi2026spatiotemporal} formalize revertible context mutations in discrete quiescent runtimes~\citep{parnas1972criteria,gamma1994design,foster2007combinators,gray1981transaction,garciamolina1987sagas,herlihy1993transactional}, our work targets the orthogonal real-time streaming regime, keeping fast tools inline, slow tools and hooks non-blocking, and in-flight work instantly cancellable across Rust, TypeScript, and Python.
 
 \paragraph{Effects, Reactive Streams, and Verified Rust.}
 Programming abstractions for effectful and reactive systems span monads~\citep{moggi1991notions}, algebraic effect handlers~\citep{plotkin2003algebraic,plotkin2009handlers,bauer2015programming,leijen2014koka}, coeffects~\citep{petricek2014coeffects}, and functional reactive streams~\citep{elliott1997functional,czaplicki2013asynchronous}. In formal systems verification, RustBelt~\citep{jung2018rustbelt} and Iris~\citep{jung2018iris} establish semantic foundations for Rust, while Prusti~\citep{astrauskas2019leveraging}, Creusot~\citep{denis2022creusot}, Aeneas~\citep{ho2022aeneas}, and Verus~\citep{lattuada2023verus} verify functional properties alongside verified kernels and proof assistants~\citep{klein2009sel4,leroy2009formal,moura2021lean4}. We apply Anthropic's Rattle dialect and AnTT cubical checker~\citep{angiuli2021syntax,vezzosi2019cubical,gratzer2025controlled,anthropic2026rattle} to verify real-time agent harness invariants paired with a native Rust gateway.
