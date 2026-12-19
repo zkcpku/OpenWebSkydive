@@ -277,12 +277,15 @@ OpenWebSkydive/
 ├── examples/
 │   ├── duplex-paradigm-demo.mjs         # 全双工内核与插件机制可运行演示 (pnpm demo:duplex)
 │   └── extensions/                      # 单文件 .ts/.mjs DuplexExtension 示例（渐进激活、比价锚点、共览领航、黑匣子）
-├── packages/
+├── packages/                # [TypeScript 版] 同构浏览器插件、网关与全双工微内核
 │   ├── stream/              # @openskydive/stream：同构全双工模型流底座（EventStream / CascadedDuplex / vLLM-Omni / Gemini / DashScope）
 │   ├── duplex-core/         # @openskydive/duplex-core：零依赖通用全双工微内核（kernel / timeline / bus / stream-parser / spans）
 │   ├── protocol/            # @openskydive/protocol：浏览器 DuplexAgent、单表 34 指令、HostSessionCoordinator、EBNF、VFS
 │   ├── omni-gateway/        # @openskydive/omni-gateway：双工网关、鉴权 WS 控制面、扩展热加载器、SDK、YAML、MCP
 │   └── chrome-extension/    # @openskydive/chrome-extension：Chrome MV3 插件、共览标注层、CDP 控制器
+├── rattle-duplex/           # [Rattle / AnTT 版] 依值类型规范与 17 条形式化安全不变量证明
+├── crates/                  # [Rust 原生版] rattle-duplex-gateway 亚微秒级全双工网关与动态插件宿主
+├── python/                  # [Python 极简版] 零第三方依赖参考实现（stream / kernel / parser / timeline / protocol，1:1 对齐 TS 与 Rattle）
 ├── scripts/
 │   ├── mlx-omni-realtime-server.py      # Apple Silicon 本地 Qwen 4B + SenseVoice 双工推理服务
 │   ├── launch-browser.mjs               # 持久化登录态并预加载插件的 Chromium 启动器
