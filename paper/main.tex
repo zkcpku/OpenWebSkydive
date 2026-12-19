@@ -104,7 +104,7 @@ Delivering this fluid experience requires more than a low-latency model backbone
 It demands an \emph{agent harness} that coordinates perception, tool execution, safety governance, and domain plugins without introducing blocking stalls.\footnote{Our investigation is inspired by \emph{Skydive}, a new form of real-time agent product built through tight end-to-end co-design across the model, serving infrastructure, and agent harness, which drove our rethinking of both the form and core concepts of agents in this paper.}
 
 Despite rapid progress in streaming models, deployed agent frameworks still rely almost universally on a turn-locked loop~\citep{yao2023react,yang2024sweagent,zhou2024webarena,wang2025openhands}.
-As shown in Figure~\ref{fig:paradigm}(a), a traditional harness captures a static observation, waits for the model to emit a complete JSON tool call, awaits middleware hooks, executes the tool synchronously, and appends the resulting screenshot into conversation history~\citep{zheng2024seeact,koh2024visualwebarena}.
+As shown in Figure~\ref{fig:paradigm}(a,c), a traditional harness captures a static observation, waits for the model to emit a complete JSON tool call, awaits middleware hooks, executes the tool synchronously, and appends the resulting screenshot into conversation history~\citep{zheng2024seeact,koh2024visualwebarena}.
 When paired with a full-duplex model, this turn-locked design becomes the primary bottleneck for three reasons:
 \ding{182}~\emph{serialization and hook latency}, where decoding verbose JSON envelopes and awaiting asynchronous plugin hooks delay actuation head-of-line;
 \ding{183}~\emph{slow tool stalls}, where blocking I/O, user confirmation dialogs, or external workers freeze model decoding for hundreds to thousands of milliseconds; and
@@ -112,12 +112,12 @@ When paired with a full-duplex model, this turn-locked design becomes the primar
 
 \begin{figure}[t]
   \centering
-  \includegraphics[width=0.96\textwidth]{figures/fig1_paradigm_overview.pdf}
-  \caption{\textbf{Comparison between a turn-based agent loop and our full-duplex agent loop.} \textbf{(a)} Traditional harnesses couple the model and tools inside a synchronous turn loop: slow tool calls stall model decoding and block mid-turn user interruption. \textbf{(b)} Our stream harness keeps live perception and model output flowing continuously: fast UI actions execute inline ($<1\text{ ms}$), whereas slow tools fork asynchronously off-loop and return epoch-checked receipts so tool execution never drags down the full-duplex model.}
+  \includegraphics[width=0.97\textwidth]{figures/fig1_paradigm_overview.pdf}
+  \caption{\textbf{Agent loop architecture and execution flame-chart comparison.} \textbf{(a,c)} Traditional harnesses couple the model and tools inside a synchronous turn loop: a $1.3\text{ s}$ blocking tool call stalls model decoding, mid-turn user interruption (\emph{``Stop!''}) is blocked until turn completion, and screenshot appends force cold re-prefills. \textbf{(b,d)} Our full-duplex stream harness keeps perception and model decoding flowing continuously: fast UI actions (\eg, \texttt{box}, \texttt{move}, \texttt{clear}) run inline ($<1\text{ ms}$), slow tools fork asynchronously off-loop, warm prefix KV caches accelerate follow-up turns, and user barge-in increments the causal epoch (\texttt{epoch++}) to discard stale background work.}
   \label{fig:paradigm}
 \end{figure}
 
-In this work, we rethink the agent harness from discrete turns to continuous streams (Figure~\ref{fig:paradigm}(b)).
+In this work, we rethink the agent harness from discrete turns to continuous streams (Figure~\ref{fig:paradigm}(b,d)).
 Our guiding principle is direct: \emph{in a full-duplex agent, real-time responsiveness is the foremost priority of the harness, so tool execution and plugin interception must never stall the streaming model}.
 Instead of halting token generation on every tool call, our harness maintains concurrent sensory and motor streams governed by a monotonic integer \emph{causal epoch}.
 The model emits compact line-oriented actions parsed on the fly, which pass through a microsecond-scale inline safety valve before splitting into a \emph{dual-speed execution path}.
