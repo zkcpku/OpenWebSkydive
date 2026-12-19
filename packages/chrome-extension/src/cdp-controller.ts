@@ -184,9 +184,9 @@ export class CdpTabController {
         this.lastDispatchedMouseCss = null;
         void this.refreshTabCache();
         void this.refreshUiGrounding();
-        // Re-sample UI grounding after SPA / XHR feed hydration settles (e.g. hupu / zhihu / github)
-        setTimeout(() => void this.refreshUiGrounding(), 650);
-        setTimeout(() => void this.refreshUiGrounding(), 1600);
+        // Capture fresh post-navigation frame + UI grounding even on 100% static pages!
+        setTimeout(() => void this.captureWarmupFrame(), 180);
+        setTimeout(() => void this.captureWarmupFrame(), 700);
         if (this.activeTaskBadgeText) {
           setTimeout(() => {
             if (this.activeTaskBadgeText) {
@@ -816,6 +816,7 @@ export class CdpTabController {
     void this.releaseAllHeldInputs();
     this.cancelPendingConfirms();
     this.cancelPendingSleeps();
+    setTimeout(() => void this.captureWarmupFrame(), 110);
   }
 
   private cancelPendingConfirms(): void {
@@ -1563,8 +1564,8 @@ export class CdpTabController {
         }).catch(() => {});
 
         setTimeout(() => {
-          void this.refreshUiGrounding();
-        }, 90);
+          void this.captureWarmupFrame();
+        }, 140);
         return 0;
       }
 

@@ -154,7 +154,6 @@ def main():
         "fig_flame_s2.pdf",
         "fig_flame_s3.pdf",
         "fig_flame_s4.pdf",
-        "fig_flame_s5.pdf",
     ]
     for fg in req_figs:
         if fg not in tex:

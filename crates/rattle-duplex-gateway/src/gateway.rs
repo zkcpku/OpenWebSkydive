@@ -488,8 +488,14 @@ fn process_client_json(
             return vec![val.to_string()];
         }
         "input_audio_buffer.append" => {
+            if let Some(u) = val.get("url").and_then(|v| v.as_str()) {
+                if !u.is_empty() {
+                    maybe_update_url_and_sync(&mut st, &format!("url={u}"), &mut extra_sync_msg);
+                }
+            }
             if let Some(ui) = val.get("ui_grounding").and_then(|u| u.as_str()) {
                 if !ui.is_empty() {
+                    maybe_update_url_and_sync(&mut st, ui, &mut extra_sync_msg);
                     st.latest_ui_grounding = ui.to_string();
                 }
             }
@@ -629,12 +635,22 @@ fn maybe_update_url_and_sync(
     text: &str,
     extra_sync_msg: &mut Option<String>,
 ) {
-    if let Some(url_idx) = text.find("url=") {
+    let extracted_opt = if let Some(url_idx) = text.find("url=") {
         let after = &text[url_idx + 4..];
         let end = after
             .find(|c: char| c == ']' || c.is_whitespace())
             .unwrap_or(after.len());
-        let extracted = after[..end].trim();
+        Some(after[..end].trim())
+    } else if let Some(u_idx) = text.find("URL:") {
+        let after = text[u_idx + 4..].trim_start();
+        let end = after
+            .find(|c: char| c == ']' || c.is_whitespace())
+            .unwrap_or(after.len());
+        Some(after[..end].trim())
+    } else {
+        None
+    };
+    if let Some(extracted) = extracted_opt {
         if !extracted.is_empty() && extracted != st.active_url {
             st.active_url = extracted.to_string();
             let new_block = st.plugins.synthesize_extension_prompt_block(&st.active_url);
@@ -668,6 +684,62 @@ fn process_upstream_json(
     let msg_type = val.get("type").and_then(|v| v.as_str()).unwrap_or("");
 
     match msg_type {
+        "conversation.item.input_audio_transcription.completed" => {
+            if let Some(transcript) = val.get("transcript").and_then(|t| t.as_str()) {
+                if let Ok(mut st) = state.lock() {
+                    let ts_us = st.now_us();
+                    let is_cc = val
+                        .get("course_correction")
+                        .and_then(|b| b.as_bool())
+                        .unwrap_or(false);
+                    let raw_tr = val
+                        .get("raw_transcript")
+                        .and_then(|t| t.as_str())
+                        .unwrap_or(transcript);
+                    st.record_span(
+                        if is_cc { "course_correction_asr" } else { "spoken_clause_asr" },
+                        "sensory",
+                        1,
+                        ts_us.saturating_sub(55_000),
+                        55_000,
+                        json!({"transcript": transcript, "raw": raw_tr}),
+                    );
+                    if is_cc {
+                        let old_ep = st.fence.epoch;
+                        let new_ep = st.fence.advance_turn_epoch();
+                        st.record_span(
+                            "course_correction",
+                            "epoch",
+                            3,
+                            ts_us,
+                            10,
+                            json!({"old_epoch": old_ep, "new_epoch": new_ep, "from": raw_tr, "to": transcript}),
+                        );
+                    }
+                    if is_pure_abort_transcript(transcript) {
+                        let old_ep = st.fence.epoch;
+                        let new_ep = st.fence.preempt_steer();
+                        if let Ok(mut p) = parser.lock() {
+                            let _ = p.preempt(old_ep);
+                        }
+                        st.record_span(
+                            "steer_preempt",
+                            "epoch",
+                            3,
+                            ts_us,
+                            12,
+                            json!({"old_epoch": old_ep, "new_epoch": new_ep, "transcript": transcript}),
+                        );
+                    } else {
+                        st.context.append_clean_turn(format!("user: {}", transcript.trim()));
+                        st.turn_started_at = Some(Instant::now());
+                        st.first_token_at = None;
+                        st.awaiting_first_token = true;
+                    }
+                }
+            }
+            vec![raw_txt.to_string()]
+        }
         "response.output_text.delta" | "response.text.delta" => {
             let Some(delta) = val.get("delta").and_then(|d| d.as_str()) else {
                 return vec![raw_txt.to_string()];
@@ -878,6 +950,23 @@ fn dispatch_parsed_events(
         }
     }
     outbound
+}
+
+fn is_pure_abort_transcript(txt: &str) -> bool {
+    let has_abort = [
+        "停一下", "停下", "先停", "等一下", "别点", "不要点", "千万别", "取消", "算了", "stop", "cancel", "abort",
+    ]
+    .iter()
+    .any(|k| txt.to_ascii_lowercase().contains(k));
+    if !has_abort {
+        return false;
+    }
+    let has_replacement = [
+        "改成", "换成", "重新", "擦掉", "清除", "退回", "返回", "切到", "切换", "点开", "打开", "点击", "搜索", "搜一下", "框出", "圈出", "高亮", "摘录", "收录",
+    ]
+    .iter()
+    .any(|k| txt.contains(k));
+    !has_replacement
 }
 
 fn is_semantic_abort_clause(txt: &str) -> bool {

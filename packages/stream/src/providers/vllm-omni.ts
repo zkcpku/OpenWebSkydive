@@ -319,6 +319,9 @@ export class VllmOmniProvider implements DuplexProviderPort {
       this.lastVideoInjectWallMs = now;
       this.activeGroundingTs = this.latestFrame.captureTs;
       const pulledTail = this.env.pullEphemeralTail?.(this.latestFrame);
+      if (this.latestFrame.url) {
+        payload.url = this.latestFrame.url;
+      }
       if (pulledTail || this.latestFrame.uiGrounding) {
         payload.ui_grounding = pulledTail ?? this.latestFrame.uiGrounding;
       }

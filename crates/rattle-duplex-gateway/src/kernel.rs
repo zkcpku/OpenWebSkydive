@@ -267,6 +267,9 @@ impl VerbRegistry {
         for v in PINNED_VERBS {
             reg.alloc_bit(v, false);
         }
+        if let Some(&confirm_bit) = reg.verb_to_bit.get("confirm") {
+            reg.verb_to_bit.insert("confirm.cancel".to_string(), confirm_bit);
+        }
         for v in STANDARD_CORE_VERBS {
             reg.alloc_bit(v, true);
         }

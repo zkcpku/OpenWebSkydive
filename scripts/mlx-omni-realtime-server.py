@@ -55,8 +55,12 @@ from mlx_vlm.prompt_utils import apply_chat_template
 from PIL import Image
 
 ABORT_REGEX = re.compile(
-    r"(停一下|停下|先停|等一下|等等|不对|错了|算了|取消|别点|不要点|重来|\bstop\b|\bwait\b|\bcancel\b|\babort\b|\bundo\b)",
+    r"(停一下|停下|先停|等一下|等等|不对|不兑|错了|算了|取消|别点|不要点|千万别|重来|\bstop\b|\bwait\b|\bcancel\b|\babort\b|\bundo\b)",
     re.IGNORECASE,
+)
+
+REPLACEMENT_ACTION_REGEX = re.compile(
+    r"(改成|换成|重新|擦掉|清除|退回|返回|切到|切换|点开|打开|点击|搜索|搜一下|框出|圈出|高亮|摘录|收录)"
 )
 
 COMPACT_NORM1000_DUPLEX_SYSTEM_PROMPT = """You are OpenSkydive, a real-time full-duplex browser exploration & visual co-browsing agent.
@@ -143,6 +147,8 @@ def is_noise_or_filler_transcript(txt: str) -> bool:
     if stripped in NOISE_TRANSCRIPTS:
         return True
     if re.fullmatch(r"[喂嗯啊哦呃哈唔诶]+", stripped):
+        return True
+    if stripped in ("嗯让我看看", "让我看看", "我想想", "我想想啊", "哦原来是这样", "原来是这样", "嗯嗯好的"):
         return True
     if re.fullmatch(r"(the|a|an|uh|um|oh|ah|you|bye|thank you)(\s+(the|a|an|uh|um|oh|ah))*", stripped):
         return True
@@ -832,6 +838,7 @@ async def run_clause_worker(sess: DuplexClientSession) -> None:
                     clause_seq, pcm_frames, slice_reason = payload
                     t_asr = time.perf_counter()
                     raw_asr = await loop.run_in_executor(None, sess.engine.transcribe_pcm, pcm_frames)
+                    raw_asr = re.sub(r"RE频道", "AI频道", raw_asr, flags=re.IGNORECASE)
                     transcript_text = bias_asr_with_ui_vocabulary(raw_asr, sess.ui_grounding)
                     asr_ms = (time.perf_counter() - t_asr) * 1000.0
                     bias_note = f" (biased from {raw_asr!r})" if transcript_text != raw_asr else ""
@@ -847,31 +854,62 @@ async def run_clause_worker(sess: DuplexClientSession) -> None:
                             )
                             await sess.send_json({"type": "response.listen"})
                             continue
-                        await sess.send_json(
-                            {
-                                "type": "conversation.item.input_audio_transcription.completed",
-                                "transcript": transcript_text,
-                                "clause_seq": clause_seq,
-                                "slice_reason": slice_reason,
-                            }
-                        )
+                        raw_transcript_for_event = transcript_text
+                        is_course_correction = False
                         if ABORT_REGEX.search(transcript_text):
-                            sess.last_abort_mono = time.monotonic()
-                            sess.cancel_event.set()
-                            while not sess.clause_queue.empty():
-                                try:
-                                    sess.clause_queue.get_nowait()
-                                except Exception:
-                                    break
-                            await sess.send_json({"type": "response.done", "aborted": True})
-                            continue
-                        if time.monotonic() - sess.last_abort_mono < 1.2:
+                            # Distinguish pure stop/cancel barge-in from mid-stream course correction ("不对，说错了，改成打开科技频道")
+                            rep_match = REPLACEMENT_ACTION_REGEX.search(transcript_text)
+                            if rep_match is None:
+                                await sess.send_json(
+                                    {
+                                        "type": "conversation.item.input_audio_transcription.completed",
+                                        "transcript": transcript_text,
+                                        "clause_seq": clause_seq,
+                                        "slice_reason": slice_reason,
+                                    }
+                                )
+                                sess.last_abort_mono = time.monotonic()
+                                sess.cancel_event.set()
+                                while not sess.clause_queue.empty():
+                                    try:
+                                        sess.clause_queue.get_nowait()
+                                    except Exception:
+                                        break
+                                await sess.send_json({"type": "response.output_text.delta", "delta": "confirm.cancel\n"})
+                                await sess.send_json({"type": "response.done", "aborted": True})
+                                continue
+                            else:
+                                # Self-correction / negation of prior command: strip negation preamble so client does NOT fire response.cancel!
+                                sess.cancel_event.clear()
+                                tail_clause = re.sub(
+                                    r"^(?:[哎哦呃嗯，,、。！？\s]+|不对|不兑|说错了|看错了|点错了|搜错了|错了|算了|等一下|等等|先停下|先别发|别搜那个|换一篇|换个频道|改成|换成|重新)+",
+                                    "",
+                                    transcript_text,
+                                ).strip()
+                                if tail_clause:
+                                    is_course_correction = True
+                                    print(
+                                        f"[mlx-omni] ↻ Course-correction clause #{clause_seq}: {transcript_text!r} -> {tail_clause!r}",
+                                        flush=True,
+                                    )
+                                    transcript_text = tail_clause
+                        if time.monotonic() - sess.last_abort_mono < 0.35:
                             print(
                                 f"[mlx-omni] Suppressed post-abort trailing clause #{clause_seq}: {transcript_text!r}",
                                 flush=True,
                             )
                             await sess.send_json({"type": "response.done", "aborted": True})
                             continue
+                        await sess.send_json(
+                            {
+                                "type": "conversation.item.input_audio_transcription.completed",
+                                "transcript": transcript_text,
+                                "raw_transcript": raw_transcript_for_event,
+                                "course_correction": is_course_correction,
+                                "clause_seq": clause_seq,
+                                "slice_reason": slice_reason,
+                            }
+                        )
                     elif sess.engine.audio_mode == "whisper-omni":
                         await sess.send_json({"type": "response.listen"})
                         continue
