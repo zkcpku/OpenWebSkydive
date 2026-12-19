@@ -65,6 +65,7 @@ async function handlePanelMessage(msg: PanelToBgMessage): Promise<any> {
         collapseSleep: msg.collapseSleep,
         visionScale: msg.visionScale,
         followActiveTab: msg.followActiveTab,
+        elapsedCreditMs: msg.elapsedCreditMs,
       });
       const tabId = await cdp.attachToTab(msg.tabId);
       return { ok: true, tabId };

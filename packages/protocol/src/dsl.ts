@@ -1,4 +1,12 @@
+import {
+  PrefixVerbStreamParser,
+  type CoreVerbSpec,
+  type ParsedStreamEntry,
+  type VerbExecutionKind,
+  type VerbTier,
+} from "@openskydive/duplex-core";
 import type {
+  ClientCapabilityFlags,
   CommandStreamUpdate,
   CoordinateSpace,
   CursorSpeedPreset,
@@ -21,7 +29,13 @@ export interface CustomVerbDefinition<TParams extends object = Record<string, un
   /** Single-token or dot-namespaced verb keyword (e.g. `pin`, `shop.compare`). */
   verb: string;
   /** Optional 1-token harmonic short-verb aliases (e.g. `["p"]`). */
-  aliases?: string[];
+  aliases?: readonly string[];
+  /** Visibility tier (`"standard"` default, `"pinned"`, or `"deferred"`). */
+  tier?: VerbTier;
+  /** Execution class (`"effect"` default when `execute` is present, else `"actuate"`). */
+  executionKind?: VerbExecutionKind;
+  /** Optional required client capability flag (`"canvases" | "ink" | "inspect"`). */
+  capability?: keyof ClientCapabilityFlags;
   /** Compact 1-line DSL syntax injected into the system prompt (6-12 tokens). */
   syntax: string;
   /** Optional 1-sentence usage rule for the model. */
@@ -40,6 +54,81 @@ export interface CustomVerbDefinition<TParams extends object = Record<string, un
     partialArgs: string,
     helpers: Pick<CustomVerbParseHelpers, "ctx" | "mapCoord">
   ) => Point2D | null;
+}
+
+export interface BuiltinBrowserVerbMeta {
+  verb: string;
+  commandKind: Exclude<DslCommand["kind"], "custom">;
+  aliases: readonly string[];
+  tier: VerbTier;
+  executionKind: VerbExecutionKind;
+  scope: InputScope;
+  capability?: keyof ClientCapabilityFlags;
+  ebnfTerm: string;
+}
+
+/**
+ * Single declarative metadata table for all 34 built-in Skydive Browser DSL verbs.
+ * Drives `DuplexKernelEngine` verb registration, Composable `VerbMask`, `ClientCapabilityFlags`,
+ * `SKYDIVE_DSL_EBNF_GRAMMAR` rule pruning, and `StreamingDslParser` dispatch with zero drift.
+ */
+export const BUILTIN_BROWSER_VERBS: ReadonlyArray<BuiltinBrowserVerbMeta> = [
+  // Pointer & Mouse (5)
+  { verb: "move", commandKind: "move", aliases: ["m"], tier: "standard", executionKind: "actuate", scope: "pointer", ebnfTerm: "move_cmd" },
+  { verb: "click", commandKind: "click", aliases: ["c", "tap", "double_click", "dc", "triple_click"], tier: "standard", executionKind: "actuate", scope: "mouseButton", ebnfTerm: "click_cmd" },
+  { verb: "drag", commandKind: "drag", aliases: [], tier: "standard", executionKind: "actuate", scope: "mouseButton", ebnfTerm: "drag_cmd" },
+  { verb: "angle", commandKind: "angle", aliases: [], tier: "standard", executionKind: "actuate", scope: "pointer", ebnfTerm: "angle_cmd" },
+  { verb: "scroll", commandKind: "scroll", aliases: ["s"], tier: "standard", executionKind: "actuate", scope: "pointer", ebnfTerm: "scroll_cmd" },
+
+  // Holds & Keyboard (6)
+  { verb: "hold", commandKind: "hold", aliases: [], tier: "standard", executionKind: "actuate", scope: "keyboard", ebnfTerm: "hold_cmd" },
+  { verb: "release", commandKind: "release", aliases: [], tier: "pinned", executionKind: "actuate", scope: "passive", ebnfTerm: "release_cmd" },
+  { verb: "text", commandKind: "text", aliases: ["t"], tier: "standard", executionKind: "actuate", scope: "keyboard", ebnfTerm: "text_cmd" },
+  { verb: "press", commandKind: "press", aliases: ["k"], tier: "standard", executionKind: "actuate", scope: "keyboard", ebnfTerm: "press_cmd" },
+  { verb: "hotkey", commandKind: "hotkey", aliases: [], tier: "standard", executionKind: "actuate", scope: "keyboard", ebnfTerm: "hotkey_cmd" },
+  { verb: "select", commandKind: "select", aliases: [], tier: "standard", executionKind: "actuate", scope: "mouseButton", ebnfTerm: "select_cmd" },
+
+  // Navigation, Sync & Client Gates/Probes (8)
+  { verb: "goto", commandKind: "goto", aliases: [], tier: "standard", executionKind: "actuate", scope: "navigation", ebnfTerm: "nav_cmd" },
+  { verb: "back", commandKind: "back", aliases: [], tier: "standard", executionKind: "actuate", scope: "navigation", ebnfTerm: "nav_cmd" },
+  { verb: "peek", commandKind: "peek", aliases: [], tier: "standard", executionKind: "actuate", scope: "passive", ebnfTerm: "nav_cmd" },
+  { verb: "confirm", commandKind: "confirm", aliases: [], tier: "pinned", executionKind: "gate_or_probe", scope: "mouseButton", ebnfTerm: "confirm_cmd" },
+  { verb: "confirm.cancel", commandKind: "confirm_cancel", aliases: [], tier: "pinned", executionKind: "actuate", scope: "passive", ebnfTerm: "confirm_cmd" },
+  { verb: "sleep", commandKind: "sleep", aliases: [], tier: "standard", executionKind: "actuate", scope: "passive", ebnfTerm: "sync_cmd" },
+  { verb: "wait", commandKind: "wait", aliases: [], tier: "standard", executionKind: "actuate", scope: "passive", ebnfTerm: "sync_cmd" },
+  { verb: "inspect", commandKind: "inspect", aliases: [], tier: "standard", executionKind: "gate_or_probe", scope: "passive", capability: "inspect", ebnfTerm: '"inspect"' },
+
+  // Liquid Glass Canvases & Raster Ink (8)
+  { verb: "platter", commandKind: "platter", aliases: ["draw"], tier: "standard", executionKind: "actuate", scope: "drawing", capability: "canvases", ebnfTerm: "canvas_cmd" },
+  { verb: "box", commandKind: "box", aliases: ["rect", "fill", "draw"], tier: "standard", executionKind: "actuate", scope: "drawing", capability: "canvases", ebnfTerm: "canvas_cmd" },
+  { verb: "circle", commandKind: "circle", aliases: ["draw"], tier: "standard", executionKind: "actuate", scope: "drawing", capability: "canvases", ebnfTerm: "canvas_cmd" },
+  { verb: "arc", commandKind: "arc", aliases: ["draw"], tier: "standard", executionKind: "actuate", scope: "drawing", capability: "canvases", ebnfTerm: "canvas_cmd" },
+  { verb: "line", commandKind: "line", aliases: ["polyline", "draw"], tier: "standard", executionKind: "actuate", scope: "drawing", capability: "canvases", ebnfTerm: "canvas_cmd" },
+  { verb: "label", commandKind: "label", aliases: ["draw"], tier: "standard", executionKind: "actuate", scope: "drawing", capability: "canvases", ebnfTerm: "canvas_cmd" },
+  { verb: "ink", commandKind: "ink", aliases: ["pen", "pen2", "pen3", "pen4", "pen5", "pen6", "pen7", "bg", "eraser", "text1", "draw"], tier: "standard", executionKind: "actuate", scope: "drawing", capability: "ink", ebnfTerm: "ink_cmd" },
+  { verb: "clear", commandKind: "clear", aliases: ["annotations.clear", "draw"], tier: "standard", executionKind: "actuate", scope: "drawing", ebnfTerm: '"clear"' },
+
+  // Host Session / VFS / Timeline / Speech Effects (5 families -> 8 verbs total = 34)
+  { verb: "task", commandKind: "task", aliases: ["task.request", "task.title", "task.activate", "task.queue", "task.finish", "task.dismiss"], tier: "standard", executionKind: "effect", scope: "passive", ebnfTerm: "task_cmd" },
+  { verb: "vfs", commandKind: "vfs", aliases: ["vfs.write", "vfs.append", "vfs.read", "vfs.list", "vfs.search"], tier: "standard", executionKind: "effect", scope: "passive", ebnfTerm: "vfs_cmd" },
+  { verb: "vfs.patch", commandKind: "vfs_patch", aliases: ["vfs_patch"], tier: "standard", executionKind: "effect", scope: "passive", ebnfTerm: "patch_block" },
+  { verb: "context", commandKind: "context", aliases: ["context.remaining", "context.new", "newcontext"], tier: "standard", executionKind: "effect", scope: "passive", ebnfTerm: "ctx_cmd" },
+  { verb: "history", commandKind: "history", aliases: ["history.windows", "history.items"], tier: "standard", executionKind: "effect", scope: "passive", ebnfTerm: "hist_cmd" },
+  { verb: "say", commandKind: "say", aliases: [], tier: "standard", executionKind: "effect", scope: "passive", ebnfTerm: "say_cmd" },
+  { verb: "idle", commandKind: "idle", aliases: [".", "<idle>"], tier: "pinned", executionKind: "effect", scope: "passive", ebnfTerm: '"idle"' },
+  { verb: "stop", commandKind: "stop", aliases: ["hangup"], tier: "pinned", executionKind: "effect", scope: "passive", ebnfTerm: "stop_cmd" },
+] as const;
+
+const BUILTIN_META_BY_KIND = new Map<string, BuiltinBrowserVerbMeta>();
+for (const entry of BUILTIN_BROWSER_VERBS) {
+  if (!BUILTIN_META_BY_KIND.has(entry.commandKind)) {
+    BUILTIN_META_BY_KIND.set(entry.commandKind, entry);
+  }
+}
+
+export function getBuiltinBrowserVerbForCommand(cmd: DslCommand): BuiltinBrowserVerbMeta | undefined {
+  if (cmd.kind === "custom") return undefined;
+  return BUILTIN_META_BY_KIND.get(cmd.kind);
 }
 
 export interface DslParseContext {
@@ -551,7 +640,19 @@ export function parseDslLine(rawLine: string, ctx: DslParseContext = {}): DslCom
   }
 
   const { verbLower, rawArgs } = extractVerbAndArgs(trimmed, ctx.customVerbs);
+  return parseDslVerbByToken(verbLower, rawArgs, rawLine, ctx);
+}
 
+/**
+ * Direct O(1) verb-token dispatcher invoked by `StreamingDslParser` once `PrefixVerbStreamParser`
+ * has already scanned `(verbLower, rawArgs)`, eliminating redundant prefix rescanning.
+ */
+export function parseDslVerbByToken(
+  verbLower: string,
+  rawArgs: string,
+  rawLine: string,
+  ctx: DslParseContext = {}
+): DslCommand | null {
   // 1. Custom Extension Verbs take precedence (enabling both new verbs & overrides, like `pi.registerTool`)
   const customSpec = ctx.customVerbs?.get(verbLower);
   if (customSpec) {
@@ -1451,24 +1552,8 @@ export function parseDslLine(rawLine: string, ctx: DslParseContext = {}): DslCom
 export interface StreamingDslParserOptions extends DslParseContext {
   idPrefix?: string;
   enableLiveTyping?: boolean;
+  enableSpeculativePreviews?: boolean;
   onThinkingDelta?: (delta: string) => void;
-}
-
-/**
- * Zero-stall incremental DSL parser implementing the 4-stage full-duplex motor
- * state machine (`begin -> delta -> ready -> cancelled`), `<think>` stripping,
- * pre-newline speculative pointer flight, LiveTyping & Ink deltas, multi-line
- * VFS patch blocks, and custom extension verb `preview()` / `parse()` hooks.
- */
-/** O(1) max-6-char tail check for partial `<think>` prefix across chunk boundaries (zero allocation when no `<` in tail). */
-function trailingThinkTagPrefixLen(str: string, tag: string): number {
-  const maxCheck = Math.min(str.length, tag.length - 1);
-  for (let len = maxCheck; len >= 1; len--) {
-    if (str.charCodeAt(str.length - len) === 60 && tag.startsWith(str.slice(str.length - len))) {
-      return len;
-    }
-  }
-  return 0;
 }
 
 function isPreNewlineDelimiter(code: number): boolean {
@@ -1479,8 +1564,11 @@ function isPreNewlineDelimiter(code: number): boolean {
  * Zero-regex ASCII scanner for pre-newline cursor flight (`move`/`m`, `click`/`c`/`tap`,
  * `double_click`/`dc`, `triple_click`, `confirm`).
  */
-function scanBuiltInPreNewlineTarget(leading: string, ctx: DslParseContext): Point2D | null {
-  const { verbLower, rawArgs } = extractVerbAndArgs(leading);
+function scanBuiltInPreNewlineTarget(
+  verbLower: string,
+  rawArgs: string,
+  ctx: DslParseContext
+): Point2D | null {
   if (!rawArgs) return null;
 
   if (verbLower === "move" || verbLower === "m") {
@@ -1547,38 +1635,98 @@ function scanBuiltInPreNewlineTarget(leading: string, ctx: DslParseContext): Poi
   return null;
 }
 
+/**
+ * Browser-typed adapter over `@openskydive/duplex-core`'s `PrefixVerbStreamParser`.
+ *
+ * Eliminates the legacy duplicate `<think>` / `<|...|>` / surrogate-pair / `*** Begin Patch`
+ * state machine while preserving the exact `feed(delta, captureTs, tabGen) -> CommandStreamUpdate[]`
+ * contract for `DuplexAgent` and `benchmarks/run-eval.mjs`.
+ */
 export class StreamingDslParser {
-  private lineBuffer = "";
-  private openTagHoldBuf = "";
-  private thinkLineBuf = "";
-  private insideThinkTag = false;
-  private patchLines: string[] | null = null;
-  private nextCommandIndex = 1;
-  private activeLineId: string | null = null;
-  private streamedTextChars = 0;
-  private streamedInkCount = 0;
+  private readonly coreParser: PrefixVerbStreamParser<DslCommand, Point2D, string | Point2D[]>;
   private readonly customVerbMap = new Map<string, CustomVerbDefinition<any>>();
+  private readonly primaryCustomVerbs = new Map<string, CustomVerbDefinition<any>>();
   private opts: StreamingDslParserOptions;
+  private pendingFirstInkPt: Point2D | null = null;
 
   constructor(opts: StreamingDslParserOptions = {}) {
-    if (opts.customVerbs) {
-      for (const [k, v] of opts.customVerbs.entries()) {
-        this.indexVerbSpec(v, k);
-      }
-    }
     this.opts = {
       enableLiveTyping: true,
+      enableSpeculativePreviews: true,
       idPrefix: "cmd",
       ...opts,
       customVerbs: this.customVerbMap,
     };
+
+    const parseVfsPatchBlock = (lines: string[]) => {
+      const normalized = [...lines];
+      if (normalized[0]?.trim() === "vfs.patch") {
+        normalized.shift();
+      }
+      if (normalized[0]?.trim() !== "*** Begin Patch") {
+        normalized.unshift("*** Begin Patch");
+      }
+      const patchText = normalized.join("\n");
+      return {
+        action: { kind: "vfs_patch" as const, patchText, scope: "passive" as const },
+      };
+    };
+
+    this.coreParser = new PrefixVerbStreamParser<DslCommand, Point2D, string | Point2D[]>({
+      idPrefix: this.opts.idPrefix,
+      enableSpeculativePreviews: this.opts.enableSpeculativePreviews !== false,
+      onThinkingDelta: (d) => this.opts.onThinkingDelta?.(d),
+      multilineBlocks: [
+        {
+          openLine: "*** Begin Patch",
+          closeLine: "*** End Patch",
+          verbName: "vfs.patch",
+          parseBlock: parseVfsPatchBlock,
+        },
+        {
+          openLine: "vfs.patch",
+          closeLine: "*** End Patch",
+          verbName: "vfs.patch",
+          parseBlock: parseVfsPatchBlock,
+        },
+      ],
+      fallbackParseLine: (rawLine) => {
+        const action = parseDslLine(rawLine, this.opts);
+        if (!action) return null;
+        return {
+          action,
+          preview: this.extractCommandPreview(action),
+        };
+      },
+    });
+
+    if (opts.customVerbs) {
+      for (const [k, v] of opts.customVerbs.entries()) {
+        this.indexCustomSpec(v, k);
+      }
+    }
+    this.rebuildCoreVerbTable();
   }
 
-  private indexVerbSpec(spec: CustomVerbDefinition<any>, explicitKey?: string): void {
+  private extractCommandPreview(cmd: DslCommand): Point2D | undefined {
+    if (cmd.kind === "move" || cmd.kind === "click" || cmd.kind === "confirm") {
+      return cmd.x !== undefined && cmd.y !== undefined ? { x: cmd.x, y: cmd.y } : undefined;
+    }
+    if (cmd.kind === "custom") {
+      return cmd.previewTarget;
+    }
+    return undefined;
+  }
+
+  private indexCustomSpec(spec: CustomVerbDefinition<any>, explicitKey?: string): void {
+    const primary = spec.verb.trim().toLowerCase();
+    if (primary) {
+      this.primaryCustomVerbs.set(primary, spec);
+      this.customVerbMap.set(primary, spec);
+    }
     if (explicitKey) {
       this.customVerbMap.set(explicitKey.trim().toLowerCase(), spec);
     }
-    this.customVerbMap.set(spec.verb.trim().toLowerCase(), spec);
     if (spec.aliases) {
       for (const alias of spec.aliases) {
         const clean = alias.trim().toLowerCase();
@@ -1587,38 +1735,266 @@ export class StreamingDslParser {
     }
   }
 
+  private rebuildCoreVerbTable(): void {
+    this.coreParser.clearVerbs();
+
+    // 1. Register all 34 declarative built-in browser verbs
+    for (const meta of BUILTIN_BROWSER_VERBS) {
+      const parserAliases = meta.aliases.filter((a) => a !== "draw");
+      const isPreviewVerb =
+        meta.verb === "move" ||
+        meta.verb === "click" ||
+        meta.verb === "double_click" ||
+        meta.verb === "triple_click" ||
+        meta.verb === "confirm";
+
+      const coreSpec: CoreVerbSpec<DslCommand, unknown, Point2D, Record<string, unknown>, string | Point2D[]> = {
+        verb: meta.verb,
+        aliases: parserAliases,
+        tier: meta.tier,
+        executionKind: meta.executionKind,
+        capability: meta.capability,
+        syntax: meta.verb,
+        ...(isPreviewVerb
+          ? {
+              preview: (partialArgs, verbLower) =>
+                scanBuiltInPreNewlineTarget(verbLower, partialArgs, this.opts),
+            }
+          : {}),
+        ...(meta.verb === "text"
+          ? {
+              streamingDelta: this.opts.enableLiveTyping !== false,
+            }
+          : {}),
+        ...(meta.verb === "ink"
+          ? {
+              streamingDelta: (rawArgs, state, verbLower) => {
+                if (verbLower === "text1" || verbLower === "eraser") return null;
+                if (!state.isFinalizing && !rawArgs.endsWith(" ")) return null;
+                const tokens = splitWhitespaceTokens(rawArgs);
+                const pts: Point2D[] = [];
+                for (const tok of tokens) {
+                  const p = parseDslCoordPair(tok, this.opts);
+                  if (p) pts.push(p);
+                }
+                if (pts.length > 0 && state.prevCount === 0) {
+                  this.pendingFirstInkPt = pts[0];
+                }
+                if (pts.length <= state.prevCount) return null;
+                return {
+                  delta: pts.slice(state.prevCount),
+                  nextCount: pts.length,
+                };
+              },
+            }
+          : {}),
+        parse: (rawArgs, rawLine, verbLower) => {
+          // Guard spaceless digits on non-spaceless verbs (e.g. `pen9`) and stray colons (`click : 10,20`)
+          const trimmed = rawLine.trim();
+          const afterVerbCode =
+            verbLower.length < trimmed.length ? trimmed.charCodeAt(verbLower.length) : 0;
+          if (
+            afterVerbCode !== 0 &&
+            afterVerbCode !== 32 &&
+            afterVerbCode !== 9 &&
+            !(
+              afterVerbCode === 58 &&
+              (verbLower === "say" ||
+                verbLower === "context.new" ||
+                verbLower === "newcontext" ||
+                verbLower.startsWith("task."))
+            ) &&
+            !(isSignOrDigit(afterVerbCode) && SPACELESS_COORD_BUILTIN_VERBS.has(verbLower))
+          ) {
+            return null;
+          }
+          const action = parseDslVerbByToken(verbLower, rawArgs, rawLine, this.opts);
+          if (!action) return null;
+          return {
+            action,
+            preview: this.extractCommandPreview(action),
+          };
+        },
+      };
+      this.coreParser.registerVerb(coreSpec);
+    }
+
+    // 2. Overlay custom extension verbs (taking precedence over built-ins, `pi` tool-override parity)
+    for (const spec of this.primaryCustomVerbs.values()) {
+      this.coreParser.registerVerb(this.toCoreCustomVerbSpec(spec));
+    }
+  }
+
+  private toCoreCustomVerbSpec(
+    spec: CustomVerbDefinition<any>
+  ): CoreVerbSpec<DslCommand, unknown, Point2D, Record<string, unknown>, string | Point2D[]> {
+    return {
+      verb: spec.verb,
+      aliases: spec.aliases,
+      tier: spec.tier,
+      executionKind: spec.executionKind,
+      capability: spec.capability,
+      syntax: spec.syntax,
+      ...(spec.preview
+        ? {
+            preview: (partialArgs) => {
+              const cleanArgs = partialArgs.startsWith(":")
+                ? partialArgs.slice(1).trimStart()
+                : partialArgs;
+              return (
+                spec.preview!(cleanArgs, {
+                  ctx: this.opts,
+                  mapCoord: (x, y) => mapDslCoord(x, y, this.opts),
+                }) ?? null
+              );
+            },
+          }
+        : {}),
+      parse: (rawArgs) => {
+        const cleanArgs = rawArgs.startsWith(":") ? rawArgs.slice(1).trimStart() : rawArgs;
+        const parsed = spec.parse(cleanArgs, {
+          ctx: this.opts,
+          mapCoord: (x, y) => mapDslCoord(x, y, this.opts),
+          parsePair: (tok, rel) => parseDslCoordPair(tok, this.opts, rel),
+        });
+        if (!parsed) return null;
+        const action: DslCommand = {
+          kind: "custom",
+          verb: spec.verb,
+          rawArgs: cleanArgs,
+          params: parsed.params,
+          previewTarget: parsed.previewTarget,
+          scope: spec.scope ?? "passive",
+        };
+        return {
+          action,
+          params: parsed.params,
+          preview: parsed.previewTarget,
+        };
+      },
+    };
+  }
+
   registerVerb(spec: CustomVerbDefinition<any>): void {
-    this.indexVerbSpec(spec);
+    this.indexCustomSpec(spec);
+    this.coreParser.registerVerb(this.toCoreCustomVerbSpec(spec));
   }
 
   unregisterVerb(verb: string): void {
     const key = verb.trim().toLowerCase();
-    const spec = this.customVerbMap.get(key);
-    this.customVerbMap.delete(key);
-    if (spec?.aliases) {
-      for (const alias of spec.aliases) {
-        this.customVerbMap.delete(alias.trim().toLowerCase());
+    const spec = this.primaryCustomVerbs.get(key) ?? this.customVerbMap.get(key);
+    if (spec) {
+      this.primaryCustomVerbs.delete(spec.verb.trim().toLowerCase());
+      this.customVerbMap.delete(spec.verb.trim().toLowerCase());
+      if (spec.aliases) {
+        for (const alias of spec.aliases) {
+          this.customVerbMap.delete(alias.trim().toLowerCase());
+        }
       }
+    } else {
+      this.customVerbMap.delete(key);
     }
+    this.rebuildCoreVerbTable();
   }
 
   updateContext(ctx: Partial<StreamingDslParserOptions>): void {
+    const customChanged = ctx.customVerbs !== undefined;
+    const liveTypingChanged =
+      ctx.enableLiveTyping !== undefined && ctx.enableLiveTyping !== this.opts.enableLiveTyping;
     if (ctx.customVerbs) {
       this.customVerbMap.clear();
+      this.primaryCustomVerbs.clear();
       for (const [k, v] of ctx.customVerbs.entries()) {
-        this.indexVerbSpec(v, k);
+        this.indexCustomSpec(v, k);
       }
     }
     Object.assign(this.opts, ctx, { customVerbs: this.customVerbMap });
+    this.coreParser.updateOptions({
+      ...(ctx.idPrefix !== undefined ? { idPrefix: ctx.idPrefix } : {}),
+      ...(ctx.enableSpeculativePreviews !== undefined
+        ? { enableSpeculativePreviews: ctx.enableSpeculativePreviews }
+        : {}),
+    });
+    if (customChanged || liveTypingChanged) {
+      this.rebuildCoreVerbTable();
+    }
   }
 
   get hasPendingLine(): boolean {
-    return (
-      this.insideThinkTag ||
-      this.openTagHoldBuf.length > 0 ||
-      this.patchLines !== null ||
-      this.lineBuffer.trim().length > 0
-    );
+    return this.coreParser.hasPendingLine;
+  }
+
+  private mapEntries(
+    entries: Array<ParsedStreamEntry<DslCommand, Point2D, string | Point2D[]>>,
+    inputFrameCaptureTs: number,
+    tabGeneration: number
+  ): CommandStreamUpdate[] {
+    const updates: CommandStreamUpdate[] = [];
+    for (const entry of entries) {
+      const u = entry.update;
+      if (u.op === "begin") {
+        const previewTarget = u.preview ?? this.pendingFirstInkPt ?? undefined;
+        this.pendingFirstInkPt = null;
+        updates.push({
+          id: u.id,
+          op: "begin",
+          ...(u.rawLine !== undefined ? { rawLine: u.rawLine } : {}),
+          ...(previewTarget ? { previewTarget } : {}),
+          inputFrameCaptureTs,
+          tabGeneration,
+        });
+      } else if (u.op === "delta") {
+        if (typeof u.delta === "string") {
+          updates.push({
+            id: u.id,
+            op: "delta",
+            typingDelta: u.delta,
+            inputFrameCaptureTs,
+            tabGeneration,
+          });
+        } else if (Array.isArray(u.delta)) {
+          if (this.pendingFirstInkPt && updates.length > 0) {
+            const last = updates[updates.length - 1];
+            if (last.op === "begin" && last.id === u.id && !last.previewTarget) {
+              last.previewTarget = this.pendingFirstInkPt;
+            }
+          }
+          this.pendingFirstInkPt = null;
+          updates.push({
+            id: u.id,
+            op: "delta",
+            inkPointsDelta: u.delta,
+            inputFrameCaptureTs,
+            tabGeneration,
+          });
+        }
+      } else if (u.op === "ready" && u.action) {
+        this.pendingFirstInkPt = null;
+        const cmd = u.action;
+        if (cmd.kind === "text" && entry.streamedDeltaCount !== undefined) {
+          cmd.alreadyStreamedLength = cmd.text.length;
+        }
+        updates.push({
+          id: u.id,
+          op: "ready",
+          rawLine: u.rawLine,
+          inputFrameCaptureTs,
+          tabGeneration,
+          command: cmd,
+        });
+      } else if (u.op === "cancelled") {
+        this.pendingFirstInkPt = null;
+        updates.push({
+          id: u.id,
+          op: "cancelled",
+          ...(u.rawLine !== undefined ? { rawLine: u.rawLine } : {}),
+          inputFrameCaptureTs,
+          tabGeneration,
+          reason: u.reason,
+        });
+      }
+    }
+    return updates;
   }
 
   feed(
@@ -1626,408 +2002,14 @@ export class StreamingDslParser {
     inputFrameCaptureTs: number,
     tabGeneration: number
   ): CommandStreamUpdate[] {
-    const updates: CommandStreamUpdate[] = [];
-    if (!tokenDelta) return updates;
-
-    let remaining = tokenDelta.includes("<|")
-      ? tokenDelta.replace(/<\|[^|>]+\|>/g, "")
-      : tokenDelta;
-    if (this.openTagHoldBuf) {
-      remaining = this.openTagHoldBuf + remaining;
-      this.openTagHoldBuf = "";
-    }
-    if (!remaining) return updates;
-
-    while (remaining.length > 0) {
-      if (this.insideThinkTag) {
-        const combined = this.thinkLineBuf ? this.thinkLineBuf + remaining : remaining;
-        const closeIdx = combined.indexOf("</think>");
-        if (closeIdx === -1) {
-          this.thinkLineBuf = combined;
-          const nlIdx = this.thinkLineBuf.indexOf("\n");
-          if (nlIdx !== -1) {
-            const lines = this.thinkLineBuf.split("\n");
-            const tail = lines.pop() ?? "";
-            for (let li = 0; li < lines.length; li++) {
-              const candidate = lines[li].trim();
-              if (candidate && parseDslLine(candidate, this.opts) !== null) {
-                this.insideThinkTag = false;
-                const recovered = [...lines.slice(li), tail].join("\n");
-                this.thinkLineBuf = "";
-                remaining = recovered;
-                break;
-              }
-              if (lines[li]) this.opts.onThinkingDelta?.(`${lines[li]}\n`);
-            }
-            if (this.insideThinkTag) {
-              this.thinkLineBuf = tail;
-              return updates;
-            }
-            continue;
-          }
-          return updates;
-        }
-        const beforeClose = combined.slice(0, closeIdx);
-        this.thinkLineBuf = "";
-        if (beforeClose) {
-          this.opts.onThinkingDelta?.(beforeClose);
-        }
-        this.insideThinkTag = false;
-        remaining = combined.slice(closeIdx + "</think>".length);
-        continue;
-      }
-
-      if (remaining.includes("<")) {
-        const openIdx = remaining.indexOf("<think>");
-        if (openIdx !== -1) {
-          const before = remaining.slice(0, openIdx);
-          if (before) {
-            updates.push(...this.consumeCleanChars(before, inputFrameCaptureTs, tabGeneration));
-          }
-          this.insideThinkTag = true;
-          remaining = remaining.slice(openIdx + "<think>".length);
-          continue;
-        }
-        const holdLen = trailingThinkTagPrefixLen(remaining, "<think>");
-        if (holdLen > 0) {
-          this.openTagHoldBuf = remaining.slice(remaining.length - holdLen);
-          remaining = remaining.slice(0, remaining.length - holdLen);
-          if (!remaining) break;
-        }
-      }
-
-      updates.push(...this.consumeCleanChars(remaining, inputFrameCaptureTs, tabGeneration));
-      remaining = "";
-    }
-
-    return updates;
-  }
-
-  private consumeCleanChars(
-    chunk: string,
-    inputFrameCaptureTs: number,
-    tabGeneration: number
-  ): CommandStreamUpdate[] {
-    const updates: CommandStreamUpdate[] = [];
-    let cursor = 0;
-
-    while (cursor < chunk.length) {
-      const nlIdx = chunk.indexOf("\n", cursor);
-      if (nlIdx === -1) {
-        this.lineBuffer += cursor === 0 ? chunk : chunk.slice(cursor);
-        break;
-      }
-      if (nlIdx > cursor) {
-        this.lineBuffer += chunk.slice(cursor, nlIdx);
-      }
-      if (
-        this.lineBuffer.length > 0 &&
-        this.lineBuffer.charCodeAt(this.lineBuffer.length - 1) === 13
-      ) {
-        this.lineBuffer = this.lineBuffer.slice(0, -1);
-      }
-      if (!this.patchLines) {
-        const spec = this.emitSpeculativeDelta(inputFrameCaptureTs, tabGeneration, true);
-        if (spec) updates.push(...spec);
-      }
-      const finishedLine = this.lineBuffer;
-      this.lineBuffer = "";
-      const finalize = this.finalizeLine(finishedLine, inputFrameCaptureTs, tabGeneration);
-      if (finalize) updates.push(...finalize);
-      cursor = nlIdx + 1;
-    }
-
-    if (!this.patchLines && this.lineBuffer.length > 0) {
-      const trailingSpec = this.emitSpeculativeDelta(inputFrameCaptureTs, tabGeneration, false);
-      if (trailingSpec) updates.push(...trailingSpec);
-    }
-
-    return updates;
-  }
-
-  private allocateId(): string {
-    return `${this.opts.idPrefix}_${this.nextCommandIndex++}`;
-  }
-
-  private emitSpeculativeDelta(
-    inputFrameCaptureTs: number,
-    tabGeneration: number,
-    isFinalizing = false
-  ): CommandStreamUpdate[] | null {
-    const leading = this.lineBuffer.trimStart();
-    if (leading.length < 2) return null;
-
-    // 0. Custom Extension Verbs take precedence over built-ins (consistent with `parseDslLine` & `pi` tool override)
-    if (this.customVerbMap.size > 0) {
-      const { verbLower, rawArgs } = extractVerbAndArgs(leading, this.customVerbMap);
-      const customSpec = this.customVerbMap.get(verbLower);
-      if (customSpec) {
-        if (!this.activeLineId && customSpec.preview && rawArgs.length > 0) {
-          const cleanArgs = rawArgs.startsWith(":") ? rawArgs.slice(1).trimStart() : rawArgs;
-          const pt = customSpec.preview(cleanArgs, {
-            ctx: this.opts,
-            mapCoord: (x, y) => mapDslCoord(x, y, this.opts),
-          });
-          if (pt) {
-            this.activeLineId = this.allocateId();
-            return [
-              {
-                id: this.activeLineId,
-                op: "begin",
-                previewTarget: pt,
-                inputFrameCaptureTs,
-                tabGeneration,
-              },
-            ];
-          }
-        }
-        return null;
-      }
-    }
-
-    const c0 = leading.charCodeAt(0) | 32; // lowercase ASCII fast check
-    if (leading.length < 3) return null;
-
-    // 1. LiveTyping (`text ...` or 1-token harmonic `t ...`)
-    const c1 = leading.charCodeAt(1);
-    const isShortText = c0 === 116 && (c1 === 32 || c1 === 9);
-    const isLongText =
-      c0 === 116 &&
-      leading.length >= 6 &&
-      (c1 | 32) === 101 &&
-      (leading.charCodeAt(2) | 32) === 120 &&
-      (leading.charCodeAt(3) | 32) === 116 &&
-      (leading.charCodeAt(4) === 32 || leading.charCodeAt(4) === 9);
-    if (this.opts.enableLiveTyping && (isShortText || isLongText)) {
-      const body = leading.slice(isShortText ? 2 : 5);
-      const out: CommandStreamUpdate[] = [];
-      if (!this.activeLineId) {
-        this.activeLineId = this.allocateId();
-        this.streamedTextChars = 0;
-        out.push({
-          id: this.activeLineId,
-          op: "begin",
-          inputFrameCaptureTs,
-          tabGeneration,
-        });
-      }
-      let safeLen = body.length;
-      if (!isFinalizing && safeLen > 0) {
-        if (body.charCodeAt(safeLen - 1) === 13) {
-          safeLen -= 1;
-        }
-        if (safeLen > 0) {
-          const tailCode = body.charCodeAt(safeLen - 1);
-          if (tailCode >= 0xd800 && tailCode <= 0xdbff) {
-            safeLen -= 1;
-          }
-        }
-      }
-      if (safeLen > this.streamedTextChars) {
-        const delta = body.slice(this.streamedTextChars, safeLen);
-        this.streamedTextChars = safeLen;
-        out.push({
-          id: this.activeLineId,
-          op: "delta",
-          typingDelta: delta,
-          inputFrameCaptureTs,
-          tabGeneration,
-        });
-      }
-      return out.length > 0 ? out : null;
-    }
-
-    // 2. Streaming Ink (`ink` / `pen` / `bg` ending with whitespace)
-    if ((c0 === 105 || c0 === 112 || c0 === 98) && leading.charCodeAt(leading.length - 1) === 32) {
-      const { verbLower, rawArgs } = extractVerbAndArgs(leading);
-      const isInkVerb =
-        verbLower === "ink" ||
-        verbLower === "bg" ||
-        verbLower === "pen" ||
-        (verbLower.length === 4 &&
-          verbLower.startsWith("pen") &&
-          verbLower.charCodeAt(3) >= 50 &&
-          verbLower.charCodeAt(3) <= 55);
-      if (isInkVerb && rawArgs) {
-        const tokens = splitWhitespaceTokens(rawArgs);
-        const pts: Point2D[] = [];
-        for (const tok of tokens) {
-          const p = parseDslCoordPair(tok, this.opts);
-          if (p) pts.push(p);
-        }
-        const out: CommandStreamUpdate[] = [];
-        if (pts.length > 0 && !this.activeLineId) {
-          this.activeLineId = this.allocateId();
-          this.streamedInkCount = 0;
-          out.push({
-            id: this.activeLineId,
-            op: "begin",
-            previewTarget: pts[0],
-            inputFrameCaptureTs,
-            tabGeneration,
-          });
-        }
-        if (this.activeLineId && pts.length > this.streamedInkCount) {
-          const deltaPts = pts.slice(this.streamedInkCount);
-          this.streamedInkCount = pts.length;
-          out.push({
-            id: this.activeLineId,
-            op: "delta",
-            inkPointsDelta: deltaPts,
-            inputFrameCaptureTs,
-            tabGeneration,
-          });
-        }
-        return out.length > 0 ? out : null;
-      }
-    }
-
-    // 3. Zero-regex pre-newline cursor flight (`move`/`m`, `click`/`c`/`tap`, `double_click`/`dc`, `triple_click`, `confirm`)
-    if (!this.activeLineId && (c0 === 109 || c0 === 99 || c0 === 100 || c0 === 116)) {
-      const pt = scanBuiltInPreNewlineTarget(leading, this.opts);
-      if (pt) {
-        this.activeLineId = this.allocateId();
-        return [
-          {
-            id: this.activeLineId,
-            op: "begin",
-            previewTarget: pt,
-            inputFrameCaptureTs,
-            tabGeneration,
-          },
-        ];
-      }
-    }
-
-    return null;
-  }
-
-  private finalizeLine(
-    rawLine: string,
-    inputFrameCaptureTs: number,
-    tabGeneration: number
-  ): CommandStreamUpdate[] | null {
-    const trimmed = rawLine.trim();
-
-    if (trimmed === "vfs.patch") {
-      this.patchLines = [];
-      return null;
-    }
-    if (trimmed === "*** Begin Patch") {
-      this.patchLines = ["*** Begin Patch"];
-      return null;
-    }
-    if (this.patchLines !== null) {
-      if (this.patchLines.length === 0 && trimmed !== "*** Begin Patch") {
-        this.patchLines.push("*** Begin Patch");
-      }
-      this.patchLines.push(rawLine);
-      if (trimmed === "*** End Patch") {
-        const patchText = this.patchLines.join("\n");
-        this.patchLines = null;
-        const id = this.allocateId();
-        return [
-          { id, op: "begin", rawLine: "*** Begin Patch", inputFrameCaptureTs, tabGeneration },
-          {
-            id,
-            op: "ready",
-            rawLine: patchText,
-            inputFrameCaptureTs,
-            tabGeneration,
-            command: { kind: "vfs_patch", patchText, scope: "passive" },
-          },
-        ];
-      }
-      return null;
-    }
-
-    const cmd = parseDslLine(rawLine, this.opts);
-    const id = this.activeLineId ?? this.allocateId();
-    const hadBegin = this.activeLineId !== null;
-    const streamedChars = this.streamedTextChars;
-
-    this.activeLineId = null;
-    this.streamedTextChars = 0;
-    this.streamedInkCount = 0;
-
-    if (!cmd) {
-      if (hadBegin) {
-        return [
-          {
-            id,
-            op: "cancelled",
-            rawLine,
-            inputFrameCaptureTs,
-            tabGeneration,
-            reason: "Malformed speculative line cancelled",
-          },
-        ];
-      }
-      return null;
-    }
-
-    const updates: CommandStreamUpdate[] = [];
-    if (!hadBegin) {
-      const previewTarget =
-        cmd.kind === "move" || cmd.kind === "click" || cmd.kind === "confirm"
-          ? cmd.x !== undefined && cmd.y !== undefined
-            ? { x: cmd.x, y: cmd.y }
-            : undefined
-          : cmd.kind === "custom"
-          ? cmd.previewTarget
-          : undefined;
-      updates.push({
-        id,
-        op: "begin",
-        rawLine,
-        previewTarget,
-        inputFrameCaptureTs,
-        tabGeneration,
-      });
-    } else if (cmd.kind === "text") {
-      if (cmd.text.length > streamedChars) {
-        updates.push({
-          id,
-          op: "delta",
-          typingDelta: cmd.text.slice(streamedChars),
-          inputFrameCaptureTs,
-          tabGeneration,
-        });
-      }
-      cmd.alreadyStreamedLength = cmd.text.length;
-    }
-
-    updates.push({
-      id,
-      op: "ready",
-      rawLine,
-      inputFrameCaptureTs,
-      tabGeneration,
-      command: cmd,
-    });
-    return updates;
+    if (!tokenDelta) return [];
+    const entries = this.coreParser.feed(tokenDelta, 1);
+    return this.mapEntries(entries, inputFrameCaptureTs, tabGeneration);
   }
 
   flush(inputFrameCaptureTs: number, tabGeneration: number): CommandStreamUpdate[] {
-    if (this.openTagHoldBuf) {
-      this.lineBuffer += this.openTagHoldBuf;
-      this.openTagHoldBuf = "";
-    }
-    if (this.insideThinkTag) {
-      const candidate = this.thinkLineBuf.trim();
-      this.thinkLineBuf = "";
-      this.insideThinkTag = false;
-      if (candidate && parseDslLine(candidate, this.opts) !== null) {
-        return this.finalizeLine(candidate, inputFrameCaptureTs, tabGeneration) ?? [];
-      }
-    }
-    if (!this.lineBuffer.trim()) {
-      this.lineBuffer = "";
-      return [];
-    }
-    const line = this.lineBuffer;
-    this.lineBuffer = "";
-    return this.finalizeLine(line, inputFrameCaptureTs, tabGeneration) ?? [];
+    const entries = this.coreParser.flush(1);
+    return this.mapEntries(entries, inputFrameCaptureTs, tabGeneration);
   }
 
   cancelInFlight(
@@ -2035,24 +2017,14 @@ export class StreamingDslParser {
     inputFrameCaptureTs: number,
     tabGeneration: number
   ): CommandStreamUpdate[] {
-    this.lineBuffer = "";
-    this.openTagHoldBuf = "";
-    this.thinkLineBuf = "";
-    this.insideThinkTag = false;
-    this.patchLines = null;
-    if (!this.activeLineId) return [];
-    const id = this.activeLineId;
-    this.activeLineId = null;
-    this.streamedTextChars = 0;
-    this.streamedInkCount = 0;
-    return [
-      {
-        id,
-        op: "cancelled",
-        inputFrameCaptureTs,
-        tabGeneration,
-        reason,
-      },
-    ];
+    this.pendingFirstInkPt = null;
+    return this.coreParser.cancelInFlight(reason, 1).map((u) => ({
+      id: u.id,
+      op: "cancelled",
+      ...(u.rawLine ? { rawLine: u.rawLine } : {}),
+      inputFrameCaptureTs,
+      tabGeneration,
+      reason: u.reason ?? reason,
+    }));
   }
 }

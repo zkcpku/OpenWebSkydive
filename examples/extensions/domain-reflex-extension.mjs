@@ -2,9 +2,9 @@
  * Example Single-File Full-Duplex Extension: Input Homophone Repair & Local Voice Shortcut
  * Usage: `npx openskydive-gateway -e ./examples/extensions/domain-reflex-extension.mjs`
  *
- * Demonstrates `bus.on("input", ...)` (< 1 ms synchronous input filter):
+ * Demonstrates `pi.on("percept", ...)` (< 1 ms synchronous afferent filter):
  *   1. Repairs common streaming ASR homophones before the transcript reaches the model.
- *   2. Handles "书签记一下" / "bookmark this" locally in 0 ms (`bookmarks.md` + toast label),
+ *   2. Handles "书签记一下" / "bookmark this page" locally in 0 ms (`bookmarks.md` + toast label),
  *      returning `null` to skip a redundant model round-trip.
  */
 
@@ -16,10 +16,10 @@ const DOMAIN_HOMOPHONES = [
   [/微LM/gi, "vLLM"],
 ];
 
-export default defineDuplexExtension((bus) => {
-  bus.name("user:domain-homophone-reflex");
+export default defineDuplexExtension((pi) => {
+  pi.name("user:domain-homophone-reflex");
 
-  bus.on("input", (percept, ctx) => {
+  pi.on("percept", (percept, ctx) => {
     if (percept.kind !== "speech_transcript" && percept.kind !== "steering_text") {
       return percept;
     }

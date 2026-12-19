@@ -2,19 +2,19 @@
 
 [简体中文](./05-observability-and-eval.md) | **English**
 
-> **Reading path**: Reconstruct interleaved stream incidents without turn IDs using `epoch`-grouped spans and Perfetto timelines (5.1), isolate slow telemetry sinks in `bus.tap` microtasks (5.2), verify domain-agnostic microkernel reuse across browser, voice coding, and robotics plus dual-host topology (5.3), and evaluate `Model + Harness` against real browser DOM state rather than self-reported speech (5.4).
+> **Reading path**: Reconstruct interleaved stream incidents without turn IDs using `epoch`-grouped spans and Perfetto timelines (5.1), isolate slow telemetry sinks in `pi.observe` microtasks (5.2), verify domain-agnostic microkernel reuse across browser, voice coding, and robotics plus dual-host topology (5.3), and evaluate `Model + Harness` against real browser DOM state rather than self-reported speech (5.4).
 
 ---
 
 ## 5.1 Post-mortem debugging when `turn_id` no longer exists
 
-In a turn-based agent, debugging means inspecting `turn_id = 4` in the log. In a live full-duplex stream, the user speaks at `1.0s`, cursor flight begins at `2.0s`, a `coSpeak` clause merges at `2.3s`, a checkout click is rewritten to `confirm` at `2.8s`, and a spoken *"Stop"* preempts at `3.1s`. Worse, **seeing `click 420,310\n` in the model output never proves the browser actually clicked**: an `on("action")` guard, `DisplayFrameFence`, or human `Esc` may have intercepted it.
+In a turn-based agent, debugging means inspecting `turn_id = 4` in the log. In a live full-duplex stream, the user speaks at `1.0s`, cursor flight begins at `2.0s`, a `coSpeak` clause merges at `2.3s`, a checkout click is rewritten to `confirm` at `2.8s`, and a spoken *"Stop"* preempts at `3.1s`. Worse, **seeing `click 420,310\n` in the model output never proves the browser actually clicked**: a `pi.on("before_action")` guard, `DisplayFrameFence`, or human `Esc` may have intercepted it.
 
 **[Built-in]** OpenWebSkydive replaces turn logs with two ground-truth mechanisms:
 
 ### 1. `epoch`-grouped `DuplexSpanRecord` & 4-track Perfetto export
 
-[`causalSpanExtension`](../packages/protocol/src/duplex-extensions.ts) (built on [`createCoreSpanExtension`](../packages/duplex-core/src/spans.ts)) groups every event under `traceId = "skydive:epoch:<N>"`:
+[`causalSpanExtension`](../packages/protocol/src/duplex-extensions.ts) (built on [`createCausalSpanExtension`](../packages/duplex-core/src/spans.ts)) groups every event under `traceId = "skydive:epoch:<N>"`:
 
 | Span name | Fact recorded | Key diagnostic attributes |
 | :--- | :--- | :--- |
@@ -42,28 +42,28 @@ To inspect multi-stream concurrency visually, call `formatPerfettoTraceJson(span
 
 ---
 
-## 5.2 Detached `bus.tap`: slow telemetry never backpressures fast actions
+## 5.2 Detached `pi.observe`: slow telemetry never backpressures fast actions
 
-Writing JSONL flight logs to disk ([`examples/extensions/flight-recorder-extension.mjs`](../examples/extensions/flight-recorder-extension.mjs)) or posting spans to a remote collector can stall or throw. **[Built-in]** `DuplexKernelEngine` strictly separates inline `bus.on(...)` sockets from detached `bus.tap(...)` observers:
+Writing JSONL flight logs to disk ([`examples/extensions/flight-recorder-extension.mjs`](../examples/extensions/flight-recorder-extension.mjs)) or posting spans to a remote collector can stall or throw. **[Built-in]** `DuplexKernelEngine` strictly separates inline `pi.on(...)` hooks from detached `pi.observe(...)` microtask observers:
 
 ```ts
 // Simplified from packages/duplex-core/src/kernel.ts
-emitTap(channel, payload, ctxFactory) {
-  for (const entry of this.taps) {
+emitObservation(channel, payload, ctxFactory) {
+  for (const entry of this.observers) {
     // Dispatched on a microtask: +0.00 ms backpressure on the hot action path
     queueMicrotask(async () => {
       try {
         await entry.observer(payload, ctxFactory(entry.owner));
       } catch (err) {
-        this.tapErrorCount += 1;
-        this.recordExtensionError(`tap:${channel}`, err, entry.owner.name);
+        this.observerErrorCount += 1;
+        this.recordExtensionError(`observe:${channel}`, err, entry.owner.name);
       }
     });
   }
 }
 ```
 
-Even if a `tap("*")` sink stalls for `100 ms` or throws `"disk full"`, cursor motion, typing deltas, and `0 ms` preemption continue unaffected, with faults attributed in `diagnostics().errorsByExtension`.
+Even if a `pi.observe("*")` sink stalls for `100 ms` or throws `"disk full"`, cursor motion, typing deltas, and `0 ms` preemption continue unaffected, with faults attributed in `diagnostics().errorsByExtension`.
 
 ---
 
@@ -71,7 +71,7 @@ Even if a `tap("*")` sink stalls for `100 ms` or throws `"disk full"`, cursor mo
 
 **[Built-in]** Without importing a single DOM type, [`packages/duplex-core/test/duplex-core.test.ts`](../packages/duplex-core/test/duplex-core.test.ts) runs the exact same `DuplexBus` across three timescales:
 
-| Domain | Percept stream | Line DSL example | `bus.on("action")` guard | On `epoch++` preempt |
+| Domain | Percept stream | Line DSL example | `pi.on("before_action")` guard | On `epoch++` preempt |
 | :--- | :--- | :--- | :--- | :--- |
 | **1. Browser co-browsing (`ms-s`)** | Viewport frames + speech clauses | `c420,310`, `pin 320,480 : Air` | Rewrites checkout `click` to `confirm 4000` | Cancels partial line & retracts confirm ring |
 | **2. Voice coding (`s`)** | Spoken intent + test output | `edit src/a.ts`, `run rm -rf ...` | Rewrites `run rm -rf` to `confirm_cmd` & skips `run.execute` | Aborts running test subprocess via `ctx.signal` |
@@ -105,7 +105,7 @@ Track **task accuracy** (`6/6`, `12/12`, safety block rate) alongside **streamin
 ## Key takeaways
 
 1. Monotonic `epoch` ties percepts, pre-newline cursor flight, action rewrites, async verbs, and Chrome `motor_ack` receipts into a 4-track Perfetto timeline.
-2. Read-only telemetry belongs in `bus.tap` microtasks so slow I/O or exceptions add `+0.00 ms` backpressure.
+2. Read-only telemetry belongs in `pi.observe` microtasks so slow I/O or exceptions add `+0.00 ms` backpressure.
 3. `@openskydive/duplex-core` runs browser, voice-coding, and robotics loops unchanged, while `HostSessionCoordinator` unifies server and extension hosts.
 4. Graders inspect real Playwright/Chromium DOM state and Shadow DOM geometry rather than trusting `say` transcripts.
 

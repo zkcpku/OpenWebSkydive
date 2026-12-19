@@ -333,9 +333,12 @@ test("Real Chromium MV3 Extension E2E: CDP Screencast, 9-step AXTree inspect, Du
     assert.match(vfsText ?? "", /v1\/notes\.md/);
     assert.match(vfsText ?? "", /Submitted: \$2560\.00/);
 
-    // --- PHASE B: Test incremental `inspect` diff + `confirm` Countdown Ring (`Esc` cancels, `Tab` approves) ---
+    // --- PHASE B: Test incremental `inspect` diff + `confirm` Countdown Ring (`Esc` cancels -> closed-loop ToolReceipt, `Tab` approves) ---
     let delPt = inspectedCoords.deletePt;
     nextScriptGenerator = (promptText) => {
+      if (promptText.includes("review_cancelled")) {
+        return ["idle\n"];
+      }
       if (!promptText.includes("[inspect AXTree")) {
         return ["inspect\n"];
       }
@@ -361,10 +364,17 @@ test("Real Chromium MV3 Extension E2E: CDP Screencast, 9-step AXTree inspect, Du
     // Ensure duplicateRow NOT deleted while awaiting confirmation
     assert.equal(await playgroundPage.locator("#duplicateRow").count(), 1);
 
-    // Press Escape to cancel!
+    // Press Escape to cancel -> verifies closed-loop `review_cancelled` ToolReceipt!
     await playgroundPage.keyboard.press("Escape");
     await playgroundPage.waitForTimeout(200);
     assert.equal(await playgroundPage.locator("#duplicateRow").count(), 1, "Esc cancelled destructive click");
+    assert.ok(
+      vllmEvents.some((e) => {
+        const txt = e.text ?? e.item?.content?.map((c) => c.text || "").join("\n") ?? "";
+        return txt.includes("review_cancelled");
+      }),
+      "Closed-loop confirm ToolReceipt delivered review_cancelled recovery to upstream model"
+    );
 
     // Re-trigger confirm and press `Tab` to approve immediately!
     nextScriptGenerator = () => [
@@ -1037,7 +1047,7 @@ test("Real Chromium MV3 Extension E2E: CDP Screencast, 9-step AXTree inspect, Du
     const chatAfterSlash = await panelPage.locator("#pane-chat").textContent();
     assert.match(
       chatAfterSlash ?? "",
-      /\[DuplexBus epoch=#\d+ gen=#1\].*activeVerbs=\[all\].*commands=\[\/compact, \/followup, \/co, \/guide, \/grounding, \/pins\].*\[\/guide\] Guide Mode STRICT.*activeVerbs=\[move,scroll,draw,say,idle,pin\].*\[\/guide\] Guide Mode OFF.*\[\/grounding\] UI Grounding scaffold OFF.*\[\/grounding\] UI Grounding scaffold ON.*\[\/pins\].*MV3 Duplex Pin.*\[\/compact\] Window #\d+ -> #\d+ compacted.*\[DuplexBus \/reload\] Hot-reloaded.*gen=#2 fenced & VFS preserved/s,
+      /\[DuplexBus epoch=#\d+ gen=#1\].*activeVerbs=\[all\].*commands=\[\/compact, \/followup, \/co, \/guide, \/grounding, \/pins\].*\[\/guide\] Guide Mode STRICT.*activeVerbs=\[move,scroll,.*platter,box,circle,.*say,idle,stop,pin\].*\[\/guide\] Guide Mode OFF.*\[\/grounding\] UI Grounding scaffold OFF.*\[\/grounding\] UI Grounding scaffold ON.*\[\/pins\].*MV3 Duplex Pin.*\[\/compact\] Window #\d+ -> #\d+ compacted.*\[DuplexBus \/reload\] Hot-reloaded.*gen=#2 fenced & VFS preserved/s,
       `Expected /extensions, /guide, /grounding, /pins, /compact, and /reload slash commands to execute cleanly in #pane-chat, got: ${chatAfterSlash}`
     );
     assert.match(
@@ -1311,6 +1321,61 @@ test("Real Chromium MV3 Extension E2E: CDP Screencast, 9-step AXTree inspect, Du
     assert.match(sidepanelDuplexCheck.chatText, /\[\/audit_status\] audit-ok:hasUI=true:entries=1:gen=/);
     assert.match(sidepanelDuplexCheck.chatText, /SidePanel UI bridge verified/);
     assert.match(sidepanelDuplexCheck.chatText, /\[DuplexBus \/reload\] Hot-reloaded/);
+
+    // Verify Pure Chrome MV3 Declarative Extension import (`0` eval!), live Widget card, inline non-blocking Prompt, and Shortcut!
+    const mv3ExtCheck = await panelPage.evaluate(async () => {
+      const api = window.__OPENSKYDIVE_PANEL_API__;
+      await api.importDeclarativeExtension({
+        name: "mv3:declarative-helper",
+        widgets: {
+          helper: {
+            title: "MV3 Declarative Helper",
+            lines: ["CSP-safe rule pack loaded"],
+            tone: "success",
+          },
+        },
+        shortcuts: [
+          {
+            shortcut: "Alt+K",
+            reply: "mv3-shortcut-fired",
+          },
+        ],
+      });
+      const widgetTitle =
+        document.querySelector('[data-widget-key="helper"] .ext-card-title')?.textContent ?? "";
+      const scRes = await api.triggerShortcut("alt+k");
+
+      // Test non-blocking inline `ctx.ui.select` card rendered inside `#extPrompts`!
+      let selectedChoice = null;
+      api.useExtension(
+        api.defineDuplexExtension((pi) => {
+          pi.name("mv3:prompt-tester");
+          pi.registerCommand("ask_mode", {
+            handler: async (_a, ctx) => {
+              selectedChoice = await ctx.ui.select("Choose speed", ["Turbo", "HD"]);
+              return `picked:${selectedChoice}`;
+            },
+          });
+        })
+      );
+      const askPromise = api.submitPromptText("/ask_mode");
+      await new Promise((r) => setTimeout(r, 25));
+      const turboBtn = document.querySelector('[data-prompt-option="Turbo"]');
+      const hadInlineCard = Boolean(turboBtn);
+      turboBtn?.click();
+      await askPromise;
+      await api.clearDeclarativeExtensions();
+      return {
+        widgetTitle,
+        shortcutOut: scRes?.output,
+        hadInlineCard,
+        selectedChoice,
+      };
+    });
+    assert.equal(mv3ExtCheck.widgetTitle, "MV3 Declarative Helper");
+    assert.equal(mv3ExtCheck.shortcutOut, "mv3-shortcut-fired");
+    assert.equal(mv3ExtCheck.hadInlineCard, true);
+    assert.equal(mv3ExtCheck.selectedChoice, "Turbo");
 
     const htmlReport = await panelPage.evaluate(() =>
       window.__OPENSKYDIVE_PANEL_API__.getHtmlTraceReport()

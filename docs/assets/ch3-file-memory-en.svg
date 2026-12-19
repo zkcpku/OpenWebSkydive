@@ -76,14 +76,14 @@
   <text x="249" y="274" class="bt">Async Extraction: End-of-Turn Forked Subagent + AutoDream</text>
   <text x="249" y="289.5" class="bs">Extracts &amp; consolidates memory files off the interactive turn</text>
   <rect x="520" y="96" width="422" height="44" rx="6" class="c-blue" />
-  <text x="731" y="115" class="bt">Repo Root AGENTS.md (62-Line Map) -&gt; design.md · docs/</text>
+  <text x="731" y="115" class="bt">Repo Root AGENTS.md (Map) -&gt; design.md · docs/</text>
   <text x="731" y="130.5" class="bs">Repo rules stay in docs/; runtime state splits into 3 tiers</text>
   <line x1="586" y1="140" x2="586" y2="162" stroke="#d29922" stroke-width="1.5" marker-end="url(#ay)" />
   <line x1="731" y1="140" x2="731" y2="162" stroke="#3fb950" stroke-width="1.5" marker-end="url(#ak)" />
   <line x1="876" y1="140" x2="876" y2="162" stroke="#58a6ff" stroke-width="1.5" marker-end="url(#ab)" />
   <rect x="520" y="164" width="132" height="68" rx="6" class="c-amb" />
-  <text x="586" y="195" class="bt">on(&quot;payload&quot;)</text>
-  <text x="586" y="210.5" class="bmy">Mode hints</text>
+  <text x="586" y="195" class="bt">ephemeralTail</text>
+  <text x="586" y="210.5" class="bmy">transform_outbound</text>
   <rect x="665" y="164" width="132" height="68" rx="6" class="c-grn" />
   <text x="731" y="195" class="bt">In-Session VFS</text>
   <text x="731" y="210.5" class="bmg">pins.md truth</text>

@@ -2,10 +2,10 @@ import http from "node:http";
 import { WebSocketServer } from "ws";
 import {
   DuplexAgent,
-  causalSpanExtension,
-  coPilotGuideExtension,
+  createHostDuplexExtensions,
   formatPerfettoTraceJson,
   type AVASTimingSnapshot,
+  type AsyncDuplexExtension,
   type ClientToGatewayEvent,
   type DuplexDiagnostics,
   type DuplexExtension,
@@ -13,29 +13,19 @@ import {
   type DuplexFlagValue,
   type DuplexSpanRecord,
 } from "@openskydive/protocol";
+import { listStreamProviders, resolveStreamProvider } from "@openskydive/stream";
 import { loadDuplexExtensions, type ExtensionLoadError } from "./extension-loader.js";
-import type { OmniProviderFactory } from "./providers/types.js";
+import type { OmniProviderFactory } from "./providers.js";
 import { SkydiveGatewaySession } from "./session.js";
 
-const BUILTIN_PROVIDER_NAMES = [
-  "vllm-omni-duplex",
-  "dashscope-omni",
-  "gemini-live",
-  "openai-compat-sse",
-  "mock",
-] as const;
-
 export interface GatewayExtensionAPI extends DuplexExtensionAPI {
-  /** Register or override a full-duplex `OmniRealtimeAdapter` provider (`pi.registerProvider` counterpart). */
   registerProvider: (name: string, factory: OmniProviderFactory) => void;
-  /** Remove a dynamically registered provider (`pi.unregisterProvider` counterpart). */
   unregisterProvider: (name: string) => boolean;
-  /** List all currently available full-duplex provider IDs. */
   listProviders: () => string[];
 }
 
 export function defineGatewayExtension(
-  ext: (bus: GatewayExtensionAPI) => void | (() => void) | Promise<void | (() => void)>
+  ext: (pi: GatewayExtensionAPI) => void | (() => void) | Promise<void | (() => void)>
 ): DuplexExtension {
   return ext as unknown as DuplexExtension;
 }
@@ -54,15 +44,10 @@ export interface BridgeSessionSummary {
 }
 
 export interface StartOmniGatewayOptions {
-  /** In-memory `DuplexExtension` instances mounted onto every Gateway session. */
-  extensions?: DuplexExtension[];
-  /** File paths to `.ts`, `.mts`, `.mjs`, or `.js` extension modules (`-e ./ext.ts`). */
+  extensions?: ReadonlyArray<DuplexExtension | AsyncDuplexExtension>;
   extensionPaths?: string[];
-  /** Auto-discover `~/.openskydive/extensions` & `.openskydive/extensions` (default: `true`). */
   autoDiscoverExtensions?: boolean;
-  /** Custom full-duplex `OmniRealtimeAdapter` provider factories (`pi` custom provider counterpart). */
   providers?: Record<string, OmniProviderFactory>;
-  /** Initial CLI / SDK extension flag values (`--guide`, `--custom-flag=value`). */
   flags?: Record<string, DuplexFlagValue>;
   cwd?: string;
 }
@@ -72,14 +57,12 @@ export interface GatewayServerHandle {
   url: string;
   loadedExtensionPaths: () => string[];
   extensionLoadErrors: () => ExtensionLoadError[];
-  /** Register or override a full-duplex `OmniRealtimeAdapter` provider at runtime. */
   registerProvider: (name: string, factory: OmniProviderFactory) => void;
-  /** Remove a custom provider registered via `registerProvider` or `options.providers`. */
   unregisterProvider: (name: string) => boolean;
-  /** List all available built-in + custom full-duplex provider IDs. */
   listProviders: () => string[];
-  /** Hot-reloads disk & in-memory `DuplexExtension` modules across all active sessions (`pi /reload` equivalent). */
-  reloadExtensions: (extraExtensions?: DuplexExtension[]) => Promise<{
+  reloadExtensions: (
+    extraExtensions?: ReadonlyArray<DuplexExtension | AsyncDuplexExtension>
+  ) => Promise<{
     loadedPaths: string[];
     loadErrors: ExtensionLoadError[];
     updatedSessions: number;
@@ -161,7 +144,7 @@ export async function startOmniGatewayServer(
   }
 
   const listProviders = (): string[] => {
-    const merged = new Set<string>(BUILTIN_PROVIDER_NAMES);
+    const merged = new Set<string>(listStreamProviders());
     for (const k of extensionProviders.keys()) merged.add(k);
     for (const k of sdkProviders.keys()) merged.add(k);
     return [...merged];
@@ -169,7 +152,11 @@ export async function startOmniGatewayServer(
 
   const resolveProvider = (kind: string): OmniProviderFactory | undefined => {
     const clean = kind.trim().toLowerCase();
-    return sdkProviders.get(clean) ?? extensionProviders.get(clean);
+    return (
+      sdkProviders.get(clean) ??
+      extensionProviders.get(clean) ??
+      resolveStreamProvider(clean)
+    );
   };
 
   const extensionHostBindings = {
@@ -202,25 +189,33 @@ export async function startOmniGatewayServer(
   });
   let activeLoadedPaths = initialLoaded.loadedPaths;
   let activeLoadErrors = initialLoaded.loadErrors;
-  // SDK inline `options.extensions` -> explicit CLI `-e` -> project `.openskydive` -> global `~/.openskydive`
-  let activeExtensions: DuplexExtension[] = [
+  let activeExtensions: Array<DuplexExtension | AsyncDuplexExtension> = [
     ...(options.extensions ?? []),
     ...initialLoaded.extensions,
   ];
+
   const headlessSpans: DuplexSpanRecord[] = [];
-  const headlessSpanTap = causalSpanExtension({
-    onSpan: (span) => {
-      headlessSpans.push(span);
-      if (headlessSpans.length > 512) headlessSpans.shift();
-    },
-  });
+  const buildHeadlessExtensionSet = (
+    userExts: ReadonlyArray<DuplexExtension | AsyncDuplexExtension>
+  ) =>
+    createHostDuplexExtensions({
+      relayName: "gateway:headless-relay",
+      onSpan: (span) => {
+        headlessSpans.push(span);
+        if (headlessSpans.length > 512) headlessSpans.shift();
+      },
+      userExtensions: userExts,
+    });
+
   const headlessKernel = new DuplexAgent({
     flags: activeFlags,
-    extensions: [coPilotGuideExtension(), headlessSpanTap, ...activeExtensions],
     extensionHostBindings,
   });
+  await headlessKernel.reloadExtensionsAsync(buildHeadlessExtensionSet(activeExtensions));
 
-  const reloadAllExtensions = async (extraExtensions?: DuplexExtension[]) => {
+  const reloadAllExtensions = async (
+    extraExtensions?: ReadonlyArray<DuplexExtension | AsyncDuplexExtension>
+  ) => {
     const reloaded = await loadDuplexExtensions(options.extensionPaths ?? [], {
       cwd: options.cwd,
       autoDiscover: options.autoDiscoverExtensions,
@@ -234,10 +229,12 @@ export async function startOmniGatewayServer(
       ...reloaded.extensions,
     ];
     extensionProviders.clear();
-    headlessKernel.reloadExtensions([coPilotGuideExtension(), headlessSpanTap, ...activeExtensions]);
-    for (const session of sessions.values()) {
-      session.reloadExtensions(activeExtensions);
-    }
+    await headlessKernel.reloadExtensionsAsync(buildHeadlessExtensionSet(activeExtensions));
+    await Promise.all(
+      Array.from(sessions.values()).map((session) =>
+        session.reloadExtensionsAsync(activeExtensions)
+      )
+    );
     return {
       loadedPaths: activeLoadedPaths,
       loadErrors: activeLoadErrors,
@@ -273,10 +270,13 @@ export async function startOmniGatewayServer(
     if (out.handled) {
       return { sessionId, ...out };
     }
-    const cmdToken = rawCommand.trim().replace(/^\/+/, "").split(/\s+/)[0]?.toLowerCase() ?? "";
+    const cmdToken =
+      rawCommand.trim().replace(/^\/+/, "").split(/\s+/)[0]?.toLowerCase() ?? "";
     if (cmdToken === "reload") {
       const r = await reloadAllExtensions();
-      const names = headlessKernel.diagnostics().extensions;
+      const names = (
+        targetSession ? targetSession.getDiagnostics() : headlessKernel.diagnostics()
+      ).extensions;
       return {
         sessionId,
         handled: true,
@@ -299,7 +299,7 @@ export async function startOmniGatewayServer(
       sendJson(res, 200, {
         ok: true,
         service: "openskydive-omni-gateway",
-        protocol: "openskydive-v1",
+        protocol: "openskydive-v2",
         paradigm: "full-duplex-bus",
         connectedSessions: sessions.size,
         loadedExtensions: activeLoadedPaths,
@@ -313,37 +313,49 @@ export async function startOmniGatewayServer(
       if (requiredToken) {
         const auth = req.headers.authorization ?? "";
         if (auth !== `Bearer ${requiredToken}`) {
-          sendJson(res, 401, { ok: false, error: "Unauthorized: invalid OPENSKYDIVE_BRIDGE_TOKEN" });
+          sendJson(res, 401, {
+            ok: false,
+            error: "Unauthorized: invalid OPENSKYDIVE_BRIDGE_TOKEN",
+          });
           return;
         }
       }
 
       try {
         if (req.method === "GET" && reqUrl.pathname === "/api/sessions") {
+          const sessionList = Array.from(sessions.values());
+          await Promise.all(sessionList.map((s) => s.ready()));
           sendJson(res, 200, {
             ok: true,
-            sessions: Array.from(sessions.values()).map((s) => s.getSummary()),
+            sessions: sessionList.map((s) => s.getSummary()),
           });
           return;
         }
 
         if (req.method === "GET" && reqUrl.pathname === "/api/extensions") {
-          const activeDiag =
+          const latestSession =
             sessions.size > 0
-              ? Array.from(sessions.values())[sessions.size - 1].getDiagnostics()
-              : headlessKernel.diagnostics();
+              ? Array.from(sessions.values())[sessions.size - 1]
+              : null;
+          if (latestSession) await latestSession.ready();
+          const activeDiag = latestSession
+            ? latestSession.getDiagnostics()
+            : headlessKernel.diagnostics();
           sendJson(res, 200, {
             ok: true,
             loadedPaths: [...activeLoadedPaths],
             loadErrors: [...activeLoadErrors],
             loadedExtensions: activeDiag.extensions,
             commands: activeDiag.commands,
+            shortcuts: activeDiag.shortcuts,
             flags: activeDiag.flags,
             flagConflicts: activeDiag.flagConflicts,
             customVerbs: activeDiag.customVerbs,
             verbConflicts: activeDiag.verbConflicts,
             activeVerbs: activeDiag.activeVerbs,
             statuses: activeDiag.statuses,
+            widgets: activeDiag.widgets,
+            model: activeDiag.model,
             entryCount: activeDiag.entryCount,
             motorBatchesAcked: activeDiag.motorBatchesAcked,
             inFlightVerbs: activeDiag.inFlightVerbs,
@@ -361,12 +373,13 @@ export async function startOmniGatewayServer(
             body.verbs === null
               ? null
               : Array.isArray(body.verbs)
-              ? body.verbs.map((v: unknown) => String(v).trim()).filter(Boolean)
-              : (() => {
-                  throw new Error("Expected 'verbs' to be string[] or null");
-                })();
+                ? body.verbs.map((v: unknown) => String(v).trim()).filter(Boolean)
+                : (() => {
+                    throw new Error("Expected 'verbs' to be string[] or null");
+                  })();
           const hasTarget = Boolean(body.sessionId) || sessions.size > 0;
           const targetSession = hasTarget ? resolveSession(body.sessionId) : null;
+          if (targetSession) await targetSession.ready();
           if (!body.sessionId) {
             headlessKernel.setActiveVerbs(nextVerbs);
           }
@@ -411,6 +424,7 @@ export async function startOmniGatewayServer(
             return;
           }
           const target = resolveSession(body.sessionId);
+          await target.ready();
           const readyCount = target.dispatchExternalDsl(body.dsl);
           sendJson(res, 200, { ok: true, sessionId: target.id, readyCount });
           return;
@@ -442,6 +456,7 @@ export async function startOmniGatewayServer(
             return;
           }
           const target = resolveSession(body.sessionId);
+          await target.ready();
           const out = target.followUpExternal(body.text);
           sendJson(res, 200, { ok: true, sessionId: target.id, ...out });
           return;
@@ -454,6 +469,7 @@ export async function startOmniGatewayServer(
             return;
           }
           const target = resolveSession(body.sessionId);
+          await target.ready();
           const out = target.coSpeakExternal(body.text);
           sendJson(res, 200, { ok: true, sessionId: target.id, ...out });
           return;
@@ -471,6 +487,7 @@ export async function startOmniGatewayServer(
           const explicitSessionId = reqUrl.searchParams.get("sessionId") ?? undefined;
           const hasTarget = Boolean(explicitSessionId) || sessions.size > 0;
           const target = hasTarget ? resolveSession(explicitSessionId) : null;
+          if (target) await target.ready();
           const spans = target ? target.getSpans() : [...headlessSpans];
           sendJson(res, 200, {
             ok: true,
@@ -485,6 +502,7 @@ export async function startOmniGatewayServer(
           const explicitSessionId = reqUrl.searchParams.get("sessionId") ?? undefined;
           const hasTarget = Boolean(explicitSessionId) || sessions.size > 0;
           const target = hasTarget ? resolveSession(explicitSessionId) : null;
+          if (target) await target.ready();
           const rawJson = target
             ? target.exportPerfettoTraceJson()
             : formatPerfettoTraceJson(headlessSpans, {
@@ -501,6 +519,7 @@ export async function startOmniGatewayServer(
         if (req.method === "POST" && reqUrl.pathname === "/api/preempt") {
           const body = await readJsonBody(req);
           const target = resolveSession(body.sessionId);
+          await target.ready();
           target.preemptExternal(reasonFromBody(body));
           sendJson(res, 200, { ok: true, sessionId: target.id });
           return;
@@ -512,7 +531,9 @@ export async function startOmniGatewayServer(
     }
 
     res.writeHead(404);
-    res.end("OpenSkydive Gateway: connect via WebSocket at /realtime/sd or REST at /api/sessions");
+    res.end(
+      "OpenSkydive Gateway: connect via WebSocket at /realtime/sd or REST at /api/sessions"
+    );
   });
 
   const wss = new WebSocketServer({ server: httpServer });
@@ -524,17 +545,37 @@ export async function startOmniGatewayServer(
       return;
     }
 
+    if (requiredToken) {
+      const parsedUrl = new URL(url, "http://127.0.0.1");
+      const queryToken = parsedUrl.searchParams.get("token")?.trim();
+      const authHeader = req.headers.authorization ?? "";
+      const bearerOk = authHeader === `Bearer ${requiredToken}`;
+      if (!bearerOk && queryToken !== requiredToken) {
+        ws.close(1008, "Unauthorized: invalid OPENSKYDIVE_BRIDGE_TOKEN");
+        return;
+      }
+    }
+
     const session = new SkydiveGatewaySession(ws, activeExtensions, {
       resolveProvider,
       extensionHostBindings,
       flags: activeFlags,
+      onWsCommand: async (command) => {
+        const res = await runGatewayCommand(command, session.id);
+        return { handled: res.handled, name: res.name, output: res.output };
+      },
+      onWsReload: async () => {
+        await reloadAllExtensions();
+      },
     });
     sessions.set(session.id, session);
 
+    let msgChain: Promise<void> = session.ready();
+
     ws.on("message", (raw) => {
+      let evt: ClientToGatewayEvent;
       try {
-        const evt = JSON.parse(raw.toString()) as ClientToGatewayEvent;
-        void session.handleClientEvent(evt);
+        evt = JSON.parse(raw.toString()) as ClientToGatewayEvent;
       } catch (err: any) {
         ws.send(
           JSON.stringify({
@@ -543,7 +584,21 @@ export async function startOmniGatewayServer(
             message: String(err?.message ?? err),
           })
         );
+        return;
       }
+      msgChain = msgChain
+        .then(() => session.handleClientEvent(evt))
+        .catch((err) => {
+          if (ws.readyState === ws.OPEN) {
+            ws.send(
+              JSON.stringify({
+                type: "error",
+                code: "session_event_error",
+                message: String(err?.message ?? err),
+              })
+            );
+          }
+        });
     });
 
     ws.on("close", () => {
@@ -682,7 +737,7 @@ export async function startOmniGatewayServer(
       }
     },
     close: async () => {
-      headlessKernel.dispose();
+      await headlessKernel.disposeAsync();
       await Promise.allSettled(Array.from(sessions.values()).map((s) => s.close()));
       sessions.clear();
       for (const client of wss.clients) {
@@ -724,9 +779,4 @@ export * from "./session.js";
 export * from "./bridge-agent.js";
 export * from "./workflow-runner.js";
 export * from "./mcp-server.js";
-export * from "./providers/types.js";
-export * from "./providers/vllm-omni-duplex.js";
-export * from "./providers/dashscope-omni.js";
-export * from "./providers/gemini-live.js";
-export * from "./providers/openai-compat-sse.js";
-export * from "./providers/mock-omni.js";
+export * from "./providers.js";

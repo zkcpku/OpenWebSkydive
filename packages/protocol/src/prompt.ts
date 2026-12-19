@@ -1,3 +1,4 @@
+import { BUILTIN_BROWSER_VERBS } from "./dsl.js";
 import type {
   BatchTruncationReason,
   ClientCapabilityFlags,
@@ -20,7 +21,7 @@ const APP_CTX_UTF8_ENCODER = new TextEncoder();
 export const SKYDIVE_DSL_EBNF_GRAMMAR = `
 root ::= (think_block)? line ("\n" line)* ("\n")?
 think_block ::= "<think>" [^<]* "</think>" ("\n")?
-line ::= move_cmd | click_cmd | drag_cmd | angle_cmd | scroll_cmd | hold_cmd | release_cmd | text_cmd | press_cmd | hotkey_cmd | select_cmd | nav_cmd | confirm_cmd | sync_cmd | draw_cmd | task_cmd | vfs_cmd | patch_block | ctx_cmd | hist_cmd | say_cmd | "inspect" | "clear" | "annotations.clear" | "idle" | "." | stop_cmd
+line ::= move_cmd | click_cmd | drag_cmd | angle_cmd | scroll_cmd | hold_cmd | release_cmd | text_cmd | press_cmd | hotkey_cmd | select_cmd | nav_cmd | confirm_cmd | sync_cmd | canvas_cmd | ink_cmd | task_cmd | vfs_cmd | patch_block | ctx_cmd | hist_cmd | say_cmd | "inspect" | "clear" | "annotations.clear" | "idle" | "." | stop_cmd
 coord ::= "-"? [0-9]+ "," "-"? [0-9]+
 move_cmd ::= ("move" | "m") (" ")? ("+" | "-")? [0-9]+ "," ("+" | "-")? [0-9]+ (" " [0-9]+)?
 click_cmd ::= ("click" | "c" | "tap" | "double_click" | "dc" | "triple_click") (" " ("left" | "right" | "middle"))? ((" ")? coord)?
@@ -36,7 +37,8 @@ select_cmd ::= "select " coord " : " [^\n]+
 nav_cmd ::= ("goto " ("https://" | "http://") [^\n ]+) | "back" | ("peek " [0-9]+)
 confirm_cmd ::= ("confirm " [0-9]+ " " coord " : " [^\n]+) | "confirm.cancel"
 sync_cmd ::= ("sleep" (" " [0-9]+)?) | ("wait " [0-9]+ ("." [0-9]+)?)
-draw_cmd ::= ("platter " coord "," [0-9]+ "," [0-9]+ [^\n]*) | (("box" | "rect" | "fill") " " coord "," [0-9]+ "," [0-9]+ [^\n]*) | ("circle " coord "," [0-9]+ [^\n]*) | ("arc " coord "," [0-9]+ "," "-"? [0-9]+ "," "-"? [0-9]+ [^\n]*) | (("line" | "polyline") " " [^\n]+) | ("label " coord [^\n]* " : " [^\n]+) | ("text1 " [^\n]+ ":" [^\n]+) | (("ink" | "pen" | "pen2" | "pen3" | "pen4" | "pen5" | "pen6" | "pen7" | "bg" | "eraser") " " [^\n]+)
+canvas_cmd ::= ("platter " coord "," [0-9]+ "," [0-9]+ [^\n]*) | (("box" | "rect" | "fill") " " coord "," [0-9]+ "," [0-9]+ [^\n]*) | ("circle " coord "," [0-9]+ [^\n]*) | ("arc " coord "," [0-9]+ "," "-"? [0-9]+ "," "-"? [0-9]+ [^\n]*) | (("line" | "polyline") " " [^\n]+) | ("label " coord [^\n]* " : " [^\n]+)
+ink_cmd ::= ("text1 " [^\n]+ ":" [^\n]+) | (("ink" | "pen" | "pen2" | "pen3" | "pen4" | "pen5" | "pen6" | "pen7" | "bg" | "eraser") " " [^\n]+)
 task_cmd ::= ("task " [a-z0-9]+ " : " [^\n]+) | ("task." ("title" | "queue") " " [a-z0-9]+ " : " [^\n]+) | ("task." ("activate" | "finish" | "dismiss") " " [a-z0-9]+)
 vfs_cmd ::= ("vfs." ("write" | "append") " " [^\n:]+ " : " [^\n]+) | ("vfs.read " [^\n]+) | ("vfs.list" (" " [^\n]+)?) | ("vfs.search -- " [^\n]+)
 patch_block ::= "*** Begin Patch\n" ([^\n]* "\n")+ "*** End Patch"
@@ -46,38 +48,38 @@ say_cmd ::= "say : " [^\n]+
 stop_cmd ::= ("stop" (" " [^\n]+)?) | "hangup"
 `.trim();
 
-const BUILTIN_EBNF_TERM_VERBS: ReadonlyArray<{ term: string; verbs: readonly string[] }> = [
-  { term: "move_cmd", verbs: ["move", "m"] },
-  { term: "click_cmd", verbs: ["click", "c", "tap", "double_click", "dc", "triple_click"] },
-  { term: "drag_cmd", verbs: ["drag"] },
-  { term: "angle_cmd", verbs: ["angle"] },
-  { term: "scroll_cmd", verbs: ["scroll", "s"] },
-  { term: "hold_cmd", verbs: ["hold"] },
-  { term: "release_cmd", verbs: ["release"] },
-  { term: "text_cmd", verbs: ["text", "t"] },
-  { term: "press_cmd", verbs: ["press", "k"] },
-  { term: "hotkey_cmd", verbs: ["hotkey"] },
-  { term: "select_cmd", verbs: ["select"] },
-  { term: "nav_cmd", verbs: ["goto", "back", "peek"] },
-  { term: "confirm_cmd", verbs: ["confirm", "confirm.cancel"] },
-  { term: "sync_cmd", verbs: ["sleep", "wait"] },
-  {
-    term: "draw_cmd",
-    verbs: ["draw", "platter", "box", "rect", "fill", "circle", "arc", "line", "polyline", "label", "text1", "ink", "pen", "bg", "eraser"],
-  },
-  { term: "task_cmd", verbs: ["task", "task.request", "task.title", "task.activate", "task.queue", "task.finish", "task.dismiss"] },
-  { term: "vfs_cmd", verbs: ["vfs", "vfs.write", "vfs.append", "vfs.read", "vfs.list", "vfs.search"] },
-  { term: "patch_block", verbs: ["vfs_patch", "vfs.patch"] },
-  { term: "ctx_cmd", verbs: ["context", "context.new", "context.remaining"] },
-  { term: "hist_cmd", verbs: ["history", "history.windows", "history.items"] },
-  { term: "say_cmd", verbs: ["say"] },
-  { term: '"inspect"', verbs: ["inspect"] },
-  { term: '"clear"', verbs: ["clear"] },
-  { term: '"annotations.clear"', verbs: ["clear", "annotations.clear"] },
-  { term: '"idle"', verbs: ["idle", "."] },
-  { term: '"."', verbs: ["idle", "."] },
-  { term: "stop_cmd", verbs: ["stop", "hangup"] },
-];
+const BUILTIN_EBNF_TERM_VERBS: ReadonlyArray<{ term: string; verbs: string[] }> = (() => {
+  const map = new Map<string, Set<string>>();
+  for (const meta of BUILTIN_BROWSER_VERBS) {
+    let set = map.get(meta.ebnfTerm);
+    if (!set) {
+      set = new Set<string>();
+      map.set(meta.ebnfTerm, set);
+    }
+    set.add(meta.verb);
+    for (const alias of meta.aliases) {
+      if (alias !== "draw") set.add(alias);
+    }
+    if (meta.ebnfTerm === '"clear"') {
+      let annSet = map.get('"annotations.clear"');
+      if (!annSet) {
+        annSet = new Set<string>(["clear", "annotations.clear"]);
+        map.set('"annotations.clear"', annSet);
+      }
+    }
+    if (meta.ebnfTerm === '"idle"') {
+      let dotSet = map.get('"."');
+      if (!dotSet) {
+        dotSet = new Set<string>(["idle", "."]);
+        map.set('"."', dotSet);
+      }
+    }
+  }
+  return Array.from(map.entries()).map(([term, set]) => ({
+    term,
+    verbs: Array.from(set),
+  }));
+})();
 
 /**
  * Compiles the live EBNF logit mask (`line ::= ...`), dynamically pruning inactive
@@ -214,8 +216,8 @@ export interface PromptMetadataParams {
 }
 
 /**
- * Formats Skydive's per-frame dynamic status header (`PromptMetadata`, `__cstring[3021..3037]`)
- * plus Multi-Tab Peek metadata (`__cstring[2989..3012]`).
+ * Formats the per-frame dynamic status header (`PromptMetadata`) including
+ * monotonic clock, frame timing, measured RTT, confirmed commands, and open browser tabs.
  */
 export function formatPromptMetadata(p: PromptMetadataParams): string {
   const now = new Date();

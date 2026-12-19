@@ -32,9 +32,15 @@ importers:
 
   packages/chrome-extension:
     dependencies:
+      '@openskydive/duplex-core':
+        specifier: workspace:*
+        version: link:../duplex-core
       '@openskydive/protocol':
         specifier: workspace:*
         version: link:../protocol
+      '@openskydive/stream':
+        specifier: workspace:*
+        version: link:../stream
     devDependencies:
       '@openskydive/omni-gateway':
         specifier: workspace:*
@@ -44,9 +50,15 @@ importers:
 
   packages/omni-gateway:
     dependencies:
+      '@openskydive/duplex-core':
+        specifier: workspace:*
+        version: link:../duplex-core
       '@openskydive/protocol':
         specifier: workspace:*
         version: link:../protocol
+      '@openskydive/stream':
+        specifier: workspace:*
+        version: link:../stream
       ws:
         specifier: ^8.18.0
         version: 8.23.2
@@ -56,6 +68,11 @@ importers:
       '@openskydive/duplex-core':
         specifier: workspace:*
         version: link:../duplex-core
+      '@openskydive/stream':
+        specifier: workspace:*
+        version: link:../stream
+
+  packages/stream: {}
 
 packages:
 

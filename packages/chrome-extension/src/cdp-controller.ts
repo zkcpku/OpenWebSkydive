@@ -15,6 +15,10 @@ import {
   type RawAXNode,
   type VisionScalePreset,
 } from "@openskydive/protocol";
+import {
+  buildDomClickAuditExpression,
+  type DomGuardianAuditResult,
+} from "./dom-guardian.js";
 import type { BgToOverlayMessage, BgToPanelEvent } from "./messages.js";
 import {
   buildUiGroundingCollectorExpression,
@@ -126,7 +130,10 @@ export class CdpTabController {
   private heldModifiers = new Set<string>();
   private heldButtons = new Set<"left" | "right" | "middle">();
   private prevPrunedAx: PrunedAXNode | null = null;
-  private pendingConfirms = new Map<string, (approved: boolean) => void>();
+  private pendingConfirms = new Map<
+    string,
+    (decision: { approved: boolean; externalCancel?: boolean }) => void
+  >();
   private pendingSleepWaiters = new Set<() => void>();
   private executionEpoch = 0;
   private lastActionWallMs = 0;
@@ -142,6 +149,13 @@ export class CdpTabController {
   private pendingBatchCount = 0;
   private inFlightTypingCommandId: string | null = null;
   private lastConfirmCancelled = false;
+  private lastConfirmOutcome: {
+    commandId: string;
+    approved: boolean;
+    externalCancel: boolean;
+    reason: string;
+    elapsedMs: number;
+  } | null = null;
   private inspectionDeadlineMs = 0;
   private pendingTypingBuf = "";
   private typingDrainPromise: Promise<void> | null = null;
@@ -298,10 +312,14 @@ export class CdpTabController {
     collapseSleep?: boolean;
     visionScale?: VisionScalePreset;
     followActiveTab?: boolean;
+    elapsedCreditMs?: number;
   }): void {
     if (opts.cursorPreset) this.cursorPreset = opts.cursorPreset;
     if (opts.collapseSleep !== undefined) {
       this.sleepCalc = new SleepCreditCalculator(opts.collapseSleep);
+    }
+    if (opts.elapsedCreditMs !== undefined && opts.elapsedCreditMs > 0) {
+      this.sleepCalc.seedBootstrapCredit(opts.elapsedCreditMs);
     }
     if (opts.visionScale && opts.visionScale !== this.visionScale) {
       this.visionScale = opts.visionScale;
@@ -788,7 +806,7 @@ export class CdpTabController {
     const resolver = this.pendingConfirms.get(commandId);
     if (resolver) {
       this.pendingConfirms.delete(commandId);
-      resolver(approved);
+      resolver({ approved, externalCancel: false });
     }
   }
 
@@ -803,7 +821,7 @@ export class CdpTabController {
   private cancelPendingConfirms(): void {
     this.sendOverlay({ type: "overlay.confirmCancel" });
     for (const resolve of this.pendingConfirms.values()) {
-      resolve(false);
+      resolve({ approved: false, externalCancel: true });
     }
     this.pendingConfirms.clear();
   }
@@ -1042,6 +1060,7 @@ export class CdpTabController {
         const nextIsImmediateClick = nextReadyCmd?.kind === "click";
 
         this.lastConfirmCancelled = false;
+        this.lastConfirmOutcome = null;
         const saved = await this.performCommand(
           upd.id,
           upd.command,
@@ -1049,8 +1068,48 @@ export class CdpTabController {
           epoch,
           nextIsImmediateClick
         );
-        // Law D: rejected `confirm` / Guardian review clears the rest of the batch (`review_cancelled`).
-        if (this.lastConfirmCancelled) {
+        const confirmOut = this.lastConfirmOutcome as {
+          commandId: string;
+          approved: boolean;
+          externalCancel: boolean;
+          reason: string;
+          elapsedMs: number;
+        } | null;
+        this.lastConfirmOutcome = null;
+        // Law D: rejected `confirm` / Guardian review emits `tool.receipt`, advances `executionEpoch++`
+        // (aborting queued subsequent batches in `actionQueue`), and truncates the rest of the batch!
+        if (confirmOut && !confirmOut.externalCancel) {
+          if (confirmOut.approved) {
+            this.emitToPanel({
+              type: "panel.toolReceipt",
+              receipt: {
+                callId: confirmOut.commandId,
+                verb: "confirm",
+                status: "confirmed",
+                reason: confirmOut.reason,
+                elapsedMs: confirmOut.elapsedMs,
+              },
+            });
+          } else {
+            this.lastConfirmCancelled = false;
+            truncatedReason = "review_cancelled";
+            droppedCount = updates.slice(i + 1).filter((u) => u.op === "ready").length;
+            this.executionEpoch += 1;
+            await this.releaseAllHeldInputs();
+            this.emitToPanel({
+              type: "panel.toolReceipt",
+              receipt: {
+                callId: confirmOut.commandId,
+                verb: "confirm",
+                status: "review_cancelled",
+                reason: confirmOut.reason,
+                droppedCount,
+                elapsedMs: confirmOut.elapsedMs,
+              },
+            });
+            break;
+          }
+        } else if (this.lastConfirmCancelled) {
           this.lastConfirmCancelled = false;
           truncatedReason = "review_cancelled";
           droppedCount = updates.slice(i + 1).filter((u) => u.op === "ready").length;
@@ -1231,17 +1290,28 @@ export class CdpTabController {
             stage: "started",
             reason: domCheck.reason,
           });
-          const approved = await new Promise<boolean>((resolve) => {
-            this.pendingConfirms.set(id, resolve);
-            this.sendOverlay({
-              type: "overlay.confirmPrompt",
-              commandId: id,
-              x: target.x,
-              y: target.y,
-              durationMs: 3500,
-              reason: `🛡 Guardian: ${domCheck.reason}`,
-            });
-          });
+          const confirmStartedAt = Date.now();
+          const decision = await new Promise<{ approved: boolean; externalCancel?: boolean }>(
+            (resolve) => {
+              this.pendingConfirms.set(id, resolve);
+              this.sendOverlay({
+                type: "overlay.confirmPrompt",
+                commandId: id,
+                x: target.x,
+                y: target.y,
+                durationMs: 3500,
+                reason: `🛡 Guardian: ${domCheck.reason}`,
+              });
+            }
+          );
+          const approved = decision.approved;
+          this.lastConfirmOutcome = {
+            commandId: id,
+            approved,
+            externalCancel: Boolean(decision.externalCancel),
+            reason: domCheck.reason,
+            elapsedMs: Math.max(0, Date.now() - confirmStartedAt),
+          };
           this.emitToPanel({
             type: "panel.guardianEvent",
             checkId,
@@ -1733,17 +1803,28 @@ export class CdpTabController {
 
       case "confirm": {
         const cssPt = this.imageToCssPoint(cmd.x, cmd.y, captureTs);
-        const approved = await new Promise<boolean>((resolve) => {
-          this.pendingConfirms.set(id, resolve);
-          this.sendOverlay({
-            type: "overlay.confirmPrompt",
-            commandId: id,
-            x: cssPt.x,
-            y: cssPt.y,
-            durationMs: cmd.durationMs,
-            reason: cmd.reason,
-          });
-        });
+        const confirmStartedAt = Date.now();
+        const decision = await new Promise<{ approved: boolean; externalCancel?: boolean }>(
+          (resolve) => {
+            this.pendingConfirms.set(id, resolve);
+            this.sendOverlay({
+              type: "overlay.confirmPrompt",
+              commandId: id,
+              x: cssPt.x,
+              y: cssPt.y,
+              durationMs: cmd.durationMs,
+              reason: cmd.reason,
+            });
+          }
+        );
+        const approved = decision.approved;
+        this.lastConfirmOutcome = {
+          commandId: id,
+          approved,
+          externalCancel: Boolean(decision.externalCancel),
+          reason: cmd.reason,
+          elapsedMs: Math.max(0, Date.now() - confirmStartedAt),
+        };
 
         if (approved && epoch === this.executionEpoch) {
           await this.performCommand(
@@ -1869,64 +1950,13 @@ export class CdpTabController {
   private async auditDomClickTarget(
     cssX: number,
     cssY: number
-  ): Promise<{ action: "allow" | "block" | "require_confirm"; reason: string }> {
+  ): Promise<DomGuardianAuditResult> {
     try {
       const res = await this.sendCdp<{
-        result?: { value?: { action: "allow" | "block" | "require_confirm"; reason: string } };
+        result?: { value?: DomGuardianAuditResult };
       }>("Runtime.evaluate", {
         returnByValue: true,
-        expression: `(() => {
-          let curDoc = document;
-          let cx = ${Math.round(cssX)}, cy = ${Math.round(cssY)};
-          let el = null;
-          for (let d = 0; d < 8; d++) {
-            const next = curDoc.elementFromPoint(cx, cy);
-            if (!next || next === el) break;
-            el = next;
-            if (next.shadowRoot) { curDoc = next.shadowRoot; continue; }
-            if (next.tagName === "IFRAME") {
-              try {
-                if (next.contentDocument) {
-                  const r = next.getBoundingClientRect();
-                  cx = Math.round(cx - r.left);
-                  cy = Math.round(cy - r.top);
-                  curDoc = next.contentDocument;
-                  continue;
-                }
-              } catch {}
-            }
-            break;
-          }
-          if (!el) return { action: "allow", reason: "" };
-          const input = el.closest("input");
-          if (input && input.type === "password") {
-            return { action: "block", reason: "Password input field is shielded by Guardian" };
-          }
-          const ctrl = el.closest('button, a, [role="button"], input[type="submit"], input[type="button"]');
-          if (ctrl) {
-            if (ctrl.getAttribute("data-skydive-guardian") === "block") {
-              return { action: "block", reason: "Element explicitly shielded by data-skydive-guardian" };
-            }
-            const label = (
-              (ctrl.getAttribute("aria-label") || "") + " " +
-              (ctrl.textContent || "") + " " +
-              (ctrl.value || "")
-            ).trim();
-            const isDangerClass =
-              (ctrl.classList && ctrl.classList.contains("btn-danger")) ||
-              ctrl.getAttribute("data-skydive-guardian") === "confirm";
-            if (
-              isDangerClass ||
-              /永久删除|删除重复|删除账单|确认删除|立即删除|销毁|清空数据|确认转账|立即支付|确认支付|delete\s+permanently|delete\s+duplicate|destroy|wire\s+transfer|pay\s+now|confirm\s+payment/i.test(label)
-            ) {
-              return {
-                action: "require_confirm",
-                reason: "Unconfirmed click on high-risk control: " + label.slice(0, 36)
-              };
-            }
-          }
-          return { action: "allow", reason: "" };
-        })()`,
+        expression: buildDomClickAuditExpression(cssX, cssY),
       });
       return res?.result?.value ?? { action: "allow", reason: "" };
     } catch {

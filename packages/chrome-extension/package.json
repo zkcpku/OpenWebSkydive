@@ -12,7 +12,9 @@
   "type": "module",
   "private": true,
   "dependencies": {
-    "@openskydive/protocol": "workspace:*"
+    "@openskydive/duplex-core": "workspace:*",
+    "@openskydive/protocol": "workspace:*",
+    "@openskydive/stream": "workspace:*"
   },
   "devDependencies": {
     "@openskydive/omni-gateway": "workspace:*"

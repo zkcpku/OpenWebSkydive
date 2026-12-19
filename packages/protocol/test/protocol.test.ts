@@ -575,21 +575,39 @@ test("design.md §3 & §4: 32 KiB context ceiling, bootstrap elapsedCreditMs, VF
   assert.equal(firstSleep.remainingMs, 60);
   assert.equal(sleepCalc.remainingBootstrapCreditMs, 0);
 
-  // 3. VFS optimistic concurrency `revision` snapshot sync
+  // 3. VFS cold-start `revision === 0`, optimistic concurrency snapshot sync, `tasks` restore & 7 MiB ceiling
   const vfs = new VirtualFileSystem();
+  assert.equal(vfs.revision, 0, "Cold-start VFS starts at revision 0 so revision=1 snapshots apply cleanly");
   vfs.write("v1/notes.md", "Total: $420");
-  const snap = vfs.exportStateSnapshot();
-  assert.ok(snap.revision >= 3);
+  const snap = vfs.exportStateSnapshot([
+    { alias: "v1", summary: "Reimburse $420", status: "active", createdAt: 1000 },
+  ]);
+  assert.equal(snap.revision, 1);
+  assert.equal(snap.tasks?.length, 1);
   vfs.write("v1/notes.md", "Total: $580");
   const staleRestore = vfs.restoreStateSnapshot(snap);
   assert.equal(staleRestore.applied, false);
   assert.equal(staleRestore.conflictRevision, vfs.revision);
-  const freshRestore = vfs.restoreStateSnapshot({
-    revision: vfs.revision + 5,
-    files: [{ path: "v1/notes.md", content: "Synced: $900", revision: 4 }],
-  });
+  const restoredTasks = new Map();
+  const freshRestore = vfs.restoreStateSnapshot(
+    {
+      revision: vfs.revision + 5,
+      files: [{ path: "v1/notes.md", content: "Synced: $900", revision: 4 }],
+      tasks: [{ alias: "1", summary: "Promoted task", status: "active", createdAt: 1200 }],
+    },
+    { activeTasks: restoredTasks }
+  );
   assert.equal(freshRestore.applied, true);
   assert.equal(vfs.readRaw("v1/notes.md"), "Synced: $900");
+  assert.equal(restoredTasks.get("1")?.summary, "Promoted task");
+  assert.throws(
+    () =>
+      vfs.restoreStateSnapshot({
+        revision: 99,
+        files: [{ path: "huge.bin", content: "X".repeat(7 * 1024 * 1024 + 64), revision: 1 }],
+      }),
+    /7340032-byte limit/
+  );
 
   // 4. DisplayFrameFence: missing_display_picture, stale_input_context, and lag_circuit_breaker
   const fence = new DisplayFrameFence();

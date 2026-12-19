@@ -2,20 +2,20 @@
  * Example Single-File Full-Duplex Extension (`openskydive-gateway -e ./examples/extensions/pin-compare-extension.mjs`)
  *
  * Inspired by `pi` extensions, adapted for continuous full-duplex streams:
- *   1. `registerVerb`: adds a 1-line DSL verb (`pin X,Y : <note>`) in ~8 prompt tokens
+ *   1. `pi.registerVerb`: adds a 1-line DSL verb (`pin X,Y : <note>`) in ~8 prompt tokens
  *      with pre-newline cursor flight (`preview`) and epoch-fenced async feedback.
- *   2. `bus.on("input", ...)`: tags incoming frames when entering a checkout page.
- *   3. `bus.on("action", ...)`: zero-await (`< 0.05 ms`) guard that rewrites raw `click`
- *      into a `confirm 4000` countdown ring on checkout pages instead of pausing the stream.
- *   4. `bus.tap("impulse", ...)`: detached non-blocking observer for audit counts.
+ *   2. `pi.on("percept", ...)`: tags incoming frames when entering a checkout page.
+ *   3. `pi.on("before_action", ...)`: fail-closed zero-await (`< 0.05 ms`) guard that rewrites raw
+ *      `click` into a `confirm 4000` countdown ring on checkout pages instead of stalling the stream.
+ *   4. `pi.observe("action", ...)`: detached post-commit observer for audit counts.
  */
 
 import { defineDuplexExtension } from "@openskydive/protocol";
 
-export default defineDuplexExtension((bus) => {
-  bus.name("user:pin-and-checkout-guard");
+export default defineDuplexExtension((pi) => {
+  pi.name("user:pin-and-checkout-guard");
 
-  bus.registerVerb({
+  pi.registerVerb({
     verb: "pin",
     aliases: ["p"],
     syntax: "pin X,Y : <item_note>",
@@ -50,7 +50,7 @@ export default defineDuplexExtension((bus) => {
     },
   });
 
-  bus.registerCommand("pins", {
+  pi.registerCommand("pins", {
     description: "Show or clear comparison notes in pins.md (/pins [clear])",
     handler: (args, ctx) => {
       if (args.trim().toLowerCase() === "clear") {
@@ -62,14 +62,14 @@ export default defineDuplexExtension((bus) => {
     },
   });
 
-  bus.on("input", (percept, ctx) => {
+  pi.on("percept", (percept, ctx) => {
     if (percept.kind === "frame" && percept.url) {
       ctx.state.set("isCheckoutPage", /checkout|pay|billing/i.test(percept.url));
     }
     return percept;
   });
 
-  bus.on("action", (impulse, ctx) => {
+  pi.on("before_action", (impulse, ctx) => {
     if (
       impulse.update.op === "ready" &&
       impulse.update.command?.kind === "click" &&
@@ -91,9 +91,8 @@ export default defineDuplexExtension((bus) => {
     }
   });
 
-  bus.tap("impulse", (impulse, ctx) => {
+  pi.observe("action", (_impulse, ctx) => {
     const count = Number(ctx.state.get("observedImpulses") ?? 0) + 1;
     ctx.state.set("observedImpulses", count);
-    void impulse;
   });
 });

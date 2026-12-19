@@ -1,3 +1,8 @@
+import type {
+  ToolReceiptStatus,
+  VerbMaskRule,
+} from "@openskydive/duplex-core";
+
 export type InputScope =
   | "pointer"
   | "mouseButton"
@@ -229,6 +234,19 @@ export type BatchTruncationReason =
 
 export type InspectProbeStatus = "ok" | "inspection_pending" | "inspection_timeout";
 
+export interface ToolReceiptPayload {
+  callId: string;
+  verb: string;
+  status: ToolReceiptStatus;
+  output?: string;
+  nodeCount?: number;
+  elapsedMs?: number;
+  viewport?: { width: number; height: number };
+  cssViewport?: { width: number; height: number };
+  reason?: string;
+  droppedCount?: number;
+}
+
 export interface ClientCapabilityFlags {
   previews?: boolean;
   canvases?: boolean;
@@ -240,6 +258,7 @@ export interface ClientCapabilityFlags {
 export interface VfsStateSnapshotPayload {
   revision: number;
   files: Array<{ path: string; content: string; revision: number }>;
+  tasks?: SpokenTaskState[];
 }
 
 export interface AVASTimingSnapshot {
@@ -354,12 +373,44 @@ export type ClientToGatewayEvent =
     }
   | {
       type: "tool.inspect.result";
+      callId?: string;
       diffMarkdown: string;
       nodeCount: number;
       status?: InspectProbeStatus;
       elapsedMs?: number;
       viewport?: { width: number; height: number };
       cssViewport?: { width: number; height: number };
+    }
+  | ({
+      type: "tool.receipt";
+    } & ToolReceiptPayload)
+  | {
+      type: "session.command";
+      requestId?: string;
+      command: string;
+    }
+  | {
+      type: "session.reload";
+      requestId?: string;
+      paths?: string[];
+    }
+  | {
+      type: "session.verb_mask";
+      requestId?: string;
+      verbs?: string[] | null;
+      rule?: VerbMaskRule | null;
+    }
+  | {
+      type: "session.cospeak";
+      text: string;
+    }
+  | {
+      type: "session.followup";
+      text: string;
+    }
+  | {
+      type: "session.diagnostics.request";
+      requestId?: string;
     }
   | {
       type: "annotations.clear";
@@ -438,6 +489,18 @@ export type GatewayToClientEvent =
       windowUsedPercent: number;
       providerMode: string;
       timing?: AVASTimingSnapshot;
+    }
+  | {
+      type: "session.command.result";
+      requestId?: string;
+      handled: boolean;
+      name: string;
+      output?: string;
+    }
+  | {
+      type: "session.diagnostics";
+      requestId?: string;
+      diagnostics: Record<string, unknown>;
     }
   | {
       type: "error";

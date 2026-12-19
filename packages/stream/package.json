@@ -1,0 +1,45 @@
+{
+  "name": "@openskydive/stream",
+  "version": "0.2.0",
+  "description": "Zero-dependency isomorphic Full-Duplex Multimodal Stream Port (in-band EventStream, native WebRTC/WS Omni providers, and KV-cache-preserving CascadedDuplexProvider with latest-frame coalescing & post-click settle window).",
+  "license": "MIT",
+  "author": "zkcpku",
+  "homepage": "https://github.com/zkcpku/OpenWebSkydive#readme",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/zkcpku/OpenWebSkydive.git",
+    "directory": "packages/stream"
+  },
+  "bugs": {
+    "url": "https://github.com/zkcpku/OpenWebSkydive/issues"
+  },
+  "type": "module",
+  "sideEffects": false,
+  "engines": {
+    "node": ">=20.0.0"
+  },
+  "files": [
+    "dist/src"
+  ],
+  "main": "./dist/src/index.js",
+  "types": "./dist/src/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/src/index.d.ts",
+      "import": "./dist/src/index.js"
+    }
+  },
+  "keywords": [
+    "full-duplex",
+    "multimodal-stream",
+    "omni-model",
+    "vllm-omni",
+    "gemini-live",
+    "prompt-cache"
+  ],
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "test": "pnpm build && node --test dist/test/*.test.js"
+  }
+}

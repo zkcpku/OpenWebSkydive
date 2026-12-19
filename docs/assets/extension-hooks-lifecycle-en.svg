@@ -38,7 +38,7 @@
   <rect width="1080" height="580" rx="10" class="bg" />
 
   <!-- Header -->
-  <text x="26" y="34" class="title">Extension Architecture: Discovery, .ts Virtual Loader &amp; Unified bus.on(...) Sockets</text>
+  <text x="26" y="34" class="title">Extension Architecture: Discovery, .ts Virtual Loader &amp; Three-Plane pi.on / observe</text>
   <text x="26" y="54" class="subtitle">Preserves pi's single-file extension ergonomics while enforcing strict synchronous vs. detached microtask latency budgets</text>
 
   <!-- TOP BAND: Loader, Precedence & Hot-Reload -->
@@ -52,19 +52,19 @@
 
   <rect x="364" y="108" width="346" height="54" rx="5" class="chip" />
   <text x="376" y="126" class="lbl">AST Virtual Module Loader (.ts &amp; .mjs)</text>
-  <text x="376" y="143" class="mono">@openskydive/{protocol,duplex-core,omni-gateway}</text>
+  <text x="376" y="143" class="mono">@openskydive/{stream,duplex-core,protocol}</text>
   <text x="376" y="156" class="desc">In-memory Data URL · keeps import.meta.url/dirname</text>
 
   <rect x="724" y="108" width="314" height="54" rx="5" class="chip" />
-  <text x="736" y="126" class="lbl">Staged Async Init + /reload Generation Fence</text>
-  <text x="736" y="143" class="mono-g">async(bus) -&gt; &lt;0.05ms sync swap | generation++</text>
-  <text x="736" y="156" class="desc">LIFO on("dispose") · appendEntry zero-token replay</text>
+  <text x="736" y="126" class="lbl">Pkg Manifest / .ext.json + /reload Fence</text>
+  <text x="736" y="143" class="mono-g">Native useAsync · setModel | generation++</text>
+  <text x="736" y="156" class="desc">LIFO session_shutdown · appendEntry 0-token replay</text>
 
   <!-- MIDDLE BAND: Real-Time Event Bus -->
   <rect x="24" y="192" width="1032" height="252" rx="8" class="band-bus" />
-  <text x="42" y="216" class="sec">2. Four Inline Stream Sockets (DuplexKernelEngine · per-extension attribution &amp; fault isolation)</text>
+  <text x="42" y="216" class="sec">2. Inline Stream Hooks (DuplexKernelEngine · fail-closed gate &amp; per-extension attribution)</text>
 
-  <!-- Row 1: Input -> on("input") -> on("payload") -> Model -->
+  <!-- Row 1: Input -> pi.on("percept") -> transform_outbound -> Model -->
   <rect x="42" y="232" width="186" height="78" rx="6" class="node-in" />
   <text x="54" y="252" class="lbl">Live Ingress Triad</text>
   <text x="54" y="269" class="mono-g">coSpeak  (concurrent)</text>
@@ -74,33 +74,33 @@
   <line x1="228" y1="271" x2="254" y2="271" stroke="#3fb950" stroke-width="1.5" marker-end="url(#ag)" />
 
   <rect x="256" y="232" width="228" height="78" rx="6" class="node-in" />
-  <text x="268" y="252" class="lbl">1. Ingress Filter</text>
-  <text x="472" y="252" text-anchor="end" class="mono-g">on("input")</text>
+  <text x="268" y="252" class="lbl">1. Ingress</text>
+  <text x="472" y="252" text-anchor="end" class="mono-g">pi.on("percept")</text>
   <text x="268" y="270" class="desc">• Inspect deliveryMode &amp; quiescent</text>
-  <text x="268" y="285" class="desc">• Return null to drop vault/dup frames</text>
-  <text x="268" y="300" class="desc">• Auto-unmask verbs by domain URL</text>
+  <text x="268" y="285" class="desc">• Suppress vault or duplicate frames</text>
+  <text x="268" y="300" class="desc">• Unmask deferred verbs via setVerbMask</text>
 
   <line x1="484" y1="271" x2="510" y2="271" stroke="#3fb950" stroke-width="1.5" marker-end="url(#ag)" />
 
   <rect x="512" y="232" width="232" height="78" rx="6" class="node-wire" />
-  <text x="524" y="252" class="lbl">2. Wire Projection</text>
-  <text x="732" y="252" text-anchor="end" class="mono">on("payload")</text>
+  <text x="524" y="252" class="lbl">2. Outbound</text>
+  <text x="732" y="252" text-anchor="end" class="mono">transform_outbound</text>
   <text x="524" y="270" class="desc">• Sync only (Promise throws TypeError)</text>
-  <text x="524" y="285" class="desc">• Per-call hints (/guide, anchors)</text>
-  <text x="524" y="300" class="desc">• Zero history or VFS pollution</text>
+  <text x="524" y="285" class="desc">• ephemeralTail (/guide, UI anchors)</text>
+  <text x="524" y="300" class="desc">• Protects cleanText Prefix-KV cache</text>
 
   <line x1="744" y1="271" x2="770" y2="271" stroke="#58a6ff" stroke-width="1.5" marker-end="url(#ab)" />
 
   <rect x="772" y="232" width="266" height="78" rx="6" class="node-llm" />
-  <text x="784" y="252" class="lbl">Multimodal Model + Verb Mask</text>
-  <text x="784" y="270" class="mono">on("prompt") + setActiveVerbs</text>
+  <text x="784" y="252" class="lbl">Multimodal Model + VerbMask</text>
+  <text x="784" y="270" class="mono">before_prompt + setVerbMask</text>
   <text x="784" y="286" class="desc">Streams single-line DSL tokens</text>
   <text x="784" y="301" class="mono-g">pin320,480:Air\nc820,740\n.</text>
 
   <!-- Down connector from Model to action row -->
   <path d="M 905 310 L 905 334 L 960 334 L 960 348" fill="none" stroke="#58a6ff" stroke-width="1.5" marker-end="url(#ab)" />
 
-  <!-- Row 2: Parser -> on("action") -> Actuator & execute -> on("verb_result") -->
+  <!-- Row 2: Parser -> before_action -> Actuator & execute -> tool_result -->
   <rect x="822" y="350" width="216" height="78" rx="6" class="node-act" />
   <text x="834" y="370" class="lbl">Line Stream Parser</text>
   <text x="834" y="388" class="mono">begin -&gt; delta -&gt; ready</text>
@@ -110,9 +110,9 @@
   <line x1="822" y1="389" x2="794" y2="389" stroke="#58a6ff" stroke-width="1.5" marker-end="url(#ab)" />
 
   <rect x="534" y="350" width="258" height="78" rx="6" class="node-valve" />
-  <text x="546" y="370" class="lbl">3. Action Guard</text>
-  <text x="780" y="370" text-anchor="end" class="mono-r">on("action") (no await)</text>
-  <text x="546" y="388" class="desc">• Promise return rejected immediately</text>
+  <text x="546" y="370" class="lbl">3. Gate</text>
+  <text x="780" y="370" text-anchor="end" class="mono-r">before_action (fail-closed)</text>
+  <text x="546" y="388" class="desc">• Error or Promise blocks action</text>
   <text x="546" y="403" class="desc">• Rewrites click -&gt; confirm 4000</text>
   <text x="546" y="418" class="desc">• Skips original execute on kind swap</text>
 
@@ -121,28 +121,28 @@
   <rect x="272" y="350" width="232" height="78" rx="6" class="node-act" />
   <text x="284" y="370" class="lbl">Actuator &amp; Slow Verb execute</text>
   <text x="284" y="388" class="mono">CDP / Arm + execute(ctx.signal)</text>
-  <text x="284" y="404" class="desc">• Returns physical motor_ack receipt</text>
+  <text x="284" y="404" class="desc">• Returns ToolReceipt + motor_ack</text>
   <text x="284" y="419" class="desc">• Supports ctx.emitDsl overlays</text>
 
   <line x1="272" y1="389" x2="250" y2="389" stroke="#a371f7" stroke-width="1.5" marker-end="url(#ap)" />
 
   <rect x="42" y="350" width="206" height="78" rx="6" class="node-fb" />
   <text x="52" y="370" class="lbl">4. Result</text>
-  <text x="238" y="370" text-anchor="end" class="mono-p">on("verb_result")</text>
-  <text x="54" y="388" class="desc">• Redact, truncate, or format errors</text>
-  <text x="54" y="403" class="desc">• Return null to suppress feedback</text>
+  <text x="238" y="370" text-anchor="end" class="mono-p">pi.on("tool_result")</text>
+  <text x="54" y="388" class="desc">• Field-level ToolResultPatch</text>
+  <text x="54" y="403" class="desc">• { suppress: true } mutes reply</text>
   <text x="54" y="418" class="desc">• Fenced against (epoch, generation)</text>
 
-  <!-- Loop arrow from on("verb_result") up to Live Ingress -->
+  <!-- Loop arrow from tool_result up to Live Ingress -->
   <line x1="135" y1="350" x2="135" y2="312" stroke="#a371f7" stroke-width="1.5" marker-end="url(#ap)" />
 
-  <!-- BOTTOM BAND: Zero-Backpressure Taps & Causal Observability -->
+  <!-- BOTTOM BAND: Zero-Backpressure Observers & Causal Observability -->
   <rect x="24" y="460" width="1032" height="98" rx="8" class="band-tap" />
-  <text x="42" y="484" class="sec">3. Detached Taps &amp; Epoch-Grouped Spans (queueMicrotask isolation · +0.00 ms hot-path backpressure)</text>
+  <text x="42" y="484" class="sec">3. Detached Observers, watch() &amp; Epoch-Grouped Spans (queueMicrotask · +0.00 ms backpressure)</text>
 
   <rect x="42" y="496" width="510" height="48" rx="5" class="chip" />
-  <text x="54" y="515" class="mono-p">bus.tap("*" | "percept" | "impulse" | "verb_result" | "motor_ack")</text>
-  <text x="54" y="532" class="desc">Slow I/O and exceptions isolated in tapErrors / errorsByExtension without stalling stream</text>
+  <text x="54" y="515" class="mono-p">pi.observe("*" | "percept" | "action" | "tool_result" | "motor_ack" | "model_switched")</text>
+  <text x="54" y="532" class="desc">Slow I/O and exceptions isolated in observerErrors / errorsByExtension without stalling stream</text>
 
   <rect x="564" y="496" width="474" height="48" rx="5" class="chip" />
   <text x="576" y="515" class="mono-g">core:causal-spans -&gt; DuplexSpanRecord + formatPerfettoTraceJson</text>

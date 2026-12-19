@@ -3,14 +3,23 @@ import {
   type DuplexCommandResult,
   type DuplexFlagInfo,
   type DuplexFlagValue,
+  type DuplexModelState,
+  type DuplexModelSwitchPatch,
+  type DuplexReasoningEffort,
+  type DuplexShortcutInfo,
+  type DuplexShortcutResult,
   type DuplexSpanRecord,
   type DuplexUIBindings,
+  type VerbMaskDelta,
+  type VerbMaskRule,
 } from "@openskydive/duplex-core";
+import type { DuplexProviderPort } from "@openskydive/stream";
 import { isSemanticAbortUtterance } from "./co-speech.js";
 import {
   DuplexAgent,
   isHighRiskText,
-  isKernelOnlyCommand,
+  isHostEffectCommand,
+  type AsyncDuplexExtension,
   type DuplexDiagnostics,
   type DuplexExtension,
   type DuplexFramePercept,
@@ -21,6 +30,7 @@ import {
 import { createHostDuplexExtensions } from "./duplex-extensions.js";
 import type {
   BatchTruncationReason,
+  ClientCapabilityFlags,
   CommandStreamUpdate,
   CoordinateSpace,
   CursorSpeedPreset,
@@ -30,6 +40,7 @@ import type {
   OmniSessionConfig,
   Point2D,
   ReasoningEffort,
+  ToolReceiptPayload,
 } from "./events.js";
 import {
   buildBatchTruncationRecoveryPrompt,
@@ -41,9 +52,28 @@ import {
 const UTF8_ENCODER = new TextEncoder();
 
 export interface DispatchedTextTurn {
+  /** Combined legacy text (`ephemeralTail + cleanText`) for backward-compatible string listeners. */
   text: string;
+  /** Pure KV-cacheable turn body persisted in append-only history (`0` timestamp/grounding churn). */
+  cleanText: string;
+  /** Transient per-frame `PromptMetadata` + `[UI Grounding]` attached ONLY to live wire tail. */
+  ephemeralTail?: string;
   rawUserText: string;
   role: "user" | "feedback";
+}
+
+export interface HostInstructionUpdate {
+  fullPrompt: string;
+  ebnfGrammar: string;
+  deltaNotice?: string;
+}
+
+export interface HostWindowCompactedEvent {
+  previousWindowId: number;
+  windowId: number;
+  carriedSummary: string;
+  stateDigest: string;
+  warmupFrame: DuplexFramePercept | null;
 }
 
 export interface HostSessionCoordinatorOptions {
@@ -55,11 +85,12 @@ export interface HostSessionCoordinatorOptions {
   instantTyping?: boolean;
   cursorPreset?: CursorSpeedPreset;
   reasoningEffort?: ReasoningEffort;
+  capabilities?: ClientCapabilityFlags;
   customInstructions?: string;
   flags?: Record<string, DuplexFlagValue>;
   ui?: DuplexUIBindings;
   initialEntriesJsonl?: string;
-  userExtensions?: readonly DuplexExtension[];
+  userExtensions?: ReadonlyArray<DuplexExtension | AsyncDuplexExtension>;
   extensionHostBindings?: Record<string, unknown>;
   /** Maximum causal spans retained in the in-memory Perfetto ring buffer (default: `512`). */
   maxTraceSpans?: number;
@@ -69,14 +100,37 @@ export interface HostSessionCoordinatorOptions {
   getProviderMode: () => string;
   /** Emits a `GatewayToClientEvent` to the connected client WS or browser side panel. */
   onClientEvent: (evt: GatewayToClientEvent) => void;
+  /**
+   * Optional live `DuplexProviderPort` getter (`@openskydive/stream`).
+   * When supplied, `HostSessionCoordinator` binds `pushTurn`, `pushVideoFrame`, `interrupt`,
+   * `updateSessionInstructions`, `resetWindow`, and `notifyActuation` automatically without
+   * duplicating transport callback glue across hosts.
+   */
+  getTransportPort?: () => DuplexProviderPort | null | undefined;
+  /** Initial model metadata exposed on `ctx.getModel()` and `diagnostics().model`. */
+  initialModel?: DuplexModelState;
+  /** Optional host callback invoked on `ctx.setModel(...)` / `/model` to hot-swap active transport. */
+  onSwitchModel?: (
+    patch: DuplexModelSwitchPatch,
+    nextState: DuplexModelState,
+    source: string
+  ) => Promise<DuplexModelState | void> | DuplexModelState | void;
   /** Forwards a projected `text_turn` (`user` or `feedback`) to the active upstream model backend. */
-  onDispatchTextTurn: (turn: DispatchedTextTurn) => void;
+  onDispatchTextTurn?: (turn: DispatchedTextTurn) => void;
   /** Forwards a projected `video_frame` to the active upstream model backend. */
   onDispatchVideoFrame?: (frame: DuplexFramePercept) => void;
   /** Cancels in-flight upstream model generation / buffered audio when preempted. */
-  onAbortTransport: (reason: string) => void;
+  onAbortTransport?: (reason: string) => void;
   /** Notifies the upstream backend when active verbs, extensions, or system prompt change live. */
-  onInstructionsUpdated?: (systemPrompt: string, ebnfGrammar: string) => void;
+  onInstructionsUpdated?: (
+    systemPrompt: string,
+    ebnfGrammar: string,
+    update: HostInstructionUpdate
+  ) => void;
+  /** Notifies the upstream backend when `/compact` or `context.new` rotates the active window. */
+  onWindowCompacted?: (event: HostWindowCompactedEvent) => void;
+  /** Signals physical motor actuation so cascaded frame loops respect the post-click quiet period. */
+  onMotorActuated?: (kind: "click" | "type" | "scroll" | "other") => void;
 }
 
 export interface IngestFrameOutcome {
@@ -87,17 +141,30 @@ export interface IngestFrameOutcome {
   projected: Extract<DuplexModelPayload, { kind: "video_frame" }> | null;
 }
 
+interface PendingConfirmGate {
+  commandId: string;
+  rawLine?: string;
+  reason: string;
+  x: number;
+  y: number;
+  startedAtMs: number;
+  epoch: number;
+}
+
 /**
  * Isomorphic Host Session Coordinator (`@openskydive/protocol`).
  *
- * Eliminates dual-host state and routing drift between `SkydiveGatewaySession` (`omni-gateway`)
- * and `BrowserOmniRuntime` (`chrome-extension`) (`design.md` §2 & Anti-Pattern #2).
- * Zero Node.js or Chrome-specific dependencies.
+ * Shared identically by `SkydiveGatewaySession` (`omni-gateway`) and `BrowserOmniRuntime`
+ * (`chrome-extension`), enforcing:
+ *   - Clean separation of KV-cacheable `cleanText` vs zero-history `ephemeralTail`
+ *   - Closed-loop `ToolReceipt` (`confirm` `confirmed`/`review_cancelled` + `inspect`)
+ *   - Real EWMA round-trip latency measurement (`rttMs`)
+ *   - Live provider window resets on `/compact` & `context.new`
  */
 export class HostSessionCoordinator {
   readonly kernel: DuplexAgent;
   private readonly opts: HostSessionCoordinatorOptions;
-  private userExtensions: DuplexExtension[];
+  private userExtensions: Array<DuplexExtension | AsyncDuplexExtension>;
   private coordSpace: CoordinateSpace;
   private flagOverrides: Record<string, DuplexFlagValue> = {};
   private currentFrame: DuplexFramePercept | null = null;
@@ -117,12 +184,22 @@ export class HostSessionCoordinator {
   private acceptedSubmissionIds = new Set<string>();
   private spanRing: DuplexSpanRecord[] = [];
   private readonly maxTraceSpans: number;
+  private readonly batchDispatchedWallMs = new Map<number, number>();
+  private readonly pendingConfirmGates = new Map<string, PendingConfirmGate>();
+  private smoothedRttMs = 45;
+  private modelState: DuplexModelState;
 
   constructor(opts: HostSessionCoordinatorOptions) {
     this.opts = opts;
     this.coordSpace = opts.coordSpace ?? "pixel";
     this.userExtensions = [...(opts.userExtensions ?? [])];
     this.maxTraceSpans = Math.max(16, opts.maxTraceSpans ?? 512);
+    this.modelState = {
+      provider: opts.initialModel?.provider ?? opts.getProviderMode(),
+      ...(opts.initialModel?.model !== undefined ? { model: opts.initialModel.model } : {}),
+      ...(opts.initialModel?.endpoint !== undefined ? { endpoint: opts.initialModel.endpoint } : {}),
+      reasoningEffort: opts.initialModel?.reasoningEffort ?? opts.reasoningEffort,
+    };
 
     this.kernel = new DuplexAgent({
       idPrefix: opts.idPrefix ?? "act",
@@ -132,25 +209,58 @@ export class HostSessionCoordinator {
       instantTyping: opts.instantTyping !== false,
       cursorPreset: opts.cursorPreset,
       reasoningEffort: opts.reasoningEffort,
+      capabilities: opts.capabilities,
       customInstructions: opts.customInstructions,
       flags: { ...(opts.flags ?? {}) },
       ui: opts.ui,
+      initialModel: this.modelState,
+      modelController: {
+        getModelState: () => ({
+          ...this.modelState,
+          provider: this.modelState.provider ?? this.opts.getProviderMode(),
+        }),
+        setModel: async (patch, source) => {
+          const candidate: DuplexModelState = {
+            ...this.modelState,
+            ...(patch.provider !== undefined ? { provider: patch.provider } : {}),
+            ...(patch.model !== undefined ? { model: patch.model } : {}),
+            ...(patch.endpoint !== undefined ? { endpoint: patch.endpoint } : {}),
+            ...(patch.reasoningEffort !== undefined
+              ? { reasoningEffort: patch.reasoningEffort }
+              : {}),
+          };
+          if (patch.reasoningEffort !== undefined) {
+            this.kernel.reconfigure({
+              reasoningEffort: patch.reasoningEffort as ReasoningEffort,
+            });
+          }
+          const switched = await this.opts.onSwitchModel?.(patch, candidate, source);
+          this.modelState = switched ? { ...candidate, ...switched } : candidate;
+          if (!patch.provider && !patch.model && !patch.endpoint && patch.reasoningEffort !== undefined) {
+            this.syncUpstreamInstructions(`[Reasoning effort updated: ${patch.reasoningEffort}]`);
+          }
+          return { ...this.modelState };
+        },
+      },
       initialEntriesJsonl: opts.initialEntriesJsonl,
       extensions: this.buildExtensions(),
       extensionHostBindings: opts.extensionHostBindings,
       onThinkingDelta: (delta) =>
         this.opts.onClientEvent({ type: "transcript.delta", role: "thinking", delta }),
       onMotorUpdates: (updates) => this.routeKernelUpdates(updates),
+      onCustomVerbCompleted: (verb, rawLine) => {
+        this.recordConfirmedLines([rawLine?.trim() || verb]);
+      },
       onCoSpeakDelivered: (percept) => {
         if (!this.isLocalActive() || percept.kind !== "steering_text" || !percept.text.trim()) {
           return;
         }
         const coText = percept.text;
         this.opts.onClientEvent({ type: "transcript.delta", role: "user", delta: coText });
-        this.kernel.ledger.appendText("user_text", coText);
+        this.kernel.ledger.appendText("user_text", coText, this.kernel.epoch);
         this.checkAutoWindowCompaction();
-        const enriched = `${this.buildMetadataHeader()}\n\n[Co-speech continuation — keep current action stream intact]:\n${coText}`;
-        this.dispatchProjectedTextTurn(enriched, "user", coText);
+        const cleanBody = `[Co-speech continuation — keep current action stream intact]:\n${coText}`;
+        this.dispatchProjectedTextTurn(cleanBody, "user", coText, this.buildMetadataHeader());
       },
       onSteerDelivered: (percept) => {
         if (!this.isLocalActive() || percept.kind !== "steering_text" || !percept.text.trim()) {
@@ -166,9 +276,113 @@ export class HostSessionCoordinator {
       },
     });
 
-    const syncInstructions = () => this.syncUpstreamInstructions();
-    this.kernel.events.on("verbs:active_changed", syncInstructions);
-    this.kernel.events.on("verbs:registered", syncInstructions);
+    this.kernel.events.on<VerbMaskDelta>("verbs:active_changed", (delta) => {
+      const parts: string[] = [];
+      if (delta.addedVerbs.length > 0) {
+        parts.push(`+${delta.addedVerbs.join(", +")}`);
+      }
+      if (delta.removedVerbs.length > 0) {
+        parts.push(`-${delta.removedVerbs.join(", -")}`);
+      }
+      const deltaNotice =
+        parts.length > 0 ? `[Active verbs updated: ${parts.join("; ")}]` : undefined;
+      this.syncUpstreamInstructions(deltaNotice);
+    });
+    this.kernel.events.on<{ verb: string }>("verbs:registered", ({ verb }) => {
+      this.syncUpstreamInstructions(`[New DSL verb unlocked: ${verb}]`);
+    });
+    this.kernel.events.on<{
+      previousWindowId: number;
+      newWindowId: number;
+      carriedSummary: string;
+    }>("window:compacted", (summary) => {
+      this.deliverWindowCompacted({
+        previousWindowId: summary.previousWindowId,
+        windowId: summary.newWindowId,
+        carriedSummary: summary.carriedSummary,
+        stateDigest: this.kernel.vfs.snapshotDigest(),
+        warmupFrame: this.currentFrame,
+      });
+    });
+  }
+
+  private deliverTextTurn(turn: DispatchedTextTurn): void {
+    if (this.opts.onDispatchTextTurn) {
+      this.opts.onDispatchTextTurn(turn);
+      return;
+    }
+    const port = this.opts.getTransportPort?.();
+    if (!port) return;
+    if (port.pushTurn) {
+      port.pushTurn({
+        role: turn.role,
+        cleanText: turn.cleanText,
+        ephemeralTail: turn.ephemeralTail,
+      });
+    } else {
+      port.pushTextTurn(turn.text, turn.role, turn.ephemeralTail);
+    }
+  }
+
+  private deliverVideoFrame(frame: DuplexFramePercept): void {
+    if (this.opts.onDispatchVideoFrame) {
+      this.opts.onDispatchVideoFrame(frame);
+      return;
+    }
+    this.opts.getTransportPort?.()?.pushVideoFrame({
+      frameSeq: frame.frameSeq,
+      captureTs: frame.captureTs,
+      tabGeneration: frame.tabGeneration,
+      width: frame.width,
+      height: frame.height,
+      jpegBase64: frame.jpegBase64,
+      url: frame.url,
+      title: frame.title,
+      uiGrounding: frame.uiGrounding,
+      fingerprint: frame.fingerprint,
+      deduped: frame.deduped,
+    });
+  }
+
+  private deliverAbortTransport(reason: string): void {
+    if (this.opts.onAbortTransport) {
+      this.opts.onAbortTransport(reason);
+      return;
+    }
+    this.opts.getTransportPort?.()?.interrupt(reason);
+  }
+
+  private deliverInstructionsUpdated(
+    fullPrompt: string,
+    ebnfGrammar: string,
+    update: HostInstructionUpdate
+  ): void {
+    if (this.opts.onInstructionsUpdated) {
+      this.opts.onInstructionsUpdated(fullPrompt, ebnfGrammar, update);
+      return;
+    }
+    this.opts.getTransportPort?.()?.updateSessionInstructions?.(update, ebnfGrammar);
+  }
+
+  private deliverWindowCompacted(evt: HostWindowCompactedEvent): void {
+    if (this.opts.onWindowCompacted) {
+      this.opts.onWindowCompacted(evt);
+      return;
+    }
+    this.opts.getTransportPort?.()?.resetWindow?.({
+      windowId: evt.windowId,
+      carriedSummary: evt.carriedSummary,
+      stateDigest: evt.stateDigest,
+      warmupFrame: evt.warmupFrame,
+    });
+  }
+
+  private deliverMotorActuated(kind: "click" | "type" | "scroll" | "other"): void {
+    if (this.opts.onMotorActuated) {
+      this.opts.onMotorActuated(kind);
+      return;
+    }
+    this.opts.getTransportPort?.()?.notifyActuation?.(kind);
   }
 
   private isLocalActive(): boolean {
@@ -181,13 +395,13 @@ export class HostSessionCoordinator {
     this.kernel.timing.onUserSubmit(this.turnStartWallMs);
     this.kernel.timing.onInputAccepted();
     this.opts.onClientEvent({ type: "transcript.delta", role: "user", delta: userText });
-    this.kernel.ledger.appendText("user_text", userText);
+    this.kernel.ledger.appendText("user_text", userText, this.kernel.epoch);
     this.checkAutoWindowCompaction();
-    const enriched = `${this.buildMetadataHeader()}\n\nUser request:\n${userText}`;
-    this.dispatchProjectedTextTurn(enriched, "user", userText);
+    const cleanBody = `User request:\n${userText}`;
+    this.dispatchProjectedTextTurn(cleanBody, "user", userText, this.buildMetadataHeader());
   }
 
-  private buildExtensions(): DuplexExtension[] {
+  private buildExtensions(): Array<DuplexExtension | AsyncDuplexExtension> {
     return createHostDuplexExtensions({
       relayName: this.opts.relayName ?? "host:feedback-relay",
       onFeedback: (formatted) => {
@@ -266,6 +480,10 @@ export class HostSessionCoordinator {
     return this.utf8TokenOffset;
   }
 
+  get rttMs(): number {
+    return Math.round(this.smoothedRttMs);
+  }
+
   get isTurnInProgress(): boolean {
     return this.turnStartWallMs > 0;
   }
@@ -276,6 +494,8 @@ export class HostSessionCoordinator {
     this.recentConfirmedLines = [];
     this.recentConfirmedNumberedLines = [];
     this.pendingRecoveryNotice = null;
+    this.batchDispatchedWallMs.clear();
+    this.pendingConfirmGates.clear();
   }
 
   peekPendingRecoveryNotice(): string | null {
@@ -283,8 +503,23 @@ export class HostSessionCoordinator {
   }
 
   /**
-   * Applies bootstrap idempotency (`submissionId`) and optimistic-lock VFS `stateSnapshot` /
-   * `stateCheckpoint` synchronization during `session.bootstrap`.
+   * Pulls a fresh projected `ephemeralTail` (`PromptMetadata` + optional `[UI Grounding]`)
+   * for autonomous video/audio micro-steps in `@openskydive/stream` providers.
+   */
+  pullEphemeralTail(includeUiGrounding = true): string | undefined {
+    const rawHeader = this.buildMetadataHeader(includeUiGrounding);
+    const projected = this.kernel.prepareModelPayload({
+      kind: "text_turn",
+      role: "feedback",
+      text: "",
+      ephemeralTail: rawHeader,
+    });
+    return projected?.kind === "text_turn" ? projected.ephemeralTail : rawHeader;
+  }
+
+  /**
+   * Applies bootstrap idempotency (`submissionId`) and optimistic-lock VFS + `activeTasks`
+   * `stateSnapshot` / `stateCheckpoint` synchronization during `session.bootstrap`.
    */
   applyBootstrapState(
     config: Pick<OmniSessionConfig, "submissionId" | "stateSnapshot" | "stateCheckpoint">
@@ -307,8 +542,16 @@ export class HostSessionCoordinator {
         config.stateCheckpoint.revision >= config.stateSnapshot.revision &&
         this.kernel.vfs.revision >= config.stateCheckpoint.revision;
       if (!checkpointCovers) {
-        const res = this.kernel.vfs.restoreStateSnapshot(config.stateSnapshot);
+        const res = this.kernel.vfs.restoreStateSnapshot(config.stateSnapshot, {
+          activeTasks: this.kernel.activeTasks,
+        });
         snapshotApplied = res.applied;
+        if (snapshotApplied) {
+          this.emitVfsSnapshot();
+          for (const task of this.kernel.activeTasks.values()) {
+            this.opts.onClientEvent({ type: "computer.label.updated", task });
+          }
+        }
       }
     }
 
@@ -319,6 +562,10 @@ export class HostSessionCoordinator {
     };
   }
 
+  exportWorkspaceSnapshot() {
+    return this.kernel.vfs.exportStateSnapshot(this.kernel.activeTasks.values());
+  }
+
   private recordSubmissionId(submissionId: string): void {
     this.acceptedSubmissionIds.add(submissionId);
     if (this.acceptedSubmissionIds.size > 256) {
@@ -327,11 +574,37 @@ export class HostSessionCoordinator {
     }
   }
 
+  private recordConfirmedLines(lines: readonly string[]): void {
+    if (lines.length === 0) return;
+    const numbered = lines.map((line) => `#${++this.confirmedCommandSeq} ${line}`);
+    this.recentConfirmedLines.push(...lines);
+    this.recentConfirmedNumberedLines.push(...numbered);
+    if (this.recentConfirmedLines.length > 16) {
+      this.recentConfirmedLines.splice(0, this.recentConfirmedLines.length - 16);
+    }
+    if (this.recentConfirmedNumberedLines.length > 16) {
+      this.recentConfirmedNumberedLines.splice(
+        0,
+        this.recentConfirmedNumberedLines.length - 16
+      );
+    }
+  }
+
   reconfigure(
-    patch: DuplexReconfigureOptions & { baseFlags?: Record<string, DuplexFlagValue>; ui?: DuplexUIBindings }
+    patch: DuplexReconfigureOptions & {
+      baseFlags?: Record<string, DuplexFlagValue>;
+      ui?: DuplexUIBindings;
+      model?: DuplexModelState;
+    }
   ): void {
     if (patch.coordSpace !== undefined) {
       this.coordSpace = patch.coordSpace;
+    }
+    if (patch.reasoningEffort !== undefined) {
+      this.modelState = { ...this.modelState, reasoningEffort: patch.reasoningEffort };
+    }
+    if (patch.model) {
+      this.modelState = { ...this.modelState, ...patch.model };
     }
     this.kernel.reconfigure({
       ...patch,
@@ -347,24 +620,52 @@ export class HostSessionCoordinator {
     }
   }
 
-  syncUpstreamInstructions(): void {
-    this.opts.onInstructionsUpdated?.(
-      this.kernel.buildSystemPrompt(),
-      this.kernel.buildEbnfGrammar()
-    );
+  syncUpstreamInstructions(deltaNotice?: string): void {
+    const fullPrompt = this.kernel.buildSystemPrompt();
+    const ebnfGrammar = this.kernel.buildEbnfGrammar();
+    this.deliverInstructionsUpdated(fullPrompt, ebnfGrammar, {
+      fullPrompt,
+      ebnfGrammar,
+      deltaNotice,
+    });
   }
 
-  useExtension(ext: DuplexExtension): DuplexDiagnostics {
+  useExtension(ext: DuplexExtension | AsyncDuplexExtension): DuplexDiagnostics {
     this.userExtensions.push(ext);
     this.kernel.use(ext);
     this.syncUpstreamInstructions();
     return this.kernel.diagnostics();
   }
 
-  reloadExtensions(userExtensions: readonly DuplexExtension[]): DuplexDiagnostics {
+  async useExtensionAsync(
+    ext: DuplexExtension | AsyncDuplexExtension
+  ): Promise<DuplexDiagnostics> {
+    this.userExtensions.push(ext);
+    await this.kernel.useAsync(ext);
+    this.syncUpstreamInstructions();
+    return this.kernel.diagnostics();
+  }
+
+  reloadExtensions(
+    userExtensions: ReadonlyArray<DuplexExtension | AsyncDuplexExtension>
+  ): DuplexDiagnostics {
     this.userExtensions = [...userExtensions];
     this.kernel.reloadExtensions(this.buildExtensions());
     this.syncUpstreamInstructions();
+    return this.kernel.diagnostics();
+  }
+
+  async reloadExtensionsAsync(
+    userExtensions: ReadonlyArray<DuplexExtension | AsyncDuplexExtension>
+  ): Promise<DuplexDiagnostics> {
+    this.userExtensions = [...userExtensions];
+    await this.kernel.reloadExtensionsAsync(this.buildExtensions());
+    this.syncUpstreamInstructions();
+    return this.kernel.diagnostics();
+  }
+
+  setVerbMask(scopeOwner: string, rule: VerbMaskRule | null): DuplexDiagnostics {
+    this.kernel.setVerbMask(scopeOwner, rule);
     return this.kernel.diagnostics();
   }
 
@@ -399,12 +700,95 @@ export class HostSessionCoordinator {
   }
 
   async executeCommand(rawInput: string): Promise<DuplexCommandResult> {
+    const routed = this.kernel.routeUserInput({ text: rawInput, source: "command" });
+    if (routed.handled) {
+      return {
+        handled: true,
+        name: routed.handledBy ?? "user_input",
+        output: routed.output,
+      };
+    }
+    const effectiveInput = routed.text;
     const prevMutations = this.kernel.vfs.mutationCount;
-    const res = await this.kernel.executeCommand(rawInput);
+    const res = await this.kernel.executeCommand(effectiveInput);
     if (this.kernel.vfs.mutationCount !== prevMutations) {
       this.emitVfsSnapshot();
     }
+    if (res.handled) {
+      return res;
+    }
+
+    // Built-in `/model` command fallback (`pi` `/model` parity)
+    const trimmed = effectiveInput.trim();
+    if (trimmed.startsWith("/")) {
+      const tokens = trimmed.slice(1).trim().split(/\s+/).filter(Boolean);
+      const head = tokens[0]?.toLowerCase() ?? "";
+      if (head === "model") {
+        if (tokens.length === 1) {
+          const m = this.getModel();
+          return {
+            handled: true,
+            name: "model",
+            output: `provider=${m.provider ?? "unknown"} model=${m.model ?? "default"} effort=${m.reasoningEffort ?? "default"}`,
+          };
+        }
+        if (tokens[1].toLowerCase() === "effort" && tokens[2]) {
+          const effort = tokens[2].toLowerCase() as DuplexReasoningEffort;
+          const next = await this.setReasoningEffort(effort, "command:/model");
+          return {
+            handled: true,
+            name: "model",
+            output: `Switched reasoningEffort -> ${next.reasoningEffort}`,
+          };
+        }
+        const provider = tokens[1];
+        const model = tokens[2];
+        const endpoint = tokens[3];
+        const next = await this.setModel(
+          {
+            provider,
+            ...(model ? { model } : {}),
+            ...(endpoint ? { endpoint } : {}),
+            reason: "command:/model",
+          },
+          "command:/model"
+        );
+        return {
+          handled: true,
+          name: "model",
+          output: `Switched model -> provider=${next.provider ?? provider} model=${next.model ?? "default"}`,
+        };
+      }
+    }
     return res;
+  }
+
+  getShortcuts(): DuplexShortcutInfo[] {
+    return this.kernel.getShortcuts();
+  }
+
+  async triggerShortcut(rawShortcut: string): Promise<DuplexShortcutResult> {
+    const prevMutations = this.kernel.vfs.mutationCount;
+    const out = await this.kernel.triggerShortcut(rawShortcut);
+    if (this.kernel.vfs.mutationCount !== prevMutations) {
+      this.emitVfsSnapshot();
+    }
+    return out;
+  }
+
+  getModel(): DuplexModelState {
+    return this.kernel.getModel();
+  }
+
+  setModel(patch: DuplexModelSwitchPatch, source = "host"): Promise<DuplexModelState> {
+    return this.kernel.setModel(patch, source);
+  }
+
+  setReasoningEffort(
+    effort: DuplexReasoningEffort,
+    source = "host"
+  ): Promise<DuplexModelState> {
+    return this.kernel.setReasoningEffort(effort, source);
   }
 
   coSpeakText(text: string): { accepted: boolean; epoch: number } {
@@ -432,6 +816,7 @@ export class HostSessionCoordinator {
       sessionStartWallMs: this.sessionStartWallMs,
       frameCaptureTs: this.currentFrame?.captureTs ?? Date.now(),
       tabGeneration: this.currentFrame?.tabGeneration ?? 1,
+      rttMs: Math.round(this.smoothedRttMs),
       heldModifiers: this.heldModifiers,
       recentConfirmedCommands: this.recentConfirmedNumberedLines,
       activeTasks: Array.from(this.kernel.activeTasks.values()),
@@ -452,23 +837,34 @@ export class HostSessionCoordinator {
     return header;
   }
 
+  /**
+   * Projects and dispatches an outbound model turn, preserving KV-cacheable `cleanText`
+   * separately from zero-history `ephemeralTail` (`PromptMetadata` + `[UI Grounding]`).
+   */
   dispatchProjectedTextTurn(
-    text: string,
+    cleanText: string,
     role: "user" | "feedback",
-    rawUserText = ""
+    rawUserText = "",
+    ephemeralTail?: string
   ): boolean {
     const projected = this.kernel.prepareModelPayload({
       kind: "text_turn",
       role,
-      text,
+      text: cleanText,
       rawUserText,
+      ephemeralTail,
     });
     if (!projected || projected.kind !== "text_turn") return false;
     if (projected.role === "user") {
       this.kernel.markTurnDispatched();
     }
-    this.opts.onDispatchTextTurn({
-      text: projected.text,
+    const finalClean = projected.text;
+    const finalTail = projected.ephemeralTail?.trim() ? projected.ephemeralTail : undefined;
+    const combinedText = finalTail ? `${finalTail}\n\n${finalClean}` : finalClean;
+    this.deliverTextTurn({
+      text: combinedText,
+      cleanText: finalClean,
+      ephemeralTail: finalTail,
       rawUserText: projected.rawUserText ?? rawUserText,
       role: projected.role,
     });
@@ -502,15 +898,13 @@ export class HostSessionCoordinator {
     if (!projected) {
       return null;
     }
-    if (this.opts.onDispatchVideoFrame) {
-      this.opts.onDispatchVideoFrame({
-        ...frame,
-        jpegBase64: projected.jpegBase64,
-        url: projected.url ?? frame.url,
-        title: projected.title ?? frame.title,
-        uiGrounding: projected.uiGrounding,
-      });
-    }
+    this.deliverVideoFrame({
+      ...frame,
+      jpegBase64: projected.jpegBase64,
+      url: projected.url ?? frame.url,
+      title: projected.title ?? frame.title,
+      uiGrounding: projected.uiGrounding,
+    });
     return projected;
   }
 
@@ -552,8 +946,8 @@ export class HostSessionCoordinator {
       this.currentFrame.url === effectiveFrame.url &&
       this.currentFrame.uiGrounding === effectiveFrame.uiGrounding
     ) {
-      // Refresh causal captureTs while preserving frameSeq so ViT encoders skip duplicate prefill
-      this.currentFrame = { ...this.currentFrame, captureTs: effectiveFrame.captureTs };
+      this.currentFrame = { ...this.currentFrame, captureTs: effectiveFrame.captureTs, deduped: true };
+      this.deliverVideoFrame(this.currentFrame);
       return {
         accepted: true,
         deduped: true,
@@ -581,6 +975,7 @@ export class HostSessionCoordinator {
     durationMs: number;
     rms: number;
   }): { accepted: boolean; pcm16Base64: string; rms: number } {
+    const isSpeech = audio.rms > 0.016;
     if (this.turnStartWallMs === 0 && audio.rms > 0.02) {
       this.turnStartWallMs = Date.now();
       this.reportedTurnTtft = false;
@@ -593,7 +988,11 @@ export class HostSessionCoordinator {
     if (!res.accepted || !res.percept || res.percept.kind !== "audio") {
       return { accepted: false, pcm16Base64: audio.pcm16Base64, rms: audio.rms };
     }
-    this.kernel.ledger.appendMediaSpan(undefined, 1);
+    this.kernel.ledger.appendMediaSpan({
+      audioFrames: 1,
+      isSpeech,
+      epoch: this.kernel.epoch,
+    });
     return {
       accepted: true,
       pcm16Base64: res.percept.pcm16Base64,
@@ -626,7 +1025,12 @@ export class HostSessionCoordinator {
     this.turnStartWallMs = Date.now();
     this.reportedTurnTtft = false;
     this.kernel.timing.onUserSubmit(this.turnStartWallMs);
-    this.kernel.ledger.appendMediaSpan(this.currentFrame?.frameSeq, 10);
+    this.kernel.ledger.appendMediaSpan({
+      frameSeq: this.currentFrame?.frameSeq,
+      audioFrames: 10,
+      isSpeech: true,
+      epoch: this.kernel.epoch,
+    });
     this.checkAutoWindowCompaction();
   }
 
@@ -642,8 +1046,20 @@ export class HostSessionCoordinator {
       }
       this.recordSubmissionId(submissionId);
     }
+    const routed = this.kernel.routeUserInput({ text, source: "text" });
+    if (routed.handled) {
+      if (routed.output) {
+        this.opts.onClientEvent({
+          type: "transcript.delta",
+          role: "assistant",
+          delta: `${routed.output}\n`,
+        });
+      }
+      return false;
+    }
+    const effectiveInputText = routed.text;
     const effectiveSubId = submissionId ?? `sub_${Date.now()}`;
-    if (!isSemanticAbortUtterance(text)) {
+    if (!isSemanticAbortUtterance(effectiveInputText)) {
       this.preempt("user_steering");
     }
     this.turnStartWallMs = Date.now();
@@ -656,7 +1072,7 @@ export class HostSessionCoordinator {
       {
         kind: "steering_text",
         submissionId: effectiveSubId,
-        text,
+        text: effectiveInputText,
       },
       { deliveryMode: "interrupt" }
     );
@@ -664,16 +1080,21 @@ export class HostSessionCoordinator {
       this.emitVfsSnapshot();
     }
     if (!steerRes.accepted || !steerRes.percept || steerRes.percept.kind !== "steering_text") {
-      this.opts.onClientEvent({ type: "transcript.delta", role: "user", delta: text });
+      this.opts.onClientEvent({ type: "transcript.delta", role: "user", delta: effectiveInputText });
       return false;
     }
     const steerText = steerRes.percept.text;
     this.opts.onClientEvent({ type: "transcript.delta", role: "user", delta: steerText });
-    this.kernel.ledger.appendText("user_text", steerText);
+    this.kernel.ledger.appendText("user_text", steerText, this.kernel.epoch);
     this.checkAutoWindowCompaction();
 
-    const enriched = `${this.buildMetadataHeader()}\n\nUser request:\n${steerText}`;
-    return this.dispatchProjectedTextTurn(enriched, "user", steerText);
+    const cleanBody = `User request:\n${steerText}`;
+    return this.dispatchProjectedTextTurn(
+      cleanBody,
+      "user",
+      steerText,
+      this.buildMetadataHeader()
+    );
   }
 
   feedModelTokens(delta: string, groundingFrameTs?: number): void {
@@ -730,9 +1151,18 @@ export class HostSessionCoordinator {
         outbound.push(upd);
         continue;
       }
+      if (upd.op === "begin") {
+        // Only send speculative `begin` over the wire if it carries a cursor previewTarget or will stream deltas
+        outbound.push(upd);
+        continue;
+      }
       if (upd.op === "ready" && upd.command) {
         const cmd = upd.command;
-        if (isKernelOnlyCommand(cmd)) {
+        if (isHostEffectCommand(cmd)) {
+          continue;
+        }
+        // Custom `"effect"` verbs run on the host inside `DuplexAgent` — never send a fake `ready` motor command to CDP!
+        if (cmd.kind === "custom") {
           continue;
         }
         if (cmd.kind === "say") {
@@ -742,6 +1172,17 @@ export class HostSessionCoordinator {
             delta: `${cmd.text}\n`,
           });
           continue;
+        }
+        if (cmd.kind === "confirm") {
+          this.pendingConfirmGates.set(upd.id, {
+            commandId: upd.id,
+            rawLine: upd.rawLine,
+            reason: cmd.reason,
+            x: cmd.x,
+            y: cmd.y,
+            startedAtMs: Date.now(),
+            epoch: this.kernel.epoch,
+          });
         }
         if (cmd.kind === "confirm" || (cmd.kind === "text" && isHighRiskText(cmd.text))) {
           const checkId = `chk_${upd.id}`;
@@ -759,6 +1200,13 @@ export class HostSessionCoordinator {
             explanation: "Guarded by local confirmation countdown ring",
           });
         }
+        if (cmd.kind === "click" || cmd.kind === "select" || cmd.kind === "drag") {
+          this.deliverMotorActuated("click");
+        } else if (cmd.kind === "text" || cmd.kind === "press" || cmd.kind === "hotkey") {
+          this.deliverMotorActuated("type");
+        } else if (cmd.kind === "scroll") {
+          this.deliverMotorActuated("scroll");
+        }
       }
       outbound.push(upd);
     }
@@ -770,6 +1218,11 @@ export class HostSessionCoordinator {
 
   emitCommandBatch(updates: CommandStreamUpdate[]): number {
     this.batchSequence += 1;
+    this.batchDispatchedWallMs.set(this.batchSequence, Date.now());
+    if (this.batchDispatchedWallMs.size > 64) {
+      const oldest = this.batchDispatchedWallMs.keys().next().value;
+      if (oldest !== undefined) this.batchDispatchedWallMs.delete(oldest);
+    }
     this.opts.onClientEvent({
       type: "computer.commands",
       batchSeq: this.batchSequence,
@@ -819,7 +1272,8 @@ export class HostSessionCoordinator {
 
   private syncKernelPreemptToHost(evt: PreemptEvent): void {
     this.preemptSeq += 1;
-    this.opts.onAbortTransport(evt.reason);
+    this.pendingConfirmGates.clear();
+    this.deliverAbortTransport(evt.reason);
     this.opts.onClientEvent({ type: "audio.output.clear" });
     const frameTs = evt.retiredFrameTs || (this.currentFrame?.captureTs ?? Date.now());
     this.emitCommandBatch([
@@ -845,7 +1299,8 @@ export class HostSessionCoordinator {
     }
   ): PreemptEvent {
     this.preemptSeq += 1;
-    this.opts.onAbortTransport(reason);
+    this.pendingConfirmGates.clear();
+    this.deliverAbortTransport(reason);
     this.opts.onClientEvent({ type: "audio.output.clear" });
     const frameTs = opts?.retiredFrameTs ?? this.currentFrame?.captureTs ?? Date.now();
     const tabGen = opts?.tabGeneration ?? this.currentFrame?.tabGeneration ?? 1;
@@ -893,9 +1348,18 @@ export class HostSessionCoordinator {
     },
     opts?: { emitTelemetry?: boolean }
   ): void {
+    const sentAt = this.batchDispatchedWallMs.get(res.batchSeq);
+    if (sentAt !== undefined) {
+      this.batchDispatchedWallMs.delete(res.batchSeq);
+      const sampleRtt = Math.max(1, Date.now() - sentAt - Math.max(0, res.executionMs));
+      this.smoothedRttMs = this.smoothedRttMs * 0.7 + sampleRtt * 0.3;
+    }
+
     const wasTruncated =
-      Boolean(res.truncatedReason) || (res.skippedStaleCount !== undefined && res.skippedStaleCount > 0);
+      Boolean(res.truncatedReason) ||
+      (res.skippedStaleCount !== undefined && res.skippedStaleCount > 0);
     this.heldModifiers = wasTruncated ? [] : res.heldModifiers;
+
     this.kernel.timing.onBatchExecuted({
       actionCount: res.completedLines.length,
       readyToStartMs: res.readyToStartMs ?? 1,
@@ -908,25 +1372,13 @@ export class HostSessionCoordinator {
       executionMs: res.executionMs,
       sleepCreditSavedMs: res.sleepCreditSavedMs,
       skippedStaleCount: res.skippedStaleCount,
+      truncatedReason: res.truncatedReason,
+      droppedCount: res.droppedCount,
       heldModifiers: this.heldModifiers,
       cursor: res.cursor,
     });
-    if (res.completedLines.length > 0) {
-      const numbered = res.completedLines.map(
-        (line) => `#${++this.confirmedCommandSeq} ${line}`
-      );
-      this.recentConfirmedLines.push(...res.completedLines);
-      this.recentConfirmedNumberedLines.push(...numbered);
-      if (this.recentConfirmedLines.length > 16) {
-        this.recentConfirmedLines.splice(0, this.recentConfirmedLines.length - 16);
-      }
-      if (this.recentConfirmedNumberedLines.length > 16) {
-        this.recentConfirmedNumberedLines.splice(
-          0,
-          this.recentConfirmedNumberedLines.length - 16
-        );
-      }
-    }
+    this.recordConfirmedLines(res.completedLines);
+
     if (wasTruncated) {
       const effectiveReason: BatchTruncationReason =
         res.truncatedReason ?? "stale_input_context";
@@ -938,6 +1390,150 @@ export class HostSessionCoordinator {
     if (opts?.emitTelemetry) {
       this.emitTelemetry();
     }
+  }
+
+  /**
+   * Closed-loop `confirm` receipt handler (`confirmed` vs `review_cancelled`).
+   *
+   * - `approved === true` (`confirmed`): records the confirmed gate in `Confirmed commands`,
+   *   runs `pi.on("tool_result")`, and notifies the model if quiescent.
+   * - `approved === false` (`review_cancelled`): immediately preempts `epoch++`, releases
+   *   `heldModifiers`, fires `pi.on("tool_result")`, and dispatches causal recovery feedback
+   *   so the model NEVER stalls or blindly replays declined actions!
+   */
+  handleConfirmDecision(
+    commandId: string,
+    approved: boolean,
+    opts?: {
+      reason?: string;
+      droppedCount?: number;
+      elapsedMs?: number;
+      skipBackendFeedback?: boolean;
+    }
+  ): string {
+    const gate = this.pendingConfirmGates.get(commandId);
+    this.pendingConfirmGates.delete(commandId);
+    const gateReason = opts?.reason ?? gate?.reason ?? "Sensitive action confirmation";
+    const durationMs =
+      opts?.elapsedMs ?? (gate ? Math.max(0, Date.now() - gate.startedAtMs) : 0);
+
+    if (approved) {
+      this.deliverMotorActuated("click");
+      const confirmedLine = gate?.rawLine || `confirm (${gateReason})`;
+      this.recordConfirmedLines([`${confirmedLine} [confirmed]`]);
+      const msg = `[confirm status=confirmed]: User approved "${gateReason}". The confirmed click was executed.`;
+      const reduced = this.kernel.recordToolReceipt({
+        verb: "confirm",
+        callId: commandId,
+        status: "confirmed",
+        output: msg,
+        details: { reason: gateReason, x: gate?.x, y: gate?.y },
+        durationMs,
+        epoch: gate?.epoch ?? this.kernel.epoch,
+        injectFeedback: false,
+      });
+      this.kernel.ledger.appendText("tool_receipt", msg, this.kernel.epoch);
+      return reduced.output ?? msg;
+    }
+
+    // Declined (`Esc`): release modifiers, immediately preempt `epoch++`, and dispatch recovery!
+    this.heldModifiers = [];
+    const recoveryMsg = buildBatchTruncationRecoveryPrompt("review_cancelled", {
+      droppedCount: opts?.droppedCount,
+    });
+    this.pendingRecoveryNotice = recoveryMsg;
+    this.preempt("review_cancelled", {
+      scope: "escape",
+      confirmedCommandLines: this.recentConfirmedLines.slice(-4),
+    });
+
+    const reduced = this.kernel.recordToolReceipt({
+      verb: "confirm",
+      callId: commandId,
+      status: "review_cancelled",
+      output: recoveryMsg,
+      details: { reason: gateReason, droppedCount: opts?.droppedCount ?? 0 },
+      durationMs,
+      epoch: this.kernel.epoch,
+      injectFeedback: false,
+    });
+    this.kernel.ledger.appendText("tool_receipt", recoveryMsg, this.kernel.epoch);
+
+    if (
+      !opts?.skipBackendFeedback &&
+      !reduced.suppressed &&
+      typeof reduced.output === "string" &&
+      reduced.output.trim()
+    ) {
+      this.dispatchProjectedTextTurn(
+        reduced.output,
+        "feedback",
+        reduced.output,
+        this.buildMetadataHeader(false, { consumeRecoveryNotice: true })
+      );
+    }
+    return reduced.output ?? recoveryMsg;
+  }
+
+  /**
+   * Unified `ToolReceiptPayload` router (`confirm`, `inspect`, or custom client probes).
+   */
+  handleToolReceipt(
+    receipt: ToolReceiptPayload,
+    opts?: { skipBackendFeedback?: boolean }
+  ): string {
+    if (receipt.verb === "confirm") {
+      return this.handleConfirmDecision(
+        receipt.callId,
+        receipt.status === "confirmed" || receipt.status === "ok",
+        {
+          reason: receipt.reason,
+          droppedCount: receipt.droppedCount,
+          elapsedMs: receipt.elapsedMs,
+          skipBackendFeedback: opts?.skipBackendFeedback,
+        }
+      );
+    }
+    if (receipt.verb === "inspect") {
+      const probeStatus: InspectProbeStatus =
+        receipt.status === "inspection_pending" || receipt.status === "inspection_timeout"
+          ? receipt.status
+          : "ok";
+      return this.handleInspectResult(
+        receipt.output ?? "",
+        receipt.nodeCount ?? 0,
+        receipt.cssViewport ?? receipt.viewport,
+        {
+          callId: receipt.callId,
+          status: probeStatus,
+          elapsedMs: receipt.elapsedMs,
+          skipBackendFeedback: opts?.skipBackendFeedback,
+        }
+      );
+    }
+    const reduced = this.kernel.recordToolReceipt({
+      verb: receipt.verb,
+      callId: receipt.callId,
+      status: receipt.status,
+      output: receipt.output,
+      durationMs: receipt.elapsedMs,
+      isError: receipt.status === "error",
+      injectFeedback: false,
+    });
+    if (
+      !opts?.skipBackendFeedback &&
+      !reduced.suppressed &&
+      typeof reduced.output === "string" &&
+      reduced.output.trim()
+    ) {
+      this.dispatchProjectedTextTurn(
+        `[${receipt.verb}]:\n${reduced.output}`,
+        "feedback",
+        reduced.output,
+        this.buildMetadataHeader(false)
+      );
+    }
+    return reduced.output ?? "";
   }
 
   handleHumanNack(
@@ -956,12 +1552,13 @@ export class HostSessionCoordinator {
       tabGeneration: nack.tabGeneration,
       confirmedCommandLines: this.recentConfirmedLines.slice(-4),
     });
-    this.kernel.ledger.appendText("nack_receipt", preemptEvt.recoveryPrompt);
+    this.kernel.ledger.appendText("nack_receipt", preemptEvt.recoveryPrompt, preemptEvt.epoch);
     if (!opts?.skipBackendFeedback) {
       this.dispatchProjectedTextTurn(
-        `${this.buildMetadataHeader()}\n\n${preemptEvt.recoveryPrompt}`,
+        preemptEvt.recoveryPrompt,
         "feedback",
-        preemptEvt.recoveryPrompt
+        preemptEvt.recoveryPrompt,
+        this.buildMetadataHeader()
       );
     }
     return preemptEvt;
@@ -972,28 +1569,63 @@ export class HostSessionCoordinator {
     nodeCount: number,
     viewport?: { width: number; height: number },
     opts?: {
+      callId?: string;
       status?: InspectProbeStatus;
       elapsedMs?: number;
       defaultViewport?: { width: number; height: number };
       skipCoordScaling?: boolean;
+      skipBackendFeedback?: boolean;
     }
   ): string {
     const status = opts?.status ?? "ok";
+    const callId = opts?.callId ?? `inspect_${Date.now()}`;
+
     if (status === "inspection_pending") {
       const msg =
         "[inspect status=inspection_pending]: Previous AXTree inspection is still running; do not re-issue inspect yet. Use the live video frame.";
-      this.kernel.ledger.appendText("ax_inspect", msg);
-      this.dispatchProjectedTextTurn(`${this.buildMetadataHeader(false)}\n\n${msg}`, "feedback", msg);
-      return msg;
+      const reduced = this.kernel.recordToolReceipt({
+        verb: "inspect",
+        callId,
+        status: "inspection_pending",
+        output: msg,
+        durationMs: opts?.elapsedMs ?? 0,
+        injectFeedback: false,
+      });
+      this.kernel.ledger.appendText("ax_inspect", msg, this.kernel.epoch);
+      if (!opts?.skipBackendFeedback && !reduced.suppressed) {
+        this.dispatchProjectedTextTurn(
+          reduced.output ?? msg,
+          "feedback",
+          msg,
+          this.buildMetadataHeader(false)
+        );
+      }
+      return reduced.output ?? msg;
     }
+
     if (status === "inspection_timeout") {
-      const elapsedSuffix =
-        opts?.elapsedMs !== undefined ? ` (${opts.elapsedMs}ms)` : "";
+      const elapsedSuffix = opts?.elapsedMs !== undefined ? ` (${opts.elapsedMs}ms)` : "";
       const msg = `[inspect status=inspection_timeout${elapsedSuffix}]: AXTree inspection exceeded deadline; fall back to live video frames directly.`;
-      this.kernel.ledger.appendText("ax_inspect", msg);
-      this.dispatchProjectedTextTurn(`${this.buildMetadataHeader(false)}\n\n${msg}`, "feedback", msg);
-      return msg;
+      const reduced = this.kernel.recordToolReceipt({
+        verb: "inspect",
+        callId,
+        status: "inspection_timeout",
+        output: msg,
+        durationMs: opts?.elapsedMs ?? 0,
+        injectFeedback: false,
+      });
+      this.kernel.ledger.appendText("ax_inspect", msg, this.kernel.epoch);
+      if (!opts?.skipBackendFeedback && !reduced.suppressed) {
+        this.dispatchProjectedTextTurn(
+          reduced.output ?? msg,
+          "feedback",
+          msg,
+          this.buildMetadataHeader(false)
+        );
+      }
+      return reduced.output ?? msg;
     }
+
     this.markTurnStarted();
     const vpW = Math.max(
       1,
@@ -1006,13 +1638,27 @@ export class HostSessionCoordinator {
     const formattedDiff = opts?.skipCoordScaling
       ? diffMarkdown
       : scaleAxDiffCoords(diffMarkdown, this.coordSpace, vpW, vpH);
-    this.kernel.ledger.appendText("ax_inspect", formattedDiff);
-    this.dispatchProjectedTextTurn(
-      `${this.buildMetadataHeader(false)}\n\n[inspect AXTree (${nodeCount} nodes)]:\n${formattedDiff}`,
-      "feedback",
-      formattedDiff
-    );
-    return formattedDiff;
+
+    const reduced = this.kernel.recordToolReceipt({
+      verb: "inspect",
+      callId,
+      status: "ok",
+      output: formattedDiff,
+      details: { nodeCount, viewport: { width: vpW, height: vpH } },
+      durationMs: opts?.elapsedMs ?? 0,
+      injectFeedback: false,
+    });
+    const finalDiff = reduced.output ?? formattedDiff;
+    this.kernel.ledger.appendText("ax_inspect", finalDiff, this.kernel.epoch);
+    if (!opts?.skipBackendFeedback && !reduced.suppressed) {
+      this.dispatchProjectedTextTurn(
+        `[inspect AXTree (${nodeCount} nodes)]:\n${finalDiff}`,
+        "feedback",
+        finalDiff,
+        this.buildMetadataHeader(false)
+      );
+    }
+    return finalDiff;
   }
 
   handleAnnotationsCleared(opts?: { skipBackendFeedback?: boolean }): void {
@@ -1039,5 +1685,9 @@ export class HostSessionCoordinator {
 
   dispose(): void {
     this.kernel.dispose();
+  }
+
+  async disposeAsync(): Promise<void> {
+    await this.kernel.disposeAsync();
   }
 }

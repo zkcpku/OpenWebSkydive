@@ -1,4 +1,7 @@
-import type { DuplexSpanRecord } from "@openskydive/duplex-core";
+import {
+  createCausalSpanExtension,
+  type DuplexSpanRecord,
+} from "@openskydive/duplex-core";
 import { isSemanticAbortUtterance } from "./co-speech.js";
 import {
   defineDuplexExtension,
@@ -14,14 +17,14 @@ export interface VaultShieldOptions {
 }
 
 /**
- * 1. `vaultShieldExtension` (`onPercept` Filter):
+ * 1. `vaultShieldExtension` (`pi.on("percept")` Filter):
  * Blocks password vaults (`1Password`, `Bitwarden`, `chrome://settings/passwords`)
  * and incognito tabs in `< 0.02 ms` on the afferent stream, preempting in-flight actions.
  */
 export function vaultShieldExtension(opts: VaultShieldOptions = {}): DuplexExtension {
-  return defineDuplexExtension((bus) => {
-    bus.name("core:vault-shield");
-    bus.on("input", (percept, ctx) => {
+  return defineDuplexExtension((pi) => {
+    pi.name("core:vault-shield");
+    pi.on("percept", (percept, ctx) => {
       if (percept.kind !== "frame") return percept;
       const check = checkForbiddenTarget({
         url: percept.url,
@@ -40,19 +43,19 @@ export function vaultShieldExtension(opts: VaultShieldOptions = {}): DuplexExten
 }
 
 /**
- * 2. `frameDedupeExtension` (`onPercept` Filter):
+ * 2. `frameDedupeExtension` (`pi.on("percept")` Filter):
  * Computes O(1) strided FNV-1a fingerprints on incoming video frames, marking
  * static frames `deduped: true` so ViT encoders skip redundant prefill while
- * still advancing `captureTs` & `uiGrounding`.
+ * still advancing `captureTs` & preserving SPA `url` / `uiGrounding` changes.
  */
 export function frameDedupeExtension(): DuplexExtension {
-  return defineDuplexExtension((bus) => {
-    bus.name("core:frame-dedupe");
+  return defineDuplexExtension((pi) => {
+    pi.name("core:frame-dedupe");
     let lastFingerprint = 0;
     let lastUrl: string | undefined;
     let lastUiGrounding: string | undefined;
 
-    bus.on("input", (percept, ctx) => {
+    pi.on("percept", (percept, ctx) => {
       if (percept.kind !== "frame") return percept;
       const fp = percept.fingerprint ?? computeFastFrameFingerprint(percept.jpegBase64);
       const deduped =
@@ -79,15 +82,15 @@ export interface BargeInReflexOptions {
 }
 
 /**
- * 3. `bargeInReflexExtension` (`onPercept` Reflex Arc):
+ * 3. `bargeInReflexExtension` (`pi.on("percept")` Reflex Arc):
  * Zero-RTT spoken interruption reflex: detects semantic abort phrases
  * (`"不对"`, `"停一下"`, `"算了"`, `"stop"`, `"cancel"`) on the incoming transcript
  * stream and triggers `0 ms` causal epoch preemption without waiting for the model.
  */
 export function bargeInReflexExtension(opts: BargeInReflexOptions = {}): DuplexExtension {
-  return defineDuplexExtension((bus) => {
-    bus.name("core:barge-in-reflex");
-    bus.on("input", (percept, ctx) => {
+  return defineDuplexExtension((pi) => {
+    pi.name("core:barge-in-reflex");
+    pi.on("percept", (percept, ctx) => {
       if (percept.kind === "speech_transcript" || percept.kind === "steering_text") {
         if (isSemanticAbortUtterance(percept.text)) {
           ctx.preempt(`voice_barge_in:${percept.text.slice(0, 24)}`, "escape");
@@ -108,22 +111,20 @@ export interface GuardianValveOptions {
 }
 
 /**
- * 4. `guardianValveExtension` (`onImpulse` Synchronous Valve):
- * Demonstrates the core Full-Duplex Valve principle: NEVER `await` human confirmation
- * on the token stream. Instead:
- * - Malicious prompt-injection payloads (`javascript:`, `curl | sh`) are synchronously
- *   blocked (`< 0.05 ms`) with `preempt: true`.
- * - Unconfirmed clicks during destructive/financial intent (`删除/支付/转账/delete/pay`)
- *   are synchronously *transmuted* into temporal `confirm MS X,Y : reason` commands!
+ * 4. `guardianValveExtension` (`pi.on("before_action")` Fail-Closed Synchronous Valve):
+ * - Malicious prompt-injection payloads (`javascript:`, query credential exfil, `curl | sh`)
+ *   are synchronously blocked (`< 0.05 ms`).
+ * - Unconfirmed clicks during high-risk intent (`删除/支付/转账/delete/pay`) can be
+ *   synchronously transmuted into temporal `confirm MS X,Y : reason` gates.
  */
 export function guardianValveExtension(opts: GuardianValveOptions = {}): DuplexExtension {
   const confirmMs = opts.defaultConfirmDurationMs ?? 5000;
   const enforceHighRisk = opts.enforceHighRiskConfirm !== false;
   const preemptOnBlock = opts.preemptOnBlock !== false;
 
-  return defineDuplexExtension((bus) => {
-    bus.name("core:guardian-valve");
-    bus.on("action", (impulse, ctx) => {
+  return defineDuplexExtension((pi) => {
+    pi.name("core:guardian-valve");
+    pi.on("before_action", (impulse, ctx) => {
       if (impulse.update.op !== "ready" || !impulse.update.command) return;
       const cmd = impulse.update.command;
 
@@ -169,128 +170,77 @@ export interface WorkspaceStateCallbacks {
 }
 
 /**
- * 5. `workspaceStateExtension` (Detached State & VFS Handler):
- * Processes passive session-state DSL commands (`task.*`, `vfs.*`, `vfs_patch`, `context.new`)
- * cleanly through the extension bus without cluttering transport adapters.
+ * 5. `workspaceStateExtension` (Session Commands & Post-Commit State Sync):
+ * Host-memory DSL effects (`task`, `stop`, `vfs`, `vfs_patch`, `context`, `history`)
+ * execute inside `DuplexAgent` AFTER all `before_action` policy gates approve; this
+ * extension relays UI/Gateway state updates and registers `/compact`, `/followup`, and `/co`.
  */
 export function workspaceStateExtension(cb: WorkspaceStateCallbacks = {}): DuplexExtension {
-  const summarizeVfs = (vfs: { list: (prefix?: string) => Array<{ path: string; content: string; revision: number }> }) =>
+  const summarizeVfs = (vfs: {
+    list: (prefix?: string) => Array<{ path: string; content: string; revision: number }>;
+  }) =>
     vfs.list().map((f) => ({
       path: f.path,
       revision: f.revision,
       preview: f.content.slice(0, 120),
     }));
 
-  return defineDuplexExtension((bus) => {
-    bus.name("core:workspace-state");
+  return defineDuplexExtension((pi) => {
+    pi.name("core:workspace-state");
     let lastSyncedMutations = -1;
 
-    bus.on("action", (impulse, ctx) => {
+    const syncVfsIfChanged = (vfs: {
+      mutationCount: number;
+      list: (prefix?: string) => Array<{ path: string; content: string; revision: number }>;
+    }) => {
       if (lastSyncedMutations === -1) {
-        lastSyncedMutations = ctx.vfs.mutationCount;
+        lastSyncedMutations = vfs.mutationCount;
+        return;
       }
-      if (impulse.update.op === "begin" && impulse.update.previewTarget) {
-        ctx.timing.onSpeculativeBegin();
+      if (vfs.mutationCount !== lastSyncedMutations) {
+        lastSyncedMutations = vfs.mutationCount;
+        cb.onVfsUpdated?.(summarizeVfs(vfs));
       }
-      if (impulse.update.op !== "ready" || !impulse.update.command) return;
-      ctx.timing.onCommandReady(impulse.update.inputFrameCaptureTs);
-      const cmd = impulse.update.command;
+    };
 
-      if (cmd.kind === "task") {
-        const existing = ctx.activeTasks.get(cmd.alias);
-        const nextStatus: SpokenTaskState["status"] =
-          cmd.op === "finish"
-            ? "completed"
-            : cmd.op === "dismiss"
-            ? "cancelled"
-            : cmd.op === "queue"
-            ? "queued"
-            : "active";
-        const updated: SpokenTaskState = {
-          alias: cmd.alias,
-          summary: cmd.summary || existing?.summary || cmd.alias,
-          status: nextStatus,
-          createdAt: existing?.createdAt ?? Date.now(),
-        };
-        ctx.activeTasks.set(cmd.alias, updated);
-        cb.onTaskUpdated?.(updated);
-      } else if (cmd.kind === "stop") {
-        for (const task of ctx.activeTasks.values()) {
-          if (task.status === "active") {
-            task.status = "completed";
-            cb.onTaskUpdated?.(task);
-          }
-        }
-      } else if (cmd.kind === "vfs") {
-        if (cmd.op === "write" && cmd.path && cmd.content !== undefined) {
-          ctx.vfs.write(cmd.path, cmd.content);
-          lastSyncedMutations = ctx.vfs.mutationCount;
-          cb.onVfsUpdated?.(summarizeVfs(ctx.vfs));
-        } else if (cmd.op === "append" && cmd.path && cmd.content !== undefined) {
-          ctx.vfs.append(cmd.path, cmd.content);
-          lastSyncedMutations = ctx.vfs.mutationCount;
-          cb.onVfsUpdated?.(summarizeVfs(ctx.vfs));
-        } else if (cmd.op === "read" && cmd.path) {
-          const text = ctx.vfs.read(cmd.path, cmd.offset, cmd.limit);
-          ctx.injectPercept({ kind: "feedback", source: "vfs.read", text });
-        } else if (cmd.op === "search" && cmd.content) {
-          const text = ctx.vfs.search(cmd.content);
-          ctx.injectPercept({ kind: "feedback", source: "vfs.search", text });
-        } else if (cmd.op === "list") {
-          const listing = ctx.vfs
-            .list(cmd.path)
-            .map((f) => `${f.path} (rev ${f.revision}): ${f.content.slice(0, 80)}`)
-            .join("\n");
-          ctx.injectPercept({
-            kind: "feedback",
-            source: "vfs.list",
-            text: listing || "(empty VFS)",
-          });
-        }
-      } else if (cmd.kind === "vfs_patch") {
-        ctx.vfs.applyPatch(cmd.patchText);
-        lastSyncedMutations = ctx.vfs.mutationCount;
-        cb.onVfsUpdated?.(summarizeVfs(ctx.vfs));
-      } else if (cmd.kind === "context") {
-        if (cmd.op === "new") {
-          const snap = ctx.compactWindow(cmd.summary || "Context compacted");
-          cb.onContextCompacted?.(snap.newWindowId, ctx.ledger.usedPercent, ctx.ledger.tokenPosition);
-        } else if (cmd.op === "remaining") {
-          ctx.injectPercept({
-            kind: "feedback",
-            source: "context.remaining",
-            text: `window=#${ctx.ledger.windowId}, used=${ctx.ledger.usedPercent}%, remainingTokens=${ctx.ledger.remainingTokens}`,
-          });
-        }
-      } else if (cmd.kind === "history") {
-        const digest =
-          cmd.op === "windows"
-            ? ctx.ledger.formatWindowsDigest()
-            : ctx.ledger.formatWindowItems(cmd.windowId);
-        ctx.injectPercept({
-          kind: "feedback",
-          source: `history.${cmd.op}`,
-          text: digest,
-        });
-      }
+    pi.on("session_start", (_evt, ctx) => {
+      lastSyncedMutations = ctx.vfs.mutationCount;
+    });
 
-      if (ctx.vfs.mutationCount !== lastSyncedMutations) {
-        lastSyncedMutations = ctx.vfs.mutationCount;
-        cb.onVfsUpdated?.(summarizeVfs(ctx.vfs));
+    pi.events.on<SpokenTaskState>("task:updated", (task) => {
+      cb.onTaskUpdated?.(task);
+    });
+    pi.events.on<{ fromAlias: string; task: SpokenTaskState }>("task:promoted", ({ task }) => {
+      cb.onTaskUpdated?.(task);
+    });
+
+    pi.observe("state_updated", (_evt, ctx) => {
+      lastSyncedMutations = ctx.vfs.mutationCount;
+      cb.onVfsUpdated?.(summarizeVfs(ctx.vfs));
+    });
+    pi.observe("window_compact", (evt, ctx) => {
+      cb.onContextCompacted?.(evt.newWindowId, ctx.ledger.usedPercent, evt.tokenPosition);
+    });
+    pi.observe("percept", (_evt, ctx) => {
+      syncVfsIfChanged(ctx.vfs);
+    });
+    pi.observe("tool_result", (evt, ctx) => {
+      if (!evt.fenced) {
+        syncVfsIfChanged(ctx.vfs);
       }
     });
 
-    bus.registerCommand("compact", {
+    pi.registerCommand("compact", {
       description: "Compact rolling context window without stalling live stream (/compact [focus])",
       handler: (args, ctx) => {
         const snap = ctx.compactWindow(args.trim() || undefined);
-        cb.onContextCompacted?.(snap.newWindowId, ctx.ledger.usedPercent, ctx.ledger.tokenPosition);
         return `Window #${snap.previousWindowId} -> #${snap.newWindowId} compacted`;
       },
     });
 
-    bus.registerCommand("followup", {
-      description: "Queue a quiescent follow-up instruction without interrupting current stream (/followup <text>)",
+    pi.registerCommand("followup", {
+      description:
+        "Queue a quiescent follow-up instruction without interrupting current stream (/followup <text>)",
       handler: (args, ctx) => {
         const text = args.trim();
         if (!text) return "Usage: /followup <instruction>";
@@ -301,8 +251,9 @@ export function workspaceStateExtension(cb: WorkspaceStateCallbacks = {}): Duple
       },
     });
 
-    bus.registerCommand("co", {
-      description: "Inject simultaneous co-speech instruction without preempting active stream (/co <text>)",
+    pi.registerCommand("co", {
+      description:
+        "Inject simultaneous co-speech instruction without preempting active stream (/co <text>)",
       handler: (args, ctx) => {
         const text = args.trim();
         if (!text) return "Usage: /co <instruction>";
@@ -311,20 +262,6 @@ export function workspaceStateExtension(cb: WorkspaceStateCallbacks = {}): Duple
           ? `Co-speech delivered simultaneously (epoch #${res.epoch}, zero preempt): "${text}"`
           : `Co-speech dropped (${res.droppedBy ?? "filtered"}, epoch #${res.epoch})`;
       },
-    });
-
-    // Sync VFS UI/Gateway state automatically whenever an extension hook or custom verb mutates `ctx.vfs`
-    bus.tap("percept", (_p, ctx) => {
-      if (ctx.vfs.mutationCount !== lastSyncedMutations) {
-        lastSyncedMutations = ctx.vfs.mutationCount;
-        cb.onVfsUpdated?.(summarizeVfs(ctx.vfs));
-      }
-    });
-    bus.tap("verb_result", (res, ctx) => {
-      if (!res.fenced && ctx.vfs.mutationCount !== lastSyncedMutations) {
-        lastSyncedMutations = ctx.vfs.mutationCount;
-        cb.onVfsUpdated?.(summarizeVfs(ctx.vfs));
-      }
     });
   });
 }
@@ -340,45 +277,43 @@ export interface CoPilotGuideOptions {
  * 6. `coPilotGuideExtension` (Full-Duplex Counterpart to `pi` `plan-mode`):
  * Provides two-tier read-only co-pilot control without interrupting the live stream:
  *   - `/guide on`: Motor-space `< 0.05 ms` Action Transmutation (`click X,Y -> circle X,Y,26 #f59e0b`).
- *   - `/guide strict`: Logit-space `ctx.setActiveVerbs(...)` EBNF pruning + stream gating.
- *   - `/guide off`: Restores full autonomous motor vocabulary.
+ *   - `/guide strict`: Scoped Composable `VerbMask` (`pi.setVerbMask({ allowOnly })`) pruning EBNF & stream.
+ *   - `/guide off`: Restores full autonomous motor vocabulary without clobbering other extensions' masks!
  */
 export function coPilotGuideExtension(opts: CoPilotGuideOptions = {}): DuplexExtension {
   const extName = opts.name ?? "core:co-pilot-guide";
   const strictVerbs = opts.strictVerbs ?? ["move", "scroll", "draw", "say", "idle", "pin"];
 
-  return defineDuplexExtension((bus) => {
-    bus.name(extName);
+  return defineDuplexExtension((pi) => {
+    pi.name(extName);
     let currentMode: "off" | "on" | "strict" = "off";
 
-    bus.registerFlag("guide", {
+    pi.registerFlag("guide", {
       description: "Start in Co-Pilot Guide Mode (--guide, --guide=strict, or --guide=off)",
       type: "boolean",
       default: false,
     });
 
-    const flagVal = bus.getFlag("guide");
+    const flagVal = pi.getFlag("guide");
     if (flagVal === "strict") {
       currentMode = "strict";
     } else if (flagVal === true || flagVal === "on") {
       currentMode = "on";
     }
 
-    // Event-sourced replay (`pi` `plan-mode` `getEntries()` counterpart):
-    // Reconstruct active guide mode & status pill across `/reload` or journal import without polluting LLM context!
-    const history = bus.getEntries<{ mode: "off" | "on" | "strict" }>("guide-mode");
+    const history = pi.getEntries<{ mode: "off" | "on" | "strict" }>("guide-mode");
     if (history.length > 0) {
       currentMode = history[history.length - 1].data.mode;
     }
 
     if (currentMode === "strict") {
-      bus.setActiveVerbs(strictVerbs);
-      bus.ui.setStatus("guide", "Guide: STRICT");
+      pi.setVerbMask({ allowOnly: strictVerbs });
+      pi.ui.setStatus("guide", "Guide: STRICT");
     } else if (currentMode === "on") {
-      bus.ui.setStatus("guide", "Guide: ON");
+      pi.ui.setStatus("guide", "Guide: ON");
     }
 
-    bus.registerCommand("guide", {
+    pi.registerCommand("guide", {
       description: "Toggle Co-Pilot Guide Mode (/guide [on|strict|off])",
       handler: (args, ctx) => {
         const arg = args.trim().toLowerCase();
@@ -386,7 +321,7 @@ export function coPilotGuideExtension(opts: CoPilotGuideOptions = {}): DuplexExt
           currentMode = "strict";
           ctx.state.set("guideMode", true);
           ctx.appendEntry("guide-mode", { mode: "strict" });
-          ctx.setActiveVerbs(strictVerbs);
+          ctx.setVerbMask({ allowOnly: strictVerbs });
           ctx.ui.setStatus("guide", "Guide: STRICT");
           ctx.events.emit("guide:toggled", { enabled: true, strict: true });
           return "Guide Mode STRICT (EBNF logit mask pruned to non-mutating verbs)";
@@ -396,17 +331,14 @@ export function coPilotGuideExtension(opts: CoPilotGuideOptions = {}): DuplexExt
         currentMode = next ? "on" : "off";
         ctx.state.set("guideMode", next);
         ctx.appendEntry("guide-mode", { mode: currentMode });
-        ctx.setActiveVerbs(null);
+        ctx.setVerbMask(null);
         ctx.ui.setStatus("guide", next ? "Guide: ON" : undefined);
         ctx.events.emit("guide:toggled", { enabled: next, strict: false });
         return `Guide Mode ${next ? "ON (clicks transmuted to visual highlights)" : "OFF (autonomous motor active)"}`;
       },
     });
 
-    // Ephemeral outbound wire projection (`pi` `plan-mode` `context` hook counterpart):
-    // Injects Guide Mode directive onto outbound `text_turn` packets ONLY while active,
-    // ceasing immediately on `/guide off` without polluting persistent ledger or VFS!
-    bus.on("payload", (payload, ctx) => {
+    pi.on("transform_outbound", (payload, ctx) => {
       const active = currentMode !== "off" || ctx.state.get("guideMode") === true;
       if (!active || payload.kind !== "text_turn" || payload.role !== "user") {
         return;
@@ -420,7 +352,7 @@ export function coPilotGuideExtension(opts: CoPilotGuideOptions = {}): DuplexExt
       };
     });
 
-    bus.on("action", (impulse, ctx) => {
+    pi.on("before_action", (impulse, ctx) => {
       if (
         (currentMode !== "off" || ctx.state.get("guideMode") === true) &&
         impulse.update.op === "ready" &&
@@ -445,166 +377,25 @@ export function coPilotGuideExtension(opts: CoPilotGuideOptions = {}): DuplexExt
   });
 }
 
-export interface CausalSpanExtensionOptions {
+export interface BrowserCausalSpanExtensionOptions {
   name?: string;
   tracePrefix?: string;
   includePercepts?: boolean;
-  onSpan: (span: import("@openskydive/duplex-core").DuplexSpanRecord) => unknown;
+  onSpan: (span: DuplexSpanRecord) => unknown;
 }
 
 /**
- * 7. `causalSpanExtension` (Full-Duplex Counterpart to `pi` `observability.md`):
- * Zero-backpressure vendor-neutral Causal Epoch Span collector over `bus.tap("*")` + `bus.onDispose`.
- * Captures `preNewlineHeadStartMs` (`begin` -> `ready`), Action Transmutation, verb async durations,
- * physical Chrome CDP `motor_ack` proprioception, and causal `epoch` preempt boundaries.
+ * 7. `causalSpanExtension`:
+ * Delegates directly to `@openskydive/duplex-core`'s unified `createCausalSpanExtension`,
+ * skipping high-rate ambient 10ms audio packets and static deduped frames.
  */
-export function causalSpanExtension(opts: CausalSpanExtensionOptions): DuplexExtension {
-  const extName = opts.name ?? "core:causal-spans";
-  const prefix = opts.tracePrefix ?? "skydive";
-  const includePercepts = opts.includePercepts !== false;
-
-  return defineDuplexExtension((bus) => {
-    bus.name(extName);
-    let spanSeq = 0;
-    const inFlight = new Map<string, { startTime: number; deltaChunks: number }>();
-    const makeTraceId = (epoch: number) => `${prefix}:epoch:${epoch}`;
-
-    bus.tap("*", async (evt, ctx) => {
-      const now = Date.now();
-      switch (evt.channel) {
-        case "percept": {
-          if (!includePercepts) break;
-          const p = evt.payload;
-          if (p.kind === "audio" || (p.kind === "frame" && p.deduped)) break;
-          await opts.onSpan({
-            traceId: makeTraceId(ctx.epoch),
-            spanId: `sp_${++spanSeq}`,
-            epoch: ctx.epoch,
-            generation: ctx.generation,
-            name: "duplex.percept",
-            startTime: now,
-            endTime: now,
-            durationMs: 0,
-            status: "ok",
-            attributes: {
-              kind: p.kind,
-              deliveryMode: ctx.deliveryMode,
-              quiescent: ctx.isQuiescent,
-            },
-          });
-          break;
-        }
-        case "impulse": {
-          const imp = evt.payload;
-          const upd = imp.update;
-          if (upd.op === "begin") {
-            inFlight.set(upd.id, { startTime: imp.emittedAtMs || now, deltaChunks: 0 });
-            break;
-          }
-          if (upd.op === "delta") {
-            const cur = inFlight.get(upd.id);
-            if (cur) cur.deltaChunks += 1;
-            break;
-          }
-          const started = inFlight.get(upd.id);
-          inFlight.delete(upd.id);
-          const endTime = imp.emittedAtMs || now;
-          const startTime = started ? started.startTime : endTime;
-          const headStartMs = started ? Math.max(0, endTime - startTime) : 0;
-          await opts.onSpan({
-            traceId: makeTraceId(imp.epoch),
-            spanId: upd.id,
-            epoch: imp.epoch,
-            generation: ctx.generation,
-            name: "duplex.impulse",
-            startTime,
-            endTime,
-            durationMs: headStartMs,
-            status: upd.op === "cancelled" ? "cancelled" : "ok",
-            attributes: {
-              op: upd.op,
-              kind: upd.command?.kind,
-              rewrittenFrom: imp.rewrittenFrom?.kind,
-              rewriteReason: imp.rewriteReason,
-              preNewlineHeadStartMs: headStartMs,
-              deltaChunks: started?.deltaChunks ?? 0,
-            },
-          });
-          break;
-        }
-        case "verb_result": {
-          const r = evt.payload;
-          if (r.partial) break;
-          const dur = Math.max(0, r.durationMs);
-          await opts.onSpan({
-            traceId: makeTraceId(r.epoch),
-            spanId: `sp_${++spanSeq}`,
-            epoch: r.epoch,
-            generation: ctx.generation,
-            name: "duplex.verb.execute",
-            startTime: now - dur,
-            endTime: now,
-            durationMs: dur,
-            status: r.error ? "error" : r.fenced ? "fenced" : "ok",
-            attributes: {
-              verb: r.verb,
-              fenced: r.fenced,
-              suppressed: r.suppressed ?? false,
-              error: r.error,
-            },
-          });
-          break;
-        }
-        case "motor_ack": {
-          const ack = evt.payload;
-          const dur = Math.max(0, ack.executionMs);
-          await opts.onSpan({
-            traceId: makeTraceId(ack.epoch),
-            spanId: `sp_${++spanSeq}`,
-            epoch: ack.epoch,
-            generation: ctx.generation,
-            name: "duplex.motor.ack",
-            startTime: now - dur,
-            endTime: now,
-            durationMs: dur,
-            status: "ok",
-            attributes: {
-              batchSeq: ack.batchSeq,
-              completedCount: ack.completedLines.length,
-              sleepCreditSavedMs: ack.sleepCreditSavedMs,
-            },
-          });
-          break;
-        }
-        case "preempt": {
-          const p = evt.payload;
-          inFlight.clear();
-          await opts.onSpan({
-            traceId: makeTraceId(p.previousEpoch),
-            spanId: `sp_${++spanSeq}`,
-            epoch: p.epoch,
-            generation: ctx.generation,
-            name: "duplex.epoch.preempt",
-            startTime: now,
-            endTime: now,
-            durationMs: 0,
-            status: "ok",
-            attributes: {
-              previousEpoch: p.previousEpoch,
-              nextEpoch: p.epoch,
-              reason: p.reason,
-              scope: p.scope,
-              cancelledCount: p.cancelledUpdates.length,
-            },
-          });
-          break;
-        }
-      }
-    });
-
-    bus.on("dispose", () => {
-      inFlight.clear();
-    });
+export function causalSpanExtension(
+  opts: BrowserCausalSpanExtensionOptions
+): DuplexExtension {
+  return createCausalSpanExtension<DuplexExtension>({
+    ...opts,
+    shouldSkipPercept: (p) =>
+      p?.kind === "audio" || (p?.kind === "frame" && Boolean(p.deduped)),
   });
 }
 
@@ -617,25 +408,26 @@ export interface UiGroundingScaffoldOptions {
  * 8. `uiGroundingScaffoldExtension` ([补偿型部件 / Compensatory Scaffold] — `design.md` Rule 6):
  * Decouples small-model DOM coordinate anchor hints (`uiGrounding`) from the core session loop
  * so strong native-grounding VLMs can turn it off cleanly (`--no-ui-grounding` or `/grounding off`)
- * via zero-token `appendEntry` state + `0 ms` `bus.on("payload")` wire projection.
+ * via zero-token `appendEntry` state + `0 ms` `pi.on("transform_outbound")` wire projection.
  */
 export function uiGroundingScaffoldExtension(
   opts: UiGroundingScaffoldOptions = {}
 ): DuplexExtension {
   const extName = opts.name ?? "compensatory:ui-grounding";
-  const UI_GROUNDING_HEADER_RE = /\n\[UI Grounding — [^\]]*\]:\n[\s\S]*?(?=\n\n|$)/;
+  const UI_GROUNDING_HEADER_RE = /\n?\[UI Grounding — [^\]]*\]:\n[\s\S]*?(?=\n\n|$)/;
 
-  return defineDuplexExtension((bus) => {
-    bus.name(extName);
+  return defineDuplexExtension((pi) => {
+    pi.name(extName);
 
-    bus.registerFlag("ui-grounding", {
-      description: "Attach compensatory DOM @(x,y) grounding anchors to model turns (--no-ui-grounding to disable)",
+    pi.registerFlag("ui-grounding", {
+      description:
+        "Attach compensatory DOM @(x,y) grounding anchors to model turns (--no-ui-grounding to disable)",
       type: "boolean",
       default: true,
     });
 
     const isEnabled = (getFlag: (name: string) => unknown): boolean => {
-      const entries = bus.getEntries<{ enabled: boolean }>("ui-grounding");
+      const entries = pi.getEntries<{ enabled: boolean }>("ui-grounding");
       if (entries.length > 0) {
         return entries[entries.length - 1].data.enabled;
       }
@@ -643,11 +435,11 @@ export function uiGroundingScaffoldExtension(
       return flag !== false && flag !== "false" && flag !== "off";
     };
 
-    if (!isEnabled((n) => bus.getFlag(n))) {
-      bus.ui.setStatus("grounding", "Grounding: OFF");
+    if (!isEnabled((n) => pi.getFlag(n))) {
+      pi.ui.setStatus("grounding", "Grounding: OFF");
     }
 
-    bus.registerCommand("grounding", {
+    pi.registerCommand("grounding", {
       description: "Toggle compensatory DOM @(x,y) grounding scaffold (/grounding [on|off])",
       handler: (args, ctx) => {
         const arg = args.trim().toLowerCase();
@@ -659,15 +451,23 @@ export function uiGroundingScaffoldExtension(
       },
     });
 
-    bus.on("payload", (payload, ctx) => {
+    pi.on("transform_outbound", (payload, ctx) => {
       if (isEnabled((n) => ctx.getFlag(n))) return;
       if (payload.kind === "video_frame" && payload.uiGrounding !== undefined) {
         return { ...payload, uiGrounding: undefined };
       }
-      if (payload.kind === "text_turn" && payload.text.includes("[UI Grounding —")) {
+      if (payload.kind === "text_turn") {
+        const hasTextGrounding = payload.text.includes("[UI Grounding —");
+        const hasTailGrounding = Boolean(payload.ephemeralTail?.includes("[UI Grounding —"));
+        if (!hasTextGrounding && !hasTailGrounding) return;
         return {
           ...payload,
-          text: payload.text.replace(UI_GROUNDING_HEADER_RE, ""),
+          ...(hasTextGrounding
+            ? { text: payload.text.replace(UI_GROUNDING_HEADER_RE, "") }
+            : {}),
+          ...(hasTailGrounding && payload.ephemeralTail
+            ? { ephemeralTail: payload.ephemeralTail.replace(UI_GROUNDING_HEADER_RE, "") }
+            : {}),
         };
       }
     });
@@ -705,20 +505,20 @@ export interface HostDuplexExtensionsOptions extends StandardExtensionsOptions {
   /** Optional zero-backpressure causal span collector (`core:causal-spans`). */
   onSpan?: (span: DuplexSpanRecord) => void | Promise<void>;
   /** Additional user or CLI extensions mounted after built-in extensions. */
-  userExtensions?: readonly DuplexExtension[];
+  userExtensions?: ReadonlyArray<DuplexExtension | import("./duplex-agent.js").AsyncDuplexExtension>;
 }
 
 /**
  * Shared host extension stack used identically by both `SkydiveGatewaySession` (`omni-gateway`)
- * and `DirectOmniSession` (`chrome-extension`), eliminating host-level duplication (`design.md` §2).
+ * and `BrowserOmniRuntime` (`chrome-extension`).
  */
 export function createHostDuplexExtensions(
   opts: HostDuplexExtensionsOptions = {}
-): DuplexExtension[] {
-  const hostRelay = defineDuplexExtension((bus) => {
-    bus.name(opts.relayName ?? "host:feedback-relay");
+): Array<DuplexExtension | import("./duplex-agent.js").AsyncDuplexExtension> {
+  const hostRelay = defineDuplexExtension((pi) => {
+    pi.name(opts.relayName ?? "host:feedback-relay");
     if (opts.onFeedback) {
-      bus.on("input", (percept) => {
+      pi.on("percept", (percept) => {
         if (percept.kind === "feedback") {
           opts.onFeedback!(`[${percept.source}]:\n${percept.text}`, percept.source, percept.text);
         }
@@ -726,7 +526,7 @@ export function createHostDuplexExtensions(
       });
     }
     if (opts.onKernelPreempt) {
-      bus.on("preempt", (evt) => {
+      pi.on("preempt", (evt) => {
         opts.onKernelPreempt!(evt);
       });
     }

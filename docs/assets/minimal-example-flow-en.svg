@@ -137,10 +137,10 @@
   <!-- Syntax-Highlighted Code Lines -->
   <text x="64" y="130" class="code"><tspan class="kw">import</tspan> { <tspan class="ty">DuplexBus</tspan>, <tspan class="fn">defineCoreExtension</tspan> } <tspan class="kw">from</tspan> <tspan class="str">"@openskydive/duplex-core"</tspan>;</text>
   <text x="64" y="149" class="code"><tspan class="kw">type</tspan> <tspan class="ty">Action</tspan> = { <tspan class="prop">kind</tspan>: <tspan class="ty">string</tspan>; <tspan class="prop">cmd</tspan>?: <tspan class="ty">string</tspan> };</text>
-  <text x="64" y="168" class="code"><tspan class="kw">const</tspan> guard = <tspan class="fn">defineCoreExtension</tspan>&lt;{ <tspan class="prop">text</tspan>: <tspan class="ty">string</tspan> }, <tspan class="ty">Action</tspan>&gt;((bus) =&gt; {</text>
-  <text x="64" y="187" class="code">  bus.<tspan class="fn">name</tspan>(<tspan class="str">"demo:guard"</tspan>);</text>
+  <text x="64" y="168" class="code"><tspan class="kw">const</tspan> guard = <tspan class="fn">defineCoreExtension</tspan>&lt;{ <tspan class="prop">text</tspan>: <tspan class="ty">string</tspan> }, <tspan class="ty">Action</tspan>&gt;((pi) =&gt; {</text>
+  <text x="64" y="187" class="code">  pi.<tspan class="fn">name</tspan>(<tspan class="str">"demo:guard"</tspan>);</text>
 
-  <text x="64" y="225" class="code">  bus.<tspan class="fn">registerVerb</tspan>&lt;{ <tspan class="prop">cmd</tspan>: <tspan class="ty">string</tspan> }&gt;({</text>
+  <text x="64" y="225" class="code">  pi.<tspan class="fn">registerVerb</tspan>&lt;{ <tspan class="prop">cmd</tspan>: <tspan class="ty">string</tspan> }&gt;({</text>
   <text x="64" y="244" class="code">    <tspan class="prop">verb</tspan>: <tspan class="str">"run"</tspan>,</text>
   <text x="64" y="263" class="code">    <tspan class="prop">syntax</tspan>: <tspan class="str">"run &lt;cmd&gt;"</tspan>,</text>
   <text x="64" y="282" class="code">    <tspan class="prop">parse</tspan>: (raw) =&gt; (raw.<tspan class="fn">trim</tspan>()</text>
@@ -154,7 +154,7 @@
   <text x="64" y="415" class="code">  });</text>
 
   <text x="64" y="453" class="code">  <tspan class="cmt">// Don't await a prompt on the stream: rewrite risky commands to confirm_run</tspan></text>
-  <text x="64" y="472" class="code">  bus.<tspan class="fn">on</tspan>(<tspan class="str">"action"</tspan>, (imp) =&gt; {</text>
+  <text x="64" y="472" class="code">  pi.<tspan class="fn">on</tspan>(<tspan class="str">"before_action"</tspan>, (imp) =&gt; {</text>
   <text x="64" y="491" class="code">    <tspan class="kw">if</tspan> (imp.update.op === <tspan class="str">"ready"</tspan> &amp;&amp; imp.update.action?.cmd?.<tspan class="fn">includes</tspan>(<tspan class="str">"rm -rf"</tspan>)) {</text>
   <text x="64" y="510" class="code">      <tspan class="kw">return</tspan> {</text>
   <text x="64" y="529" class="code">        <tspan class="prop">action</tspan>: <tspan class="str">"rewrite"</tspan>,</text>
@@ -234,7 +234,7 @@
   <text x="433" y="776" class="cmp-pi">pi: on("tool_call", async () =&gt; await confirm())</text>
   <text x="433" y="795" class="cmp-note-pi">Pauses between turns and waits on a confirmation dialog.</text>
   <line x1="433" y1="806" x2="767" y2="806" stroke="#30363d" stroke-width="1" />
-  <text x="433" y="825" class="cmp-y">duplex: on("action", () =&gt; ({ action: "rewrite" }))</text>
+  <text x="433" y="825" class="cmp-y">duplex: pi.on("before_action", () =&gt; ({ action: "rewrite" }))</text>
   <text x="433" y="845" class="cmp-note-dx">Sync-only (no <tspan class="imono">Promise</tspan>). Swaps <tspan class="imono">kind</tspan> and skips <tspan class="imono">execute</tspan>.</text>
 
   <!-- Comparison Card C: Turn Prompt vs Continuous Stream + Epoch -->

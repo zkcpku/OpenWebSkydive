@@ -5,6 +5,7 @@ import type {
   InputScope,
   PeekTabSummary,
   Point2D,
+  ToolReceiptPayload,
   VisionScalePreset,
 } from "@openskydive/protocol";
 
@@ -106,6 +107,7 @@ export type PanelToBgMessage =
       collapseSleep?: boolean;
       visionScale?: VisionScalePreset;
       followActiveTab?: boolean;
+      elapsedCreditMs?: number;
     }
   | {
       type: "bg.prewarmTab";
@@ -199,6 +201,10 @@ export type BgToPanelEvent =
       tabId: number | null;
       url?: string;
       message?: string;
+    }
+  | {
+      type: "panel.toolReceipt";
+      receipt: ToolReceiptPayload;
     }
   | {
       type: "panel.elementPicked";

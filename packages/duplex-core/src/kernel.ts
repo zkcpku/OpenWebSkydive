@@ -1,22 +1,56 @@
-import type {
-  CoreValveDecision,
-  DuplexCommandInfo,
-  DuplexCommandResult,
-  DuplexCommandSpec,
-  DuplexDeliverResult,
-  DuplexDeliveryMode,
-  DuplexEventBus,
-  DuplexFlagConflict,
-  DuplexFlagInfo,
-  DuplexFlagSpec,
-  DuplexFlagValue,
-  DuplexJournalEntry,
-  DuplexLifecycleSocketName,
-  DuplexQueueMode,
-  DuplexUIBindings,
-  DuplexUIFacade,
-  DuplexVerbConflict,
-  VerbExecutionMode,
+import {
+  TimelineLedger,
+  type TimelineLedgerOptions,
+} from "./timeline.js";
+import {
+  StaleExtensionContextError,
+  createLinkedExecutionSignal,
+  isSuppressedPerceptResult,
+  normalizeShortcutChord,
+  type BeforeActionDecision,
+  type CompactHookEvent,
+  type DuplexCommandInfo,
+  type DuplexCommandResult,
+  type DuplexCommandSpec,
+  type DuplexDeliverResult,
+  type DuplexDeliveryMode,
+  type DuplexEventBus,
+  type DuplexFlagConflict,
+  type DuplexFlagInfo,
+  type DuplexFlagSpec,
+  type DuplexFlagValue,
+  type DuplexHookName,
+  type DuplexJournalEntry,
+  type DuplexModelController,
+  type DuplexModelState,
+  type DuplexModelSwitchPatch,
+  type DuplexObserveChannel,
+  type DuplexObserveMap,
+  type DuplexPromptOptions,
+  type DuplexQueueMode,
+  type DuplexReasoningEffort,
+  type DuplexShortcutConflict,
+  type DuplexShortcutInfo,
+  type DuplexShortcutResult,
+  type DuplexShortcutSpec,
+  type DuplexUIBindings,
+  type DuplexUIFacade,
+  type DuplexUserInputDecision,
+  type DuplexUserInputEvent,
+  type DuplexVerbConflict,
+  type DuplexWatchHandle,
+  type DuplexWatchSnapshot,
+  type DuplexWidgetSpec,
+  type DuplexWildcardEvent,
+  type PerceptFilterResult,
+  type SessionLifecycleEvent,
+  type ToolReceiptStatus,
+  type ToolResultEvent,
+  type ToolResultPatch,
+  type VerbExecutionMode,
+  type VerbMaskDelta,
+  type VerbMaskRule,
+  type VerbTier,
 } from "./types.js";
 
 function nowMicros(): number {
@@ -25,52 +59,18 @@ function nowMicros(): number {
     : Date.now() * 1000;
 }
 
-export interface DuplexKernelEngineOptions {
-  ui?: DuplexUIBindings;
-  /** Optional CLI / runtime extension flags (`pi` `--flag` / `registerFlag` counterpart). */
-  flags?: Record<string, DuplexFlagValue>;
-  /** Optional JSONL-serialized custom journal entries loaded before extensions mount (`pi --continue` counterpart). */
-  initialEntriesJsonl?: string;
-  /** Queue drain policy for `followUp` items (`"one-at-a-time"` default). */
-  followUpMode?: DuplexQueueMode;
-  onTapError?: (channel: string, error: unknown, extensionName: string) => void;
-  onExtensionError?: (hook: string, error: unknown, extensionName: string) => void;
+function isPromiseLike(val: unknown): val is PromiseLike<unknown> {
+  return (
+    val !== null &&
+    (typeof val === "object" || typeof val === "function") &&
+    typeof (val as { then?: unknown }).then === "function"
+  );
 }
 
-export interface DuplexKernelStats {
-  epoch: number;
-  generation: number;
-  extensions: string[];
-  commands: string[];
-  flags: Record<string, DuplexFlagValue | undefined>;
-  flagConflicts: DuplexFlagConflict[];
-  activeVerbs: string[] | null;
-  valveCalls: number;
-  meanValveUs: number;
-  maxValveUs: number;
-  tapErrors: number;
-  extensionErrors: number;
-  errorsByExtension: Record<string, number>;
-  entryCount: number;
-  statuses: Record<string, string>;
-}
-
-export interface ExtensionSourceMeta {
-  name: string;
-}
-
-export type DuplexContextSource<TContext> = TContext | ((extensionName: string) => TContext);
-
-function resolveHookCtx<TContext>(
-  ctxOrFactory: DuplexContextSource<TContext>,
-  extensionName: string
-): TContext {
-  return typeof ctxOrFactory === "function"
-    ? (ctxOrFactory as (extensionName: string) => TContext)(extensionName)
-    : ctxOrFactory;
-}
-
-export function didActionDiscriminantChange(prevAction: unknown, nextAction: unknown): boolean {
+export function didActionDiscriminantChange(
+  prevAction: unknown,
+  nextAction: unknown
+): boolean {
   if (
     !prevAction ||
     typeof prevAction !== "object" ||
@@ -89,568 +89,301 @@ export function didActionDiscriminantChange(prevAction: unknown, nextAction: unk
   return false;
 }
 
-export interface KernelMountRegistry<
+export interface ExtensionSourceMeta {
+  name: string;
+  generation: number;
+  active: boolean;
+}
+
+export type DuplexContextSource<TContext> =
+  | TContext
+  | ((meta: ExtensionSourceMeta) => TContext);
+
+function resolveHookCtx<TContext>(
+  ctxOrFactory: DuplexContextSource<TContext>,
+  meta: ExtensionSourceMeta
+): TContext {
+  return typeof ctxOrFactory === "function"
+    ? (ctxOrFactory as (meta: ExtensionSourceMeta) => TContext)(meta)
+    : ctxOrFactory;
+}
+
+export interface RegisteredVerbMetadata {
+  verb: string;
+  aliases: string[];
+  tier: VerbTier;
+  capability?: string;
+  owner: ExtensionSourceMeta;
+}
+
+export interface DuplexKernelEngineOptions {
+  ui?: DuplexUIBindings;
+  modelController?: DuplexModelController;
+  initialModel?: DuplexModelState;
+  flags?: Record<string, DuplexFlagValue>;
+  initialEntriesJsonl?: string;
+  followUpMode?: DuplexQueueMode;
+  ledgerOptions?: TimelineLedgerOptions;
+  onObserverError?: (
+    channel: string,
+    error: unknown,
+    extensionName: string
+  ) => void;
+  onExtensionError?: (
+    hook: string,
+    error: unknown,
+    extensionName: string
+  ) => void;
+}
+
+export interface DuplexKernelStats {
+  epoch: number;
+  generation: number;
+  extensions: string[];
+  commands: string[];
+  shortcuts: string[];
+  shortcutConflicts: DuplexShortcutConflict[];
+  flags: Record<string, DuplexFlagValue | undefined>;
+  flagConflicts: DuplexFlagConflict[];
+  activeVerbs: string[] | null;
+  valveCalls: number;
+  meanValveUs: number;
+  maxValveUs: number;
+  tapErrors: number;
+  observerErrors: number;
+  extensionErrors: number;
+  errorsByExtension: Record<string, number>;
+  entryCount: number;
+  statuses: Record<string, string>;
+  widgets: Record<string, DuplexWidgetSpec>;
+  model: DuplexModelState;
+}
+
+export interface KernelExtensionMountRegistry<
   TPercept,
   TImpulse,
-  TCommand,
+  TAction,
+  TOutput,
   TPreempt,
-  TContext
+  TContext,
+  TOutboundPayload = unknown
 > {
-  meta: ExtensionSourceMeta;
+  readonly meta: ExtensionSourceMeta;
   setName: (name: string) => void;
-  on: (event: DuplexLifecycleSocketName, handler: (...args: any[]) => any) => void;
-  events: DuplexEventBus;
-  ui: DuplexUIFacade;
+  on: (event: DuplexHookName, handler: (...args: any[]) => any) => void;
+  observe: (
+    channelOrObserver: string | ((evt: any, ctx: TContext) => unknown),
+    maybeObserver?: (payload: any, ctx: TContext) => unknown
+  ) => void;
+  readonly events: DuplexEventBus;
+  readonly ui: DuplexUIFacade;
   appendEntry: <TData = unknown>(customType: string, data: TData) => DuplexJournalEntry<TData>;
   getEntries: <TData = unknown>(customType?: string) => DuplexJournalEntry<TData>[];
-  addFilter: (fn: (percept: TPercept, ctx: TContext) => TPercept | null | undefined) => void;
-  addValve: (fn: (impulse: TImpulse, ctx: TContext) => CoreValveDecision<TCommand>) => void;
-  addVerbResultMutator: (fn: (event: any, ctx: TContext) => any) => void;
-  addTap: (channel: string, fn: (payload: any, ctx: TContext) => void | Promise<void>) => void;
   addCommand: (name: string, spec: DuplexCommandSpec<TContext>) => void;
+  addShortcut: (shortcut: string, spec: DuplexShortcutSpec<TContext>) => void;
   addFlag: (name: string, spec: DuplexFlagSpec) => void;
   getFlag: (name: string) => DuplexFlagValue | undefined;
-  addPromptMutator: (fn: (prompt: string, ctx: TContext) => string) => void;
-  addModelPayloadMutator: (fn: (payload: any, ctx: TContext) => any) => void;
-  addCompactMutator: (fn: (info: any, ctx: TContext) => string | void | undefined) => void;
-  addPreemptListener: (fn: (evt: TPreempt, ctx: TContext) => void) => void;
-  addDisposeCleanup: (fn: () => void) => void;
+  setVerbMask: (rule: VerbMaskRule | null) => VerbMaskDelta;
+}
+
+interface ActiveWatcher {
+  buffering: boolean;
+  buffer: DuplexWildcardEvent<any, any, any, any, any>[];
+  listener: ((evt: DuplexWildcardEvent<any, any, any, any, any>) => void) | null;
 }
 
 /**
- * Shared Full-Duplex Extension, Verb-Registry, Quiescence & Fencing Microkernel (`DuplexKernelEngine`).
+ * Shared Full-Duplex Extension, Composable VerbMask, Quiescence & Fencing Microkernel (`DuplexKernelEngine`).
  *
- * Powers both the domain-agnostic `DuplexBus<TPercept, TAction>` in `@openskydive/duplex-core`
- * and the browser-specialized `DuplexAgent` in `@openskydive/protocol` — eliminating duplicated
- * verb conflict precedence, sequential execution queues, and follow-up quiescence scheduling.
+ * Implements `pi` (`ExtensionRunner` + `harness-v2`) principles adapted for 60fps real-time streams:
+ *   1. Two-phase declarative extension mounting (`mountExtension` + `mountExtensionAsync`) with zero fake `stagingBus`.
+ *   2. Per-extension isolated `state` maps + `assertActive()` stale-closure poisoning on `/reload`.
+ *   3. Three-Plane hook separation:
+ *      - Plane A: Sync `< 0.1 ms` `percept` / Fail-Closed `before_action` / `transform_outbound` / `prompt`
+ *      - Plane B: Semantic reducers `session_start` / field-patched `tool_result` / `before_compact` / `preempt` / `await`-safe LIFO `session_shutdown`
+ *      - Plane C: Detached post-commit `observe(...)` + gapless `watch()`
+ *   4. Composable Scoped `VerbMask` (`pinned` ∪ (`⋂ allowOnly` ∩ (`standard` ∪ `⋃ unmaskDeferred`))) with delta tracking.
  */
 export class DuplexKernelEngine<
   TPercept,
   TImpulse,
-  TCommand,
-  TTapMap extends Record<string, any>,
+  TAction,
+  TOutput,
   TPreempt,
-  TContext
+  TContext,
+  TOutboundPayload = unknown,
+  TPreview = unknown
 > {
   private currentEpoch = 1;
   private currentGeneration = 1;
-  readonly state = new Map<string, unknown>();
+  readonly sharedState = new Map<string, unknown>();
+  readonly ledger: TimelineLedger;
   readonly events: DuplexEventBus;
 
+  private readonly extensionStates = new Map<string, Map<string, unknown>>();
   private readonly eventMap = new Map<
     string,
     Set<{ meta?: ExtensionSourceMeta; fn: (payload: any) => void }>
   >();
   private extensionEventCleanups: Array<() => void> = [];
   private extensionMetas: ExtensionSourceMeta[] = [];
-  private activeVerbSet: Set<string> | null = null;
-  private filters: Array<{
+
+  // Hook & observer tables
+  private perceptFilters: Array<{
     meta: ExtensionSourceMeta;
-    fn: (percept: TPercept, ctx: TContext) => TPercept | null | undefined;
+    fn: (percept: TPercept, ctx: TContext) => PerceptFilterResult<TPercept>;
   }> = [];
-  private valves: Array<{
+  private userInputRouters: Array<{
     meta: ExtensionSourceMeta;
-    fn: (impulse: TImpulse, ctx: TContext) => CoreValveDecision<TCommand>;
+    fn: (evt: DuplexUserInputEvent, ctx: TContext) => DuplexUserInputDecision;
   }> = [];
-  private verbResultMutators: Array<{
+  private beforeActionValves: Array<{
     meta: ExtensionSourceMeta;
-    fn: (event: any, ctx: TContext) => any;
+    fn: (impulse: TImpulse, ctx: TContext) => BeforeActionDecision<TAction>;
   }> = [];
-  private taps: Array<{
+  private outboundTransformers: Array<{
     meta: ExtensionSourceMeta;
-    channel: string;
-    fn: (payload: any, ctx: TContext) => void | Promise<void>;
-  }> = [];
-  private commandList: Array<{
-    baseName: string;
-    meta: ExtensionSourceMeta;
-    description?: string;
-    handler: (args: string, ctx: TContext) => string | void | Promise<string | void>;
-  }> = [];
-  private flagSpecs = new Map<
-    string,
-    { meta: ExtensionSourceMeta; spec: DuplexFlagSpec }
-  >();
-  private flagValues = new Map<string, DuplexFlagValue>();
-  private flagConflictList: Array<{
-    flag: string;
-    winner: ExtensionSourceMeta;
-    ignored: ExtensionSourceMeta;
+    fn: (
+      payload: TOutboundPayload,
+      ctx: TContext
+    ) => TOutboundPayload | null | void | undefined;
   }> = [];
   private promptMutators: Array<{
     meta: ExtensionSourceMeta;
-    fn: (prompt: string, ctx: TContext) => string;
+    fn: (prompt: string, ctx: TContext) => string | void | undefined;
   }> = [];
-  private modelPayloadMutators: Array<{
+  private sessionStartHandlers: Array<{
     meta: ExtensionSourceMeta;
-    fn: (payload: any, ctx: TContext) => any;
+    fn: (evt: SessionLifecycleEvent, ctx: TContext) => void | Promise<void>;
   }> = [];
-  private compactMutators: Array<{
+  private toolResultReducers: Array<{
     meta: ExtensionSourceMeta;
-    fn: (info: any, ctx: TContext) => string | void | undefined;
+    fn: (evt: ToolResultEvent<TOutput>, ctx: TContext) => ToolResultPatch<TOutput>;
+  }> = [];
+  private compactReducers: Array<{
+    meta: ExtensionSourceMeta;
+    fn: (evt: CompactHookEvent, ctx: TContext) => string | void | undefined;
   }> = [];
   private preemptListeners: Array<{
     meta: ExtensionSourceMeta;
     fn: (evt: TPreempt, ctx: TContext) => void;
   }> = [];
-  private disposeCleanups: Array<{
+  private shutdownHandlers: Array<{
     meta: ExtensionSourceMeta;
-    fn: () => void;
+    fn: (evt: SessionLifecycleEvent, ctx: TContext) => void | Promise<void>;
+  }> = [];
+  private observers: Array<{
+    meta: ExtensionSourceMeta;
+    channel: string;
+    fn: (payload: any, ctx: TContext) => unknown;
   }> = [];
 
-  // Shared Verb Conflict & Sequential Execution Registry (single source of truth for DuplexBus + DuplexAgent)
-  private verbOwners = new Map<string, ExtensionSourceMeta>();
-  private verbConflictList: Array<{
-    verb: string;
-    winner: ExtensionSourceMeta;
-    ignored: ExtensionSourceMeta;
+  private commandList: Array<{
+    baseName: string;
+    effectiveName: string;
+    meta: ExtensionSourceMeta;
+    description?: string;
+    handler: (args: string, ctx: TContext) => string | void | Promise<string | void>;
   }> = [];
-  private verbSequentialTails = new Map<string, Promise<void>>();
 
-  // Shared Stream Phase, In-Flight Effect Counter & Quiescent Follow-Up Scheduler
-  public streamActive = false;
-  public awaitingTurn = false;
-  private activeEffects = 0;
-  private drainingFollowUps = false;
-  private followUpItems: Array<{ percept: TPercept; generation: number }> = [];
-  public followUpMode: DuplexQueueMode;
+  private shortcutSpecs = new Map<
+    string,
+    { meta: ExtensionSourceMeta; spec: DuplexShortcutSpec<TContext> }
+  >();
+  private shortcutConflictList: DuplexShortcutConflict[] = [];
 
-  private journalEntries: DuplexJournalEntry<any>[] = [];
-  private entrySeq = 0;
-  private statusMap = new Map<string, string>();
-  private uiBindings: DuplexUIBindings;
-  private readonly errorsByExt = new Map<string, number>();
+  private flagSpecs = new Map<
+    string,
+    { meta: ExtensionSourceMeta; spec: DuplexFlagSpec }
+  >();
+  private flagValues = new Map<string, DuplexFlagValue>();
+  private flagConflictList: DuplexFlagConflict[] = [];
 
+  // Verb & Composable VerbMask registries
+  private verbTokenOwners = new Map<string, ExtensionSourceMeta>();
+  private verbConflictList: DuplexVerbConflict[] = [];
+  private registeredVerbs = new Map<string, RegisteredVerbMetadata>();
+  private disabledCapabilities = new Set<string>();
+  private scopedVerbMasks = new Map<string, VerbMaskRule>();
+  private cachedEffectiveVerbs: Set<string> | null = null;
+
+  // Live watch subscribers (`pi` `lane.watch()` parity)
+  private readonly watchers = new Set<ActiveWatcher>();
+
+  // Quiescence & sequential verb fibers
+  private streamingActive = false;
+  private awaitingTurnCompletion = false;
+  private activeEffectCount = 0;
+  private activeDeliveryMode: DuplexDeliveryMode = "co-speech";
+  private followUpQueueMode: DuplexQueueMode = "one-at-a-time";
+  private followUpItems: TPercept[] = [];
+  private readonly sequentialChains = new Map<string, Promise<void>>();
+
+  // Abort controllers for zero-latency cancellation
+  private epochAbort = new AbortController();
+  private generationAbort = new AbortController();
+
+  // UI, model & telemetry metrics
+  private uiBindings: DuplexUIBindings = {};
+  private modelController?: DuplexModelController;
+  private fallbackModelState: DuplexModelState = { provider: "mock" };
+  private readonly statusPills = new Map<string, string>();
+  private readonly widgetCards = new Map<string, DuplexWidgetSpec>();
   private valveCalls = 0;
   private totalValveUs = 0;
   private maxValveUs = 0;
-  private tapErrors = 0;
+  private observerErrors = 0;
   private extensionErrors = 0;
-  private scopeAbortController = new AbortController();
+  private readonly errorsByExtension = new Map<string, number>();
+
   private readonly opts: DuplexKernelEngineOptions;
 
   constructor(opts: DuplexKernelEngineOptions = {}) {
     this.opts = opts;
-    this.uiBindings = opts.ui ?? {};
-    this.followUpMode = opts.followUpMode ?? "one-at-a-time";
+    this.ledger = new TimelineLedger(opts.ledgerOptions);
+    if (opts.ui) this.uiBindings = { ...opts.ui };
+    if (opts.modelController) this.modelController = opts.modelController;
+    if (opts.initialModel) this.fallbackModelState = { ...opts.initialModel };
+    if (opts.followUpMode) this.followUpQueueMode = opts.followUpMode;
     if (opts.flags) {
-      this.setFlags(opts.flags);
+      for (const [k, v] of Object.entries(opts.flags)) {
+        this.setFlag(k, v);
+      }
     }
+    if (opts.initialEntriesJsonl) {
+      this.ledger.importEntriesJsonl(opts.initialEntriesJsonl);
+    }
+
     this.events = {
-      on: (event, handler) => this.subscribeEvent(event, handler),
+      on: (event, handler) => {
+        let set = this.eventMap.get(event);
+        if (!set) {
+          set = new Set();
+          this.eventMap.set(event, set);
+        }
+        const entry = { fn: handler as (payload: any) => void };
+        set.add(entry);
+        return () => {
+          set?.delete(entry);
+        };
+      },
       emit: (event, payload) => {
         const set = this.eventMap.get(event);
         if (!set) return;
-        for (const entry of [...set]) {
+        for (const item of [...set]) {
           try {
-            entry.fn(payload);
+            item.fn(payload);
           } catch (err) {
-            this.recordExtensionError(entry.meta?.name ?? "event_bus", `events:${event}`, err);
+            this.recordExtensionError(
+              `events:${event}`,
+              err,
+              item.meta?.name ?? "event-bus"
+            );
           }
         }
       },
     };
-    if (opts.initialEntriesJsonl?.trim()) {
-      this.importEntriesJsonl(opts.initialEntriesJsonl);
-    }
   }
-
-  private subscribeEvent(
-    event: string,
-    handler: (payload: any) => void,
-    meta?: ExtensionSourceMeta
-  ): () => void {
-    let set = this.eventMap.get(event);
-    if (!set) {
-      set = new Set();
-      this.eventMap.set(event, set);
-    }
-    const item = { meta, fn: handler };
-    set.add(item);
-    return () => {
-      set?.delete(item);
-    };
-  }
-
-  private recordExtensionError(extName: string, hook: string, err: unknown): void {
-    this.extensionErrors += 1;
-    this.errorsByExt.set(extName, (this.errorsByExt.get(extName) ?? 0) + 1);
-    this.opts.onExtensionError?.(hook, err, extName);
-  }
-
-  // ── Shared Verb Ownership, Conflict Precedence & Sequential Execution ────
-
-  claimVerb(
-    verb: string,
-    aliases: readonly string[] | undefined,
-    owner: ExtensionSourceMeta,
-    isRuntimeUpdate: boolean
-  ): { accepted: boolean; key: string; acceptedAliases: string[] } {
-    const key = verb.trim().toLowerCase();
-    if (!key || /\s/.test(key)) {
-      throw new Error(`Invalid Duplex DSL verb "${verb}": verb must be a single token.`);
-    }
-    const existingOwner = this.verbOwners.get(key);
-    if (!isRuntimeUpdate && existingOwner && existingOwner !== owner) {
-      this.verbConflictList.push({ verb: key, winner: existingOwner, ignored: owner });
-      return { accepted: false, key, acceptedAliases: [] };
-    }
-    const acceptedAliases: string[] = [];
-    if (aliases) {
-      for (const rawAlias of aliases) {
-        const cleanAlias = rawAlias.trim().toLowerCase();
-        if (!cleanAlias || /\s/.test(cleanAlias) || cleanAlias === key) continue;
-        const aliasOwner = this.verbOwners.get(cleanAlias);
-        if (!isRuntimeUpdate && aliasOwner && aliasOwner !== owner) {
-          this.verbConflictList.push({ verb: cleanAlias, winner: aliasOwner, ignored: owner });
-          continue;
-        }
-        this.verbOwners.set(cleanAlias, owner);
-        acceptedAliases.push(rawAlias.trim());
-      }
-    }
-    this.verbOwners.set(key, owner);
-    return { accepted: true, key, acceptedAliases };
-  }
-
-  getVerbOwnerName(verb: string): string {
-    return this.verbOwners.get(verb.trim().toLowerCase())?.name ?? "runtime";
-  }
-
-  getVerbConflicts(): DuplexVerbConflict[] {
-    return this.verbConflictList.map((c) => ({
-      verb: c.verb,
-      winner: c.winner.name,
-      ignored: c.ignored.name,
-    }));
-  }
-
-  get inFlightCount(): number {
-    return this.activeEffects;
-  }
-
-  beginEffect(): void {
-    this.activeEffects += 1;
-  }
-
-  endEffect(): void {
-    this.activeEffects = Math.max(0, this.activeEffects - 1);
-  }
-
-  scheduleVerbEffect(
-    verb: string,
-    mode: VerbExecutionMode | undefined,
-    runTask: () => Promise<void>
-  ): void {
-    this.beginEffect();
-    if (mode === "sequential") {
-      const verbKey = verb.trim().toLowerCase();
-      const prev = this.verbSequentialTails.get(verbKey) ?? Promise.resolve();
-      const next = prev.then(runTask, runTask);
-      this.verbSequentialTails.set(verbKey, next);
-    } else {
-      queueMicrotask(runTask);
-    }
-  }
-
-  // ── Shared Quiescence & Intent Delivery Scheduler (`coSpeak` / `steer` / `followUp`) ──
-
-  isQuiescent(hasPendingParserLine: boolean): boolean {
-    return (
-      !this.streamActive &&
-      !this.awaitingTurn &&
-      !hasPendingParserLine &&
-      this.activeEffects === 0
-    );
-  }
-
-  get followUpQueueLength(): number {
-    return this.followUpItems.length;
-  }
-
-  clearFollowUps(): TPercept[] {
-    const items = this.followUpItems.map((q) => q.percept);
-    this.followUpItems = [];
-    return items;
-  }
-
-  drainFollowUps(
-    isIdleFn: () => boolean,
-    ingestFn: (percept: TPercept, mode: DuplexDeliveryMode) => { accepted: boolean; percept: TPercept | null },
-    onDrained?: (percept: TPercept, epoch: number) => void
-  ): void {
-    if (this.drainingFollowUps || !isIdleFn() || this.followUpItems.length === 0) {
-      return;
-    }
-    this.drainingFollowUps = true;
-    try {
-      while (isIdleFn() && this.followUpItems.length > 0) {
-        const next = this.followUpItems.shift()!;
-        const res = ingestFn(next.percept, "follow-up");
-        if (res.accepted && res.percept !== null) {
-          onDrained?.(res.percept, this.currentEpoch);
-        }
-        if (this.followUpMode === "one-at-a-time") {
-          break;
-        }
-      }
-    } finally {
-      this.drainingFollowUps = false;
-    }
-  }
-
-  deliverIntent(
-    percept: TPercept,
-    opts: {
-      mode?: DuplexDeliveryMode;
-      reason?: string;
-      preserveFollowUps?: boolean;
-      isIdleFn: () => boolean;
-      preemptFn: (reason: string, preserveFollowUps?: boolean) => { discardedFollowUps?: TPercept[] };
-      ingestFn: (
-        percept: TPercept,
-        mode: DuplexDeliveryMode
-      ) => { accepted: boolean; percept: TPercept | null; droppedBy?: string };
-      onCoSpeak?: (percept: TPercept, epoch: number) => void;
-      onSteer?: (percept: TPercept, epoch: number) => void;
-      onFollowUp?: (percept: TPercept, epoch: number) => void;
-    }
-  ): DuplexDeliverResult<TPercept> {
-    const mode = opts.mode ?? "co-speech";
-    if (mode === "interrupt") {
-      const preemptEvt = opts.preemptFn(opts.reason ?? "steer", opts.preserveFollowUps);
-      const res = opts.ingestFn(percept, "interrupt");
-      if (res.accepted && res.percept !== null) {
-        opts.onSteer?.(res.percept, this.currentEpoch);
-        if (opts.preserveFollowUps) {
-          this.awaitingTurn = true;
-        }
-      } else if (opts.preserveFollowUps) {
-        this.followUpItems = [];
-      }
-      return {
-        mode,
-        accepted: res.accepted,
-        queued: false,
-        percept: res.percept,
-        epoch: this.currentEpoch,
-        droppedBy: res.droppedBy,
-        discardedFollowUps: preemptEvt.discardedFollowUps,
-      };
-    }
-    if (mode === "follow-up") {
-      if (opts.isIdleFn() && this.followUpItems.length === 0) {
-        const res = opts.ingestFn(percept, "follow-up");
-        if (res.accepted && res.percept !== null) {
-          opts.onFollowUp?.(res.percept, this.currentEpoch);
-        }
-        return {
-          mode,
-          accepted: res.accepted,
-          queued: false,
-          percept: res.percept,
-          epoch: this.currentEpoch,
-          droppedBy: res.droppedBy,
-        };
-      }
-      this.followUpItems.push({ percept, generation: this.currentGeneration });
-      return {
-        mode,
-        accepted: true,
-        queued: true,
-        percept,
-        epoch: this.currentEpoch,
-      };
-    }
-    const res = opts.ingestFn(percept, "co-speech");
-    if (res.accepted && res.percept !== null) {
-      opts.onCoSpeak?.(res.percept, this.currentEpoch);
-    }
-    return {
-      mode: "co-speech",
-      accepted: res.accepted,
-      queued: false,
-      percept: res.percept,
-      epoch: this.currentEpoch,
-      droppedBy: res.droppedBy,
-    };
-  }
-
-  // ── UI, Flags & Event-Sourced Journal ─────────────────────────────────────
-
-  setUIBindings(ui: DuplexUIBindings): void {
-    this.uiBindings = ui;
-  }
-
-  private normalizeFlagName(name: string): string {
-    return name.trim().replace(/^-+/, "").toLowerCase();
-  }
-
-  setFlag(name: string, value: DuplexFlagValue | undefined): void {
-    const clean = this.normalizeFlagName(name);
-    if (!clean || /\s/.test(clean)) {
-      throw new Error(`Invalid Duplex flag "${name}": flag name must be a single token.`);
-    }
-    if (value === undefined) {
-      this.flagValues.delete(clean);
-    } else {
-      this.flagValues.set(clean, value);
-    }
-  }
-
-  setFlags(flags: Record<string, DuplexFlagValue>): void {
-    for (const [k, v] of Object.entries(flags)) {
-      const clean = this.normalizeFlagName(k);
-      if (clean && !/\s/.test(clean) && (typeof v === "boolean" || typeof v === "string")) {
-        this.flagValues.set(clean, v);
-      }
-    }
-  }
-
-  getFlag(name: string): DuplexFlagValue | undefined {
-    const clean = this.normalizeFlagName(name);
-    if (!clean) return undefined;
-    const registered = this.flagSpecs.get(clean);
-    if (this.flagValues.has(clean)) {
-      const raw = this.flagValues.get(clean)!;
-      if (registered?.spec.type === "boolean" && typeof raw === "string") {
-        const lower = raw.trim().toLowerCase();
-        if (lower === "true" || lower === "1") return true;
-        if (lower === "false" || lower === "0") return false;
-      }
-      return raw;
-    }
-    return registered?.spec.default;
-  }
-
-  getFlags(): DuplexFlagInfo[] {
-    const out: DuplexFlagInfo[] = [];
-    for (const [name, entry] of this.flagSpecs.entries()) {
-      out.push({
-        name,
-        type: entry.spec.type,
-        description: entry.spec.description,
-        default: entry.spec.default,
-        value: this.getFlag(name),
-        extension: entry.meta.name,
-      });
-    }
-    return out;
-  }
-
-  get hasUI(): boolean {
-    if (typeof this.uiBindings.hasUI === "boolean") return this.uiBindings.hasUI;
-    return Boolean(this.uiBindings.notify || this.uiBindings.onStatusChange);
-  }
-
-  createUIFacade(
-    sourceName = "runtime",
-    boundGeneration = this.currentGeneration
-  ): DuplexUIFacade {
-    const self = this;
-    return {
-      get hasUI() {
-        return self.hasUI;
-      },
-      notify: (message, level = "info") => {
-        if (boundGeneration !== self.currentGeneration) return;
-        try {
-          self.uiBindings.notify?.(message, level, sourceName);
-        } catch (err) {
-          self.recordExtensionError(sourceName, "ui.notify", err);
-        }
-      },
-      setStatus: (key, text) => {
-        if (boundGeneration !== self.currentGeneration) return;
-        const cleanKey = key.trim();
-        if (!cleanKey) return;
-        if (text === undefined || text === "") {
-          self.statusMap.delete(cleanKey);
-        } else {
-          self.statusMap.set(cleanKey, text);
-        }
-        try {
-          self.uiBindings.onStatusChange?.(self.getStatuses());
-        } catch (err) {
-          self.recordExtensionError(sourceName, "ui.setStatus", err);
-        }
-      },
-      getStatuses: () => self.getStatuses(),
-    };
-  }
-
-  getStatuses(): Record<string, string> {
-    const out: Record<string, string> = {};
-    for (const [k, v] of this.statusMap.entries()) out[k] = v;
-    return out;
-  }
-
-  appendEntry<TData = unknown>(
-    customType: string,
-    data: TData,
-    extensionName = "runtime"
-  ): DuplexJournalEntry<TData> {
-    const cleanType = customType.trim();
-    if (!cleanType) {
-      throw new Error("Duplex appendEntry requires a non-empty customType.");
-    }
-    const entry: DuplexJournalEntry<TData> = {
-      id: `entry_${++this.entrySeq}`,
-      customType: cleanType,
-      data,
-      extension: extensionName,
-      epoch: this.currentEpoch,
-      generation: this.currentGeneration,
-      ts: Date.now(),
-    };
-    this.journalEntries.push(entry);
-    this.events.emit("journal:appended", entry);
-    return entry;
-  }
-
-  getEntries<TData = unknown>(customType?: string): DuplexJournalEntry<TData>[] {
-    const filterType = customType?.trim();
-    const matched = filterType
-      ? this.journalEntries.filter((e) => e.customType === filterType)
-      : this.journalEntries;
-    return matched.map((e) => ({ ...e }));
-  }
-
-  exportEntriesJsonl(): string {
-    return this.journalEntries.map((e) => JSON.stringify(e)).join("\n");
-  }
-
-  importEntriesJsonl(jsonl: string): number {
-    let imported = 0;
-    for (const rawLine of jsonl.split(/\r?\n/)) {
-      const trimmed = rawLine.trim();
-      if (!trimmed) continue;
-      const parsed = JSON.parse(trimmed) as DuplexJournalEntry<any>;
-      if (parsed && typeof parsed.customType === "string" && parsed.customType.trim()) {
-        this.entrySeq += 1;
-        if (typeof parsed.id === "string" && parsed.id.startsWith("entry_")) {
-          const idNum = Number(parsed.id.slice(6));
-          if (Number.isFinite(idNum) && idNum > this.entrySeq) {
-            this.entrySeq = idNum;
-          }
-        }
-        this.journalEntries.push({
-          id: parsed.id || `entry_${this.entrySeq}`,
-          customType: parsed.customType.trim(),
-          data: parsed.data,
-          extension: parsed.extension || "restored",
-          epoch: typeof parsed.epoch === "number" ? parsed.epoch : this.currentEpoch,
-          generation:
-            typeof parsed.generation === "number" ? parsed.generation : this.currentGeneration,
-          ts: typeof parsed.ts === "number" ? parsed.ts : Date.now(),
-        });
-        imported += 1;
-      }
-    }
-    return imported;
-  }
-
-  // ── Epoch & Generation Monotonic Fencing ──────────────────────────────────
 
   get epoch(): number {
     return this.currentEpoch;
@@ -660,535 +393,1776 @@ export class DuplexKernelEngine<
     return this.currentGeneration;
   }
 
-  get scopeSignal(): AbortSignal {
-    return this.scopeAbortController.signal;
+  get epochSignal(): AbortSignal {
+    return this.epochAbort.signal;
   }
 
-  advanceEpoch(
-    reason = "epoch_preempted",
-    opts?: { preserveFollowUps?: boolean }
-  ): { previousEpoch: number; epoch: number; discardedFollowUps: TPercept[] } {
-    this.streamActive = false;
-    this.awaitingTurn = false;
-    const discardedFollowUps = opts?.preserveFollowUps ? [] : this.clearFollowUps();
-    const previousEpoch = this.currentEpoch;
-    this.currentEpoch += 1;
-    this.scopeAbortController.abort(reason);
-    this.scopeAbortController = new AbortController();
-    return { previousEpoch, epoch: this.currentEpoch, discardedFollowUps };
+  get generationSignal(): AbortSignal {
+    return this.generationAbort.signal;
   }
 
-  setActiveVerbs(verbs: readonly string[] | null): void {
-    if (verbs === null) {
-      this.activeVerbSet = null;
-    } else {
-      const next = new Set<string>();
-      for (const v of verbs) {
-        const clean = v.trim().toLowerCase();
-        if (clean) next.add(clean);
-      }
-      this.activeVerbSet = next;
+  get deliveryMode(): DuplexDeliveryMode {
+    return this.activeDeliveryMode;
+  }
+
+  set deliveryMode(mode: DuplexDeliveryMode) {
+    this.activeDeliveryMode = mode;
+  }
+
+  get followUpMode(): DuplexQueueMode {
+    return this.followUpQueueMode;
+  }
+
+  set followUpMode(mode: DuplexQueueMode) {
+    this.followUpQueueMode = mode;
+  }
+
+  get inFlightEffects(): number {
+    return this.activeEffectCount;
+  }
+
+  get followUpQueuedCount(): number {
+    return this.followUpItems.length;
+  }
+
+  assertExtensionActive(meta: ExtensionSourceMeta): void {
+    if (!meta.active || meta.generation !== this.currentGeneration) {
+      throw new StaleExtensionContextError(
+        meta.name,
+        meta.generation,
+        this.currentGeneration
+      );
     }
-    this.events.emit("verbs:active_changed", this.getActiveVerbs());
+  }
+
+  getExtensionState(extensionName: string): Map<string, unknown> {
+    let map = this.extensionStates.get(extensionName);
+    if (!map) {
+      map = new Map<string, unknown>();
+      this.extensionStates.set(extensionName, map);
+    }
+    return map;
+  }
+
+  isQuiescent(hasPendingParserLine = false): boolean {
+    return (
+      !this.streamingActive &&
+      !this.awaitingTurnCompletion &&
+      !hasPendingParserLine &&
+      this.activeEffectCount === 0
+    );
+  }
+
+  beginStreaming(): void {
+    this.streamingActive = true;
+  }
+
+  endStreaming(): void {
+    this.streamingActive = false;
+  }
+
+  markTurnDispatched(): void {
+    this.awaitingTurnCompletion = true;
+  }
+
+  markTurnCompleted(): void {
+    this.awaitingTurnCompletion = false;
+  }
+
+  beginEffect(): void {
+    this.activeEffectCount += 1;
+  }
+
+  endEffect(): void {
+    this.activeEffectCount = Math.max(0, this.activeEffectCount - 1);
+  }
+
+  enqueueFollowUp(percept: TPercept): void {
+    this.followUpItems.push(percept);
+  }
+
+  drainFollowUps(hasPendingParserLine = false): TPercept[] {
+    if (this.followUpItems.length === 0 || !this.isQuiescent(hasPendingParserLine)) {
+      return [];
+    }
+    if (this.followUpQueueMode === "all") {
+      return this.followUpItems.splice(0, this.followUpItems.length);
+    }
+    const next = this.followUpItems.shift();
+    return next !== undefined ? [next] : [];
+  }
+
+  setUIBindings(ui: DuplexUIBindings): void {
+    this.uiBindings = { ...ui };
+  }
+
+  setModelController(controller: DuplexModelController | undefined): void {
+    this.modelController = controller;
+  }
+
+  getModelState(): DuplexModelState {
+    if (this.modelController) {
+      return { ...this.modelController.getModelState() };
+    }
+    return { ...this.fallbackModelState };
+  }
+
+  async setModel(
+    patch: DuplexModelSwitchPatch,
+    extensionName: string,
+    ctxSource: DuplexContextSource<TContext>
+  ): Promise<DuplexModelState> {
+    const previous = this.getModelState();
+    let current: DuplexModelState;
+    if (this.modelController) {
+      current = await this.modelController.setModel(patch, extensionName);
+    } else {
+      this.fallbackModelState = {
+        ...this.fallbackModelState,
+        ...(patch.provider !== undefined ? { provider: patch.provider } : {}),
+        ...(patch.model !== undefined ? { model: patch.model } : {}),
+        ...(patch.endpoint !== undefined ? { endpoint: patch.endpoint } : {}),
+        ...(patch.reasoningEffort !== undefined
+          ? { reasoningEffort: patch.reasoningEffort }
+          : {}),
+      };
+      current = { ...this.fallbackModelState };
+    }
+    this.events.emit("model:switched", {
+      previous,
+      current,
+      reason: patch.reason,
+      extension: extensionName,
+    });
+    this.emitObservation(
+      "model_switched",
+      {
+        previous,
+        current,
+        reason: patch.reason,
+        extension: extensionName,
+      },
+      ctxSource
+    );
+    return current;
+  }
+
+  async setReasoningEffort(
+    effort: DuplexReasoningEffort,
+    extensionName: string,
+    ctxSource: DuplexContextSource<TContext>
+  ): Promise<DuplexModelState> {
+    if (this.modelController?.setReasoningEffort) {
+      const previous = this.getModelState();
+      const current = await this.modelController.setReasoningEffort(effort, extensionName);
+      this.events.emit("model:switched", {
+        previous,
+        current,
+        reason: `reasoningEffort=${effort}`,
+        extension: extensionName,
+      });
+      this.emitObservation(
+        "model_switched",
+        {
+          previous,
+          current,
+          reason: `reasoningEffort=${effort}`,
+          extension: extensionName,
+        },
+        ctxSource
+      );
+      return current;
+    }
+    return this.setModel(
+      { reasoningEffort: effort, reason: `reasoningEffort=${effort}` },
+      extensionName,
+      ctxSource
+    );
+  }
+
+  private wrapUiPrompt<T>(
+    run: (effectiveOpts?: DuplexPromptOptions) => Promise<T>,
+    fallbackValue: T,
+    opts?: DuplexPromptOptions
+  ): Promise<T> {
+    const linkedSignals: AbortSignal[] = [this.generationSignal];
+    if (opts?.signal) linkedSignals.push(opts.signal);
+    const { signal, cleanup } = createLinkedExecutionSignal(linkedSignals);
+    if (signal.aborted) {
+      cleanup();
+      return Promise.resolve(fallbackValue);
+    }
+
+    return new Promise<T>((resolve) => {
+      let done = false;
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      const finish = (val: T) => {
+        if (done) return;
+        done = true;
+        if (timer !== undefined) clearTimeout(timer);
+        signal.removeEventListener("abort", onAbort);
+        cleanup();
+        resolve(val);
+      };
+      const onAbort = () => finish(fallbackValue);
+      signal.addEventListener("abort", onAbort, { once: true });
+      if (opts?.timeoutMs && opts.timeoutMs > 0) {
+        timer = setTimeout(() => finish(fallbackValue), opts.timeoutMs);
+      }
+      run({ ...opts, signal }).then(finish, () => finish(fallbackValue));
+    });
+  }
+
+  createUIFacade(extensionName: string, guard?: () => void): DuplexUIFacade {
+    const engine = this;
+    return {
+      get hasUI() {
+        return Boolean(engine.uiBindings.hasUI);
+      },
+      notify: (message, level = "info") => {
+        guard?.();
+        engine.uiBindings.notify?.(message, level, extensionName);
+      },
+      setStatus: (key, text) => {
+        guard?.();
+        const cleanKey = key.trim();
+        if (!cleanKey) return;
+        if (text === undefined || text === "") {
+          engine.statusPills.delete(cleanKey);
+          engine.uiBindings.setStatus?.(cleanKey, undefined, extensionName);
+        } else {
+          engine.statusPills.set(cleanKey, text);
+          engine.uiBindings.setStatus?.(cleanKey, text, extensionName);
+        }
+      },
+      getStatuses: () => Object.fromEntries(engine.statusPills.entries()),
+      setWidget: (key, widget) => {
+        guard?.();
+        const cleanKey = key.trim();
+        if (!cleanKey) return;
+        if (!widget) {
+          engine.widgetCards.delete(cleanKey);
+          engine.uiBindings.setWidget?.(cleanKey, undefined, extensionName);
+        } else {
+          const stamped: DuplexWidgetSpec = { ...widget, extension: extensionName };
+          engine.widgetCards.set(cleanKey, stamped);
+          engine.uiBindings.setWidget?.(cleanKey, stamped, extensionName);
+        }
+      },
+      getWidgets: () => Object.fromEntries(engine.widgetCards.entries()),
+      select: (title, options, opts) => {
+        guard?.();
+        if (!engine.uiBindings.select) return Promise.resolve(undefined);
+        return engine.wrapUiPrompt(
+          (eff) => engine.uiBindings.select!(title, options, eff, extensionName),
+          undefined,
+          opts
+        );
+      },
+      input: (title, placeholderOrOpts, maybeOpts) => {
+        guard?.();
+        const opts: DuplexPromptOptions | undefined =
+          typeof placeholderOrOpts === "string"
+            ? { ...maybeOpts, placeholder: placeholderOrOpts }
+            : placeholderOrOpts;
+        if (!engine.uiBindings.input) return Promise.resolve(opts?.defaultValue);
+        return engine.wrapUiPrompt(
+          (eff) => engine.uiBindings.input!(title, eff, extensionName),
+          undefined,
+          opts
+        );
+      },
+      confirm: (title, messageOrOpts, maybeOpts) => {
+        guard?.();
+        const opts: DuplexPromptOptions | undefined =
+          typeof messageOrOpts === "string"
+            ? { ...maybeOpts, message: messageOrOpts }
+            : messageOrOpts;
+        if (!engine.uiBindings.confirm) return Promise.resolve(false);
+        return engine.wrapUiPrompt(
+          (eff) => engine.uiBindings.confirm!(title, eff, extensionName),
+          false,
+          opts
+        );
+      },
+    };
+  }
+
+  get hasUI(): boolean {
+    return Boolean(this.uiBindings.hasUI);
+  }
+
+  getWidgets(): Record<string, DuplexWidgetSpec> {
+    return Object.fromEntries(this.widgetCards.entries());
+  }
+
+  // --- Flags ---
+
+  registerExtensionFlag(
+    name: string,
+    spec: DuplexFlagSpec,
+    meta: ExtensionSourceMeta
+  ): void {
+    const clean = name.trim().replace(/^--+/, "").toLowerCase();
+    if (!clean) return;
+    const existing = this.flagSpecs.get(clean);
+    if (existing) {
+      this.flagConflictList.push({
+        flag: clean,
+        winnerExtension: existing.meta.name,
+        ignoredExtension: meta.name,
+      });
+      return;
+    }
+    this.flagSpecs.set(clean, { meta, spec });
+  }
+
+  setFlag(name: string, value: DuplexFlagValue | undefined): void {
+    const clean = name.trim().replace(/^--+/, "").toLowerCase();
+    if (!clean) return;
+    if (value === undefined) {
+      this.flagValues.delete(clean);
+    } else {
+      this.flagValues.set(clean, value);
+    }
+  }
+
+  getFlag(name: string): DuplexFlagValue | undefined {
+    const clean = name.trim().replace(/^--+/, "").toLowerCase();
+    if (!clean) return undefined;
+    const specEntry = this.flagSpecs.get(clean);
+    if (this.flagValues.has(clean)) {
+      const raw = this.flagValues.get(clean)!;
+      if (specEntry?.spec.type === "boolean" && typeof raw === "string") {
+        const lower = raw.trim().toLowerCase();
+        if (lower === "true" || lower === "1") return true;
+        if (lower === "false" || lower === "0") return false;
+      }
+      return raw;
+    }
+    return specEntry?.spec.default;
+  }
+
+  getFlags(): DuplexFlagInfo[] {
+    const out: DuplexFlagInfo[] = [];
+    for (const [name, { meta, spec }] of this.flagSpecs.entries()) {
+      out.push({
+        name,
+        extension: meta.name,
+        description: spec.description,
+        type: spec.type,
+        default: spec.default,
+        value: this.getFlag(name),
+      });
+    }
+    return out;
+  }
+
+  // --- Verbs & Composable Scoped `VerbMask` ---
+
+  claimVerb(
+    verb: string,
+    aliases: readonly string[] | undefined,
+    owner: ExtensionSourceMeta,
+    opts?: {
+      isRuntimeUpdate?: boolean;
+      tier?: VerbTier;
+      capability?: string;
+      allowBuiltinOverride?: boolean;
+    }
+  ): { accepted: boolean; key: string; acceptedAliases: string[] } {
+    const key = verb.trim().toLowerCase();
+    if (!key) return { accepted: false, key: "", acceptedAliases: [] };
+
+    const existingOwner = this.verbTokenOwners.get(key);
+    if (
+      existingOwner &&
+      existingOwner !== owner &&
+      !(opts?.allowBuiltinOverride && existingOwner.name === "builtin")
+    ) {
+      this.verbConflictList.push({
+        token: key,
+        kind: "verb",
+        winnerExtension: existingOwner.name,
+        ignoredExtension: owner.name,
+      });
+      return { accepted: false, key, acceptedAliases: [] };
+    }
+    this.verbTokenOwners.set(key, owner);
+
+    const acceptedAliases: string[] = [];
+    if (aliases) {
+      for (const rawAlias of aliases) {
+        const cleanAlias = rawAlias.trim().toLowerCase();
+        if (!cleanAlias || cleanAlias === key) continue;
+        const aliasOwner = this.verbTokenOwners.get(cleanAlias);
+        if (
+          aliasOwner &&
+          aliasOwner !== owner &&
+          !(opts?.allowBuiltinOverride && aliasOwner.name === "builtin")
+        ) {
+          this.verbConflictList.push({
+            token: cleanAlias,
+            kind: "alias",
+            winnerExtension: aliasOwner.name,
+            ignoredExtension: owner.name,
+          });
+          continue;
+        }
+        this.verbTokenOwners.set(cleanAlias, owner);
+        acceptedAliases.push(cleanAlias);
+      }
+    }
+
+    this.registeredVerbs.set(key, {
+      verb: key,
+      aliases: acceptedAliases,
+      tier: opts?.tier ?? "standard",
+      capability: opts?.capability,
+      owner,
+    });
+    this.recomputeEffectiveVerbs();
+    return { accepted: true, key, acceptedAliases };
+  }
+
+  setDisabledCapabilities(disabled: Iterable<string>): VerbMaskDelta {
+    const prev = this.getActiveVerbsSnapshotSet();
+    this.disabledCapabilities = new Set(
+      [...disabled].map((c) => c.trim().toLowerCase()).filter(Boolean)
+    );
+    this.recomputeEffectiveVerbs();
+    return this.computeVerbDelta(prev);
+  }
+
+  /**
+   * Updates the scoped `VerbMaskRule` for `scopeOwner` (`extensionName` or `"host:manual"`),
+   * recomputes the composable intersection/union mask, and emits `"verbs:active_changed"` with
+   * exact `{ activeVerbs, addedVerbs, removedVerbs }` delta if the active set changed.
+   */
+  setScopedVerbMask(scopeOwner: string, rule: VerbMaskRule | null): VerbMaskDelta {
+    const prev = this.getActiveVerbsSnapshotSet();
+    const cleanScope = scopeOwner.trim() || "host:manual";
+    if (
+      !rule ||
+      ((rule.allowOnly === undefined || rule.allowOnly === null) &&
+        (!rule.unmaskDeferred || rule.unmaskDeferred.length === 0))
+    ) {
+      this.scopedVerbMasks.delete(cleanScope);
+    } else {
+      this.scopedVerbMasks.set(cleanScope, {
+        allowOnly: rule.allowOnly
+          ? rule.allowOnly.map((v) => v.trim().toLowerCase()).filter(Boolean)
+          : null,
+        unmaskDeferred: rule.unmaskDeferred
+          ? rule.unmaskDeferred.map((v) => v.trim().toLowerCase()).filter(Boolean)
+          : undefined,
+      });
+    }
+    this.recomputeEffectiveVerbs();
+    const delta = this.computeVerbDelta(prev);
+    if (delta.addedVerbs.length > 0 || delta.removedVerbs.length > 0) {
+      this.events.emit("verbs:active_changed", delta);
+    }
+    return delta;
+  }
+
+  /**
+   * Host-level convenience setter (`/verbs ...` command or explicit override) stored in `"host:manual"`.
+   */
+  setActiveVerbs(verbs: readonly string[] | null): VerbMaskDelta {
+    if (verbs === null) {
+      const prev = this.getActiveVerbsSnapshotSet();
+      this.scopedVerbMasks.delete("host:manual");
+      for (const [scope, rule] of [...this.scopedVerbMasks.entries()]) {
+        if (rule.unmaskDeferred && rule.unmaskDeferred.length > 0) {
+          this.scopedVerbMasks.set(scope, { unmaskDeferred: rule.unmaskDeferred });
+        } else {
+          this.scopedVerbMasks.delete(scope);
+        }
+      }
+      this.recomputeEffectiveVerbs();
+      const delta = this.computeVerbDelta(prev);
+      if (delta.addedVerbs.length > 0 || delta.removedVerbs.length > 0) {
+        this.events.emit("verbs:active_changed", delta);
+      }
+      return delta;
+    }
+    const normalized = verbs.map((v) => v.trim().toLowerCase()).filter(Boolean);
+    return this.setScopedVerbMask("host:manual", {
+      allowOnly: normalized,
+      unmaskDeferred: normalized,
+    });
   }
 
   getActiveVerbs(): string[] | null {
-    return this.activeVerbSet ? [...this.activeVerbSet] : null;
+    const manual = this.scopedVerbMasks.get("host:manual");
+    if (manual?.allowOnly && this.scopedVerbMasks.size === 1 && this.disabledCapabilities.size === 0) {
+      return [...manual.allowOnly];
+    }
+    if (!this.cachedEffectiveVerbs) return null;
+    return [...this.cachedEffectiveVerbs];
   }
 
-  isVerbActive(verb: string, aliases?: readonly string[]): boolean {
-    if (this.activeVerbSet === null) return true;
-    if (this.activeVerbSet.has(verb.trim().toLowerCase())) return true;
-    if (aliases) {
-      for (const a of aliases) {
-        if (this.activeVerbSet.has(a.trim().toLowerCase())) return true;
+  isVerbActive(verbOrAlias: string): boolean {
+    const clean = verbOrAlias.trim().toLowerCase();
+    if (!clean) return false;
+
+    // Resolve alias -> canonical verb metadata if registered
+    let meta = this.registeredVerbs.get(clean);
+    if (!meta) {
+      for (const candidate of this.registeredVerbs.values()) {
+        if (candidate.aliases.includes(clean)) {
+          meta = candidate;
+          break;
+        }
       }
     }
+
+    if (meta?.capability && this.disabledCapabilities.has(meta.capability.toLowerCase())) {
+      return false;
+    }
+    if (meta?.tier === "pinned") {
+      return true;
+    }
+    if (!this.cachedEffectiveVerbs) {
+      return meta ? meta.tier !== "deferred" : true;
+    }
+    if (this.cachedEffectiveVerbs.has(clean)) return true;
+    if (meta && this.cachedEffectiveVerbs.has(meta.verb)) return true;
     return false;
   }
 
-  // ── Extension Mounting & Lifecycle Sockets ────────────────────────────────
+  private getActiveVerbsSnapshotSet(): Set<string> {
+    if (!this.cachedEffectiveVerbs) {
+      const defaults = new Set<string>();
+      for (const m of this.registeredVerbs.values()) {
+        if (
+          m.tier !== "deferred" &&
+          (!m.capability || !this.disabledCapabilities.has(m.capability.toLowerCase()))
+        ) {
+          defaults.add(m.verb);
+        }
+      }
+      return defaults;
+    }
+    return new Set(this.cachedEffectiveVerbs);
+  }
 
-  mountExtension(
-    fallbackName: string | undefined,
-    mountFn: (
-      reg: KernelMountRegistry<TPercept, TImpulse, TCommand, TPreempt, TContext>
-    ) => void | (() => void)
-  ): ExtensionSourceMeta {
-    const meta: ExtensionSourceMeta = {
-      name: fallbackName || `ext_${this.extensionMetas.length + 1}`,
+  private computeVerbDelta(prev: Set<string>): VerbMaskDelta {
+    const next = this.getActiveVerbsSnapshotSet();
+    const addedVerbs: string[] = [];
+    const removedVerbs: string[] = [];
+    for (const v of next) {
+      if (!prev.has(v)) addedVerbs.push(v);
+    }
+    for (const v of prev) {
+      if (!next.has(v)) removedVerbs.push(v);
+    }
+    return {
+      activeVerbs: this.getActiveVerbs(),
+      addedVerbs,
+      removedVerbs,
     };
-    const mountGeneration = this.currentGeneration;
+  }
+
+  private recomputeEffectiveVerbs(): void {
+    const hasDeferredVerbs = [...this.registeredVerbs.values()].some(
+      (v) => v.tier === "deferred"
+    );
+    if (
+      this.scopedVerbMasks.size === 0 &&
+      this.disabledCapabilities.size === 0 &&
+      !hasDeferredVerbs
+    ) {
+      this.cachedEffectiveVerbs = null;
+      return;
+    }
+
+    const unmaskedDeferred = new Set<string>();
+    const allowLists: Set<string>[] = [];
+
+    for (const rule of this.scopedVerbMasks.values()) {
+      if (rule.unmaskDeferred) {
+        for (const d of rule.unmaskDeferred) unmaskedDeferred.add(d);
+      }
+      if (rule.allowOnly && rule.allowOnly.length > 0) {
+        allowLists.push(new Set(rule.allowOnly));
+      }
+    }
+
+    const effective = new Set<string>();
+
+    if (this.registeredVerbs.size === 0 && allowLists.length > 0) {
+      // Fallback when verbs haven't registered metadata yet
+      const base = allowLists[0];
+      for (const token of base) {
+        if (allowLists.every((s) => s.has(token))) {
+          effective.add(token);
+        }
+      }
+      this.cachedEffectiveVerbs = effective;
+      return;
+    }
+
+    for (const meta of this.registeredVerbs.values()) {
+      if (
+        meta.capability &&
+        this.disabledCapabilities.has(meta.capability.toLowerCase())
+      ) {
+        continue;
+      }
+      if (meta.tier === "pinned") {
+        effective.add(meta.verb);
+        continue;
+      }
+      if (meta.tier === "deferred" && !unmaskedDeferred.has(meta.verb)) {
+        const aliasUnmasked = meta.aliases.some((a) => unmaskedDeferred.has(a));
+        if (!aliasUnmasked) continue;
+      }
+      if (allowLists.length > 0) {
+        const allowedEverywhere = allowLists.every(
+          (set) =>
+            set.has(meta.verb) || meta.aliases.some((alias) => set.has(alias))
+        );
+        if (!allowedEverywhere) continue;
+      }
+      effective.add(meta.verb);
+    }
+
+    // Also keep any explicitly allowed external verb tokens specified in `allowLists`
+    if (allowLists.length === 1 && this.scopedVerbMasks.has("host:manual")) {
+      for (const tok of allowLists[0]) {
+        const known = this.registeredVerbs.get(tok);
+        if (!known) effective.add(tok);
+      }
+    }
+
+    this.cachedEffectiveVerbs = effective;
+  }
+
+  getVerbConflicts(): DuplexVerbConflict[] {
+    return [...this.verbConflictList];
+  }
+
+  // --- Two-Phase Extension Mounting (Sync + Async) ---
+
+  private createMountRegistry(
+    fallbackName: string | undefined
+  ): {
+    meta: ExtensionSourceMeta;
+    registry: KernelExtensionMountRegistry<
+      TPercept,
+      TImpulse,
+      TAction,
+      TOutput,
+      TPreempt,
+      TContext,
+      TOutboundPayload
+    >;
+  } {
+    const meta: ExtensionSourceMeta = {
+      name:
+        fallbackName?.trim() ||
+        `ext_${this.currentGeneration}_${this.extensionMetas.length + 1}`,
+      generation: this.currentGeneration,
+      active: true,
+    };
+    this.extensionMetas.push(meta);
+
+    const engine = this;
     const scopedEvents: DuplexEventBus = {
       on: (event, handler) => {
-        const off = this.subscribeEvent(event, handler, meta);
-        this.extensionEventCleanups.push(off);
+        let set = engine.eventMap.get(event);
+        if (!set) {
+          set = new Set();
+          engine.eventMap.set(event, set);
+        }
+        const entry = { meta, fn: handler as (payload: any) => void };
+        set.add(entry);
+        const off = () => set?.delete(entry);
+        engine.extensionEventCleanups.push(off);
         return off;
       },
-      emit: (event, payload) => this.events.emit(event, payload),
-    };
-    const self = this;
-    const scopedUI: DuplexUIFacade = {
-      get hasUI() {
-        return self.hasUI;
-      },
-      notify: (msg, level = "info") =>
-        self.createUIFacade(meta.name, mountGeneration).notify(msg, level),
-      setStatus: (key, text) =>
-        self.createUIFacade(meta.name, mountGeneration).setStatus(key, text),
-      getStatuses: () => self.getStatuses(),
+      emit: (event, payload) => engine.events.emit(event, payload),
     };
 
-    const addFilter = (fn: (percept: TPercept, ctx: TContext) => TPercept | null | undefined) => {
-      this.filters.push({ meta, fn });
-    };
-    const addValve = (fn: (impulse: TImpulse, ctx: TContext) => CoreValveDecision<TCommand>) => {
-      this.valves.push({ meta, fn });
-    };
-    const addVerbResultMutator = (fn: (event: any, ctx: TContext) => any) => {
-      this.verbResultMutators.push({ meta, fn });
-    };
-    const addPromptMutator = (fn: (prompt: string, ctx: TContext) => string) => {
-      this.promptMutators.push({ meta, fn });
-    };
-    const addModelPayloadMutator = (fn: (payload: any, ctx: TContext) => any) => {
-      this.modelPayloadMutators.push({ meta, fn });
-    };
-    const addCompactMutator = (fn: (info: any, ctx: TContext) => string | void | undefined) => {
-      this.compactMutators.push({ meta, fn });
-    };
-    const addPreemptListener = (fn: (evt: TPreempt, ctx: TContext) => void) => {
-      this.preemptListeners.push({ meta, fn });
-    };
-    const addDisposeCleanup = (fn: () => void) => {
-      this.disposeCleanups.push({ meta, fn });
-    };
+    const uiFacade = this.createUIFacade(meta.name, () => this.assertExtensionActive(meta));
 
-    const dispatchSocket = (
-      event: DuplexLifecycleSocketName,
-      handler: (...args: any[]) => any
-    ): void => {
-      switch (event) {
-        case "input":
-        case "percept":
-          addFilter(handler as any);
-          break;
-        case "action":
-        case "impulse":
-          addValve(handler as any);
-          break;
-        case "verb_result":
-          addVerbResultMutator(handler as any);
-          break;
-        case "prompt":
-          addPromptMutator(handler as any);
-          break;
-        case "payload":
-        case "model_payload":
-          addModelPayloadMutator(handler as any);
-          break;
-        case "compact":
-          addCompactMutator(handler as any);
-          break;
-        case "preempt":
-          addPreemptListener(handler as any);
-          break;
-        case "dispose":
-          addDisposeCleanup(handler as () => void);
-          break;
-        default:
-          throw new Error(`Unknown Duplex lifecycle socket "${String(event)}".`);
-      }
-    };
-
-    const returnedCleanup = mountFn({
+    const registry: KernelExtensionMountRegistry<
+      TPercept,
+      TImpulse,
+      TAction,
+      TOutput,
+      TPreempt,
+      TContext,
+      TOutboundPayload
+    > = {
       meta,
-      setName: (n) => {
-        if (n.trim()) meta.name = n.trim();
+      setName: (n: string) => {
+        const clean = n.trim();
+        if (clean) meta.name = clean;
       },
-      on: dispatchSocket,
-      events: scopedEvents,
-      ui: scopedUI,
-      appendEntry: (customType, data) => this.appendEntry(customType, data, meta.name),
-      getEntries: (customType) => this.getEntries(customType),
-      addFilter,
-      addValve,
-      addVerbResultMutator,
-      addTap: (channel, fn) => this.taps.push({ meta, channel, fn }),
-      addCommand: (name, spec) => {
-        const clean = name.trim().replace(/^\/+/, "").toLowerCase();
-        if (!clean || /\s/.test(clean)) {
-          throw new Error(`Invalid Duplex command "${name}": command name must be a single token.`);
+      on: (event: DuplexHookName, handler: (...args: any[]) => any) => {
+        switch (event) {
+          case "percept":
+            engine.perceptFilters.push({ meta, fn: handler });
+            break;
+          case "user_input":
+            engine.userInputRouters.push({ meta, fn: handler });
+            break;
+          case "before_action":
+            engine.beforeActionValves.push({ meta, fn: handler });
+            break;
+          case "transform_outbound":
+            engine.outboundTransformers.push({ meta, fn: handler });
+            break;
+          case "before_prompt":
+          case "prompt":
+            engine.promptMutators.push({ meta, fn: handler });
+            break;
+          case "session_start":
+            engine.sessionStartHandlers.push({ meta, fn: handler });
+            break;
+          case "tool_result":
+            engine.toolResultReducers.push({ meta, fn: handler });
+            break;
+          case "before_compact":
+            engine.compactReducers.push({ meta, fn: handler });
+            break;
+          case "preempt":
+            engine.preemptListeners.push({ meta, fn: handler });
+            break;
+          case "session_shutdown":
+            engine.shutdownHandlers.push({ meta, fn: handler });
+            break;
+          default:
+            throw new Error(`Unknown Duplex hook "${String(event)}" in extension "${meta.name}"`);
         }
-        this.commandList.push({
-          baseName: clean,
+      },
+      observe: (channelOrObserver, maybeObserver) => {
+        if (typeof channelOrObserver === "function") {
+          engine.observers.push({
+            meta,
+            channel: "*",
+            fn: channelOrObserver,
+          });
+          return;
+        }
+        if (typeof maybeObserver === "function") {
+          engine.observers.push({
+            meta,
+            channel: channelOrObserver,
+            fn: maybeObserver,
+          });
+        }
+      },
+      events: scopedEvents,
+      ui: uiFacade,
+      appendEntry: <TData = unknown>(customType: string, data: TData) =>
+        engine.ledger.appendEntry(
+          customType,
+          data,
+          meta.name,
+          engine.currentEpoch,
+          engine.currentGeneration
+        ),
+      getEntries: <TData = unknown>(customType?: string) =>
+        engine.ledger.getEntries<TData>(customType),
+      addCommand: (name, spec) => {
+        const baseName = name.trim().replace(/^\/+/, "").toLowerCase();
+        if (!baseName) return;
+        const collisions = engine.commandList.filter((c) => c.baseName === baseName).length;
+        const effectiveName = collisions === 0 ? baseName : `${baseName}:${collisions}`;
+        engine.commandList.push({
+          baseName,
+          effectiveName,
           meta,
           description: spec.description,
           handler: spec.handler,
         });
       },
-      addFlag: (name, spec) => {
-        const clean = this.normalizeFlagName(name);
-        if (!clean || /\s/.test(clean)) {
-          throw new Error(`Invalid Duplex flag "${name}": flag name must be a single token.`);
-        }
-        const existing = this.flagSpecs.get(clean);
-        if (existing && existing.meta !== meta) {
-          this.flagConflictList.push({ flag: clean, winner: existing.meta, ignored: meta });
+      addShortcut: (shortcut, spec) => {
+        const normalized = normalizeShortcutChord(shortcut);
+        if (!normalized) return;
+        const existing = engine.shortcutSpecs.get(normalized);
+        if (existing) {
+          engine.shortcutConflictList.push({
+            shortcut: normalized,
+            winnerExtension: existing.meta.name,
+            ignoredExtension: meta.name,
+          });
           return;
         }
-        this.flagSpecs.set(clean, { meta, spec: { ...spec } });
+        engine.shortcutSpecs.set(normalized, { meta, spec });
       },
-      getFlag: (name) => this.getFlag(name),
-      addPromptMutator,
-      addModelPayloadMutator,
-      addCompactMutator,
-      addPreemptListener,
-      addDisposeCleanup,
-    });
-    if (typeof returnedCleanup === "function") {
-      this.disposeCleanups.push({ meta, fn: returnedCleanup });
+      addFlag: (name, spec) => engine.registerExtensionFlag(name, spec, meta),
+      getFlag: (name) => engine.getFlag(name),
+      setVerbMask: (rule) => engine.setScopedVerbMask(meta.name, rule),
+    };
+
+    return { meta, registry };
+  }
+
+  mountExtension(
+    fallbackName: string | undefined,
+    invoker: (
+      reg: KernelExtensionMountRegistry<
+        TPercept,
+        TImpulse,
+        TAction,
+        TOutput,
+        TPreempt,
+        TContext,
+        TOutboundPayload
+      >
+    ) => void | (() => void) | Promise<void | (() => void)>
+  ): ExtensionSourceMeta {
+    const { meta, registry } = this.createMountRegistry(fallbackName);
+    try {
+      const cleanupOrPromise = invoker(registry);
+      if (isPromiseLike(cleanupOrPromise)) {
+        void cleanupOrPromise.then(
+          (cleanup) => {
+            if (typeof cleanup === "function" && meta.active) {
+              this.shutdownHandlers.push({ meta, fn: () => cleanup() });
+            }
+          },
+          (err) => this.recordExtensionError("mount_async", err, meta.name)
+        );
+      } else if (typeof cleanupOrPromise === "function") {
+        this.shutdownHandlers.push({ meta, fn: () => cleanupOrPromise() });
+      }
+    } catch (err) {
+      this.recordExtensionError("mount", err, meta.name);
     }
-    this.extensionMetas.push(meta);
     return meta;
   }
 
-  clearExtensions(): void {
-    this.currentGeneration += 1;
-    this.scopeAbortController.abort("extension_reloaded");
-    this.scopeAbortController = new AbortController();
-    const cleanups = this.disposeCleanups;
-    this.disposeCleanups = [];
-    for (let i = cleanups.length - 1; i >= 0; i--) {
-      const item = cleanups[i];
-      try {
-        item.fn();
-      } catch (err) {
-        this.recordExtensionError(item.meta.name, "onDispose", err);
+  async mountExtensionAsync(
+    fallbackName: string | undefined,
+    invoker: (
+      reg: KernelExtensionMountRegistry<
+        TPercept,
+        TImpulse,
+        TAction,
+        TOutput,
+        TPreempt,
+        TContext,
+        TOutboundPayload
+      >
+    ) => void | (() => void) | Promise<void | (() => void)>
+  ): Promise<ExtensionSourceMeta> {
+    const { meta, registry } = this.createMountRegistry(fallbackName);
+    try {
+      const cleanup = await invoker(registry);
+      if (typeof cleanup === "function" && meta.active) {
+        this.shutdownHandlers.push({ meta, fn: () => cleanup() });
       }
+    } catch (err) {
+      this.recordExtensionError("mount_async", err, meta.name);
     }
-    for (const off of this.extensionEventCleanups) off();
-    this.extensionEventCleanups = [];
-    this.extensionMetas = [];
-    this.filters = [];
-    this.valves = [];
-    this.verbResultMutators = [];
-    this.taps = [];
-    this.commandList = [];
-    this.flagSpecs.clear();
-    this.flagConflictList = [];
-    this.promptMutators = [];
-    this.modelPayloadMutators = [];
-    this.compactMutators = [];
-    this.preemptListeners = [];
-    this.verbOwners.clear();
-    this.verbConflictList = [];
-    this.verbSequentialTails.clear();
-    if (this.statusMap.size > 0) {
-      this.statusMap.clear();
+    return meta;
+  }
+
+  async emitSessionStart(
+    reason: "init" | "reload",
+    ctxSource: DuplexContextSource<TContext>
+  ): Promise<void> {
+    const evt: SessionLifecycleEvent = {
+      reason,
+      generation: this.currentGeneration,
+    };
+    for (const { meta, fn } of [...this.sessionStartHandlers]) {
+      if (!meta.active) continue;
       try {
-        this.uiBindings.onStatusChange?.({});
-      } catch {
-        // Ignore host UI listener errors during teardown
+        await fn(evt, resolveHookCtx(ctxSource, meta));
+      } catch (err) {
+        this.recordExtensionError("session_start", err, meta.name);
       }
     }
   }
 
-  runCompactMutators<TInfo>(info: TInfo, ctx: DuplexContextSource<TContext>): string[] {
-    const notes: string[] = [];
-    for (const m of this.compactMutators) {
+  /**
+   * Runs LIFO `session_shutdown` handlers (both sync & async) before invalidating closures.
+   */
+  async emitSessionShutdown(
+    reason: "reload" | "close",
+    ctxSource: DuplexContextSource<TContext>
+  ): Promise<void> {
+    const evt: SessionLifecycleEvent = {
+      reason,
+      generation: this.currentGeneration,
+    };
+    for (let i = this.shutdownHandlers.length - 1; i >= 0; i--) {
+      const { meta, fn } = this.shutdownHandlers[i];
       try {
-        const out = m.fn(info, resolveHookCtx(ctx, m.meta.name));
-        if (typeof out === "string" && out.trim()) {
-          notes.push(out.trim());
+        await fn(evt, resolveHookCtx(ctxSource, meta));
+      } catch (err) {
+        this.recordExtensionError("session_shutdown", err, meta.name);
+      }
+    }
+  }
+
+  /**
+   * Synchronous teardown path (compatible with sync `reloadExtensions` callers while still
+   * scheduling any async shutdown flushes cleanly).
+   */
+  clearExtensionsSync(
+    ctxSource: DuplexContextSource<TContext>,
+    opts?: { preserveBuiltinVerbs?: ReadonlySet<string>; skipShutdownHandlers?: boolean }
+  ): Promise<void> {
+    const pendingAsync: Promise<unknown>[] = [];
+    if (!opts?.skipShutdownHandlers) {
+      const evt: SessionLifecycleEvent = {
+        reason: "reload",
+        generation: this.currentGeneration,
+      };
+      for (let i = this.shutdownHandlers.length - 1; i >= 0; i--) {
+        const { meta, fn } = this.shutdownHandlers[i];
+        try {
+          const res = fn(evt, resolveHookCtx(ctxSource, meta));
+          if (isPromiseLike(res)) {
+            pendingAsync.push(
+              Promise.resolve(res).catch((err) =>
+                this.recordExtensionError("session_shutdown", err, meta.name)
+              )
+            );
+          }
+        } catch (err) {
+          this.recordExtensionError("session_shutdown", err, meta.name);
+        }
+      }
+    }
+
+    this.resetExtensionTables(opts?.preserveBuiltinVerbs);
+    return pendingAsync.length > 0 ? Promise.all(pendingAsync).then(() => {}) : Promise.resolve();
+  }
+
+  private resetExtensionTables(preserveBuiltinVerbs?: ReadonlySet<string>): void {
+    // Poison all old extension metas (`assertActive()` stale-closure guard!)
+    for (const meta of this.extensionMetas) {
+      meta.active = false;
+    }
+    this.currentGeneration += 1;
+    this.generationAbort.abort(`reload_gen_${this.currentGeneration}`);
+    this.generationAbort = new AbortController();
+
+    while (this.extensionEventCleanups.length > 0) {
+      this.extensionEventCleanups.pop()!();
+    }
+
+    this.extensionMetas = [];
+    this.extensionStates.clear();
+    this.perceptFilters = [];
+    this.userInputRouters = [];
+    this.beforeActionValves = [];
+    this.outboundTransformers = [];
+    this.promptMutators = [];
+    this.sessionStartHandlers = [];
+    this.toolResultReducers = [];
+    this.compactReducers = [];
+    this.preemptListeners = [];
+    this.shutdownHandlers = [];
+    this.observers = [];
+    this.commandList = [];
+    this.shortcutSpecs.clear();
+    this.shortcutConflictList = [];
+    this.flagSpecs.clear();
+    this.flagConflictList = [];
+    this.verbConflictList = [];
+    this.statusPills.clear();
+    this.widgetCards.clear();
+    this.sequentialChains.clear();
+
+    // Clear non-manual extension verb masks
+    for (const key of [...this.scopedVerbMasks.keys()]) {
+      if (key !== "host:manual") {
+        this.scopedVerbMasks.delete(key);
+      }
+    }
+
+    if (preserveBuiltinVerbs && preserveBuiltinVerbs.size > 0) {
+      for (const [k, owner] of [...this.verbTokenOwners.entries()]) {
+        if (owner.name !== "builtin" && !preserveBuiltinVerbs.has(k)) {
+          this.verbTokenOwners.delete(k);
+        }
+      }
+      for (const [k, meta] of [...this.registeredVerbs.entries()]) {
+        if (meta.owner.name !== "builtin" && !preserveBuiltinVerbs.has(k)) {
+          this.registeredVerbs.delete(k);
+        }
+      }
+    } else {
+      this.verbTokenOwners.clear();
+      this.registeredVerbs.clear();
+    }
+    this.recomputeEffectiveVerbs();
+  }
+
+  // --- Plane A: Synchronous Hot-Path Valves (`< 0.1 ms`, ZERO Promise) ---
+
+  runPerceptFilters(
+    percept: TPercept,
+    ctxSource: DuplexContextSource<TContext>
+  ): { accepted: boolean; percept: TPercept | null; droppedBy?: string } {
+    let current: TPercept = percept;
+    for (const { meta, fn } of this.perceptFilters) {
+      try {
+        const res = fn(current, resolveHookCtx(ctxSource, meta));
+        if (isPromiseLike(res)) {
+          throw new TypeError(
+            `Async Promise returned from synchronous pi.on("percept") in "${meta.name}". Use async Verb execute() or pi.observe() instead.`
+          );
+        }
+        if (isSuppressedPerceptResult(res)) {
+          return { accepted: false, percept: null, droppedBy: meta.name };
+        }
+        if (res !== undefined) {
+          current = res as TPercept;
         }
       } catch (err) {
-        this.recordExtensionError(m.meta.name, "onCompact", err);
+        this.recordExtensionError("percept", err, meta.name);
+      }
+    }
+    return { accepted: true, percept: current };
+  }
+
+  /**
+   * Synchronous user-input pre-router (`pi.on("user_input")` — `pi` `input` hook parity).
+   * Allows extensions to transform raw user prompts/commands or handle them locally before routing.
+   */
+  runUserInputRouters(
+    event: DuplexUserInputEvent,
+    ctxSource: DuplexContextSource<TContext>
+  ): {
+    handled: boolean;
+    text: string;
+    output?: string;
+    handledBy?: string;
+  } {
+    let currentText = event.text;
+    for (const { meta, fn } of this.userInputRouters) {
+      try {
+        const res = fn({ ...event, text: currentText }, resolveHookCtx(ctxSource, meta));
+        if (isPromiseLike(res)) {
+          throw new TypeError(
+            `Async Promise returned from synchronous pi.on("user_input") in "${meta.name}".`
+          );
+        }
+        if (!res || res.action === "continue") continue;
+        if (res.action === "transform") {
+          currentText = res.text;
+          continue;
+        }
+        if (res.action === "handled") {
+          return {
+            handled: true,
+            text: currentText,
+            output: res.output,
+            handledBy: meta.name,
+          };
+        }
+      } catch (err) {
+        this.recordExtensionError("user_input", err, meta.name);
+      }
+    }
+    return { handled: false, text: currentText };
+  }
+
+  /**
+   * FAIL-CLOSED `before_action` gate (`pi` `emitToolCall` parity):
+   * Any thrown exception or accidental Promise return immediately blocks the action!
+   */
+  runBeforeActionValves(
+    impulse: TImpulse,
+    extractCommand: (imp: TImpulse) => TAction | undefined,
+    cloneWithCommand: (
+      imp: TImpulse,
+      nextCmd: TAction,
+      origCmd: TAction | undefined,
+      reason?: string,
+      nextParams?: unknown
+    ) => TImpulse,
+    ctxSource: DuplexContextSource<TContext>
+  ): {
+    allowed: boolean;
+    impulse: TImpulse;
+    rewritten: boolean;
+    skipExecute: boolean;
+    blockReason?: string;
+    preemptRequested?: boolean;
+  } {
+    if (this.beforeActionValves.length === 0) {
+      return {
+        allowed: true,
+        impulse,
+        rewritten: false,
+        skipExecute: false,
+      };
+    }
+
+    const t0 = nowMicros();
+    let currentImpulse = impulse;
+    const initialCmd = extractCommand(impulse);
+    let rewritten = false;
+    let skipExecute = false;
+
+    try {
+      for (const { meta, fn } of this.beforeActionValves) {
+        let decision: BeforeActionDecision<TAction>;
+        try {
+          decision = fn(currentImpulse, resolveHookCtx(ctxSource, meta));
+          if (isPromiseLike(decision)) {
+            throw new TypeError(
+              `Async Promise returned from synchronous pi.on("before_action") in "${meta.name}".`
+            );
+          }
+        } catch (err) {
+          // FAIL-CLOSED: security/policy valve fault MUST block execution!
+          this.recordExtensionError("before_action", err, meta.name);
+          const msg = err instanceof Error ? err.message : String(err);
+          return {
+            allowed: false,
+            impulse: currentImpulse,
+            rewritten,
+            skipExecute: true,
+            blockReason: `Policy valve "${meta.name}" faulted: ${msg}`,
+            preemptRequested: false,
+          };
+        }
+
+        if (!decision || decision.action === "allow") continue;
+
+        if (decision.action === "block") {
+          return {
+            allowed: false,
+            impulse: currentImpulse,
+            rewritten,
+            skipExecute: true,
+            blockReason: decision.reason,
+            preemptRequested: Boolean(decision.preempt),
+          };
+        }
+
+        if (decision.action === "rewrite") {
+          const prevCmd = extractCommand(currentImpulse);
+          const changedKind = didActionDiscriminantChange(prevCmd, decision.command);
+          if (decision.skipExecute !== undefined) {
+            skipExecute = skipExecute || decision.skipExecute;
+          } else if (changedKind) {
+            skipExecute = true;
+          }
+          currentImpulse = cloneWithCommand(
+            currentImpulse,
+            decision.command,
+            initialCmd,
+            decision.reason,
+            decision.params
+          );
+          rewritten = true;
+        }
+      }
+
+      return {
+        allowed: true,
+        impulse: currentImpulse,
+        rewritten,
+        skipExecute,
+      };
+    } finally {
+      const elapsedUs = Math.max(0, nowMicros() - t0);
+      this.valveCalls += 1;
+      this.totalValveUs += elapsedUs;
+      if (elapsedUs > this.maxValveUs) this.maxValveUs = elapsedUs;
+    }
+  }
+
+  runOutboundTransformers(
+    payload: TOutboundPayload,
+    ctxSource: DuplexContextSource<TContext>
+  ): TOutboundPayload | null {
+    let current = payload;
+    for (const { meta, fn } of this.outboundTransformers) {
+      try {
+        const res = fn(current, resolveHookCtx(ctxSource, meta));
+        if (isPromiseLike(res)) {
+          throw new TypeError(
+            `Async Promise returned from synchronous pi.on("transform_outbound") in "${meta.name}".`
+          );
+        }
+        if (res === null) return null;
+        if (res !== undefined) current = res;
+      } catch (err) {
+        if (err instanceof TypeError && err.message.includes("transform_outbound")) {
+          this.recordExtensionError("transform_outbound", err, meta.name);
+          return null;
+        }
+        this.recordExtensionError("transform_outbound", err, meta.name);
+      }
+    }
+    return current;
+  }
+
+  runPromptMutators(
+    basePrompt: string,
+    ctxSource: DuplexContextSource<TContext>
+  ): string {
+    let current = basePrompt;
+    for (const { meta, fn } of this.promptMutators) {
+      try {
+        const next = fn(current, resolveHookCtx(ctxSource, meta));
+        if (isPromiseLike(next)) {
+          throw new TypeError(
+            `Async Promise returned from synchronous pi.on("prompt") in "${meta.name}".`
+          );
+        }
+        if (typeof next === "string") current = next;
+      } catch (err) {
+        this.recordExtensionError("prompt", err, meta.name);
+      }
+    }
+    return current;
+  }
+
+  // --- Plane B: Semantic Lifecycle Reducers ---
+
+  /**
+   * Field-by-field `tool_result` reducer chain (`pi` `emitToolResult` parity).
+   * Extensions can independently enrich `details`, adjust `status`, or redact/suppress `output`
+   * across ALL verbs (`inspect`, `confirm`, `vfs`, `task`, `history`, and custom verbs).
+   */
+  runToolResultReducers(
+    initial: ToolResultEvent<TOutput>,
+    ctxSource: DuplexContextSource<TContext>
+  ): ToolResultEvent<TOutput> {
+    let current: ToolResultEvent<TOutput> = {
+      ...initial,
+      details: initial.details ? { ...initial.details } : undefined,
+    };
+
+    for (const { meta, fn } of this.toolResultReducers) {
+      try {
+        const patch = fn(current, resolveHookCtx(ctxSource, meta));
+        if (isPromiseLike(patch)) {
+          throw new TypeError(
+            `Async Promise returned from pi.on("tool_result") in "${meta.name}".`
+          );
+        }
+        if (patch === null) {
+          current = { ...current, suppressed: true };
+          continue;
+        }
+        if (patch && typeof patch === "object") {
+          if ("output" in patch && patch.output !== undefined) {
+            current.output = patch.output;
+          }
+          if (patch.status !== undefined) {
+            current.status = patch.status;
+          }
+          if (patch.isError !== undefined) {
+            current.isError = patch.isError;
+          }
+          if (patch.suppress !== undefined) {
+            current.suppressed = patch.suppress;
+          }
+          if (patch.suppressFeedback !== undefined) {
+            current.suppressed = patch.suppressFeedback;
+          }
+          if (patch.details) {
+            current.details = { ...(current.details ?? {}), ...patch.details };
+          }
+        }
+      } catch (err) {
+        this.recordExtensionError("tool_result", err, meta.name);
+      }
+    }
+    return current;
+  }
+
+  runCompactReducers(
+    event: CompactHookEvent,
+    ctxSource: DuplexContextSource<TContext>
+  ): string[] {
+    const notes: string[] = [];
+    for (const { meta, fn } of this.compactReducers) {
+      try {
+        const res = fn(event, resolveHookCtx(ctxSource, meta));
+        if (typeof res === "string" && res.trim()) {
+          notes.push(`[${meta.name}] ${res.trim()}`);
+        }
+      } catch (err) {
+        this.recordExtensionError("before_compact", err, meta.name);
       }
     }
     return notes;
   }
 
-  private resolveRegisteredCommands(): Array<{
-    name: string;
-    baseName: string;
-    ext: string;
-    description?: string;
-    handler: (args: string, ctx: TContext) => string | void | Promise<string | void>;
-  }> {
-    const counts = new Map<string, number>();
-    for (const cmd of this.commandList) {
-      counts.set(cmd.baseName, (counts.get(cmd.baseName) ?? 0) + 1);
-    }
-    const seen = new Map<string, number>();
-    const taken = new Set<string>();
-    return this.commandList.map((cmd) => {
-      const occ = (seen.get(cmd.baseName) ?? 0) + 1;
-      seen.set(cmd.baseName, occ);
-      let invName = (counts.get(cmd.baseName) ?? 0) > 1 ? `${cmd.baseName}:${occ}` : cmd.baseName;
-      if (taken.has(invName)) {
-        let suffix = occ;
-        do {
-          suffix += 1;
-          invName = `${cmd.baseName}:${suffix}`;
-        } while (taken.has(invName));
+  advanceEpoch(
+    reason: string,
+    buildPreemptEvent: (
+      epoch: number,
+      previousEpoch: number,
+      discardedFollowUps: TPercept[]
+    ) => TPreempt,
+    ctxSource: DuplexContextSource<TContext>,
+    opts?: { preserveFollowUps?: boolean }
+  ): TPreempt {
+    const previousEpoch = this.currentEpoch;
+    this.currentEpoch += 1;
+    this.streamingActive = false;
+    this.awaitingTurnCompletion = false;
+
+    const discarded = opts?.preserveFollowUps
+      ? []
+      : this.followUpItems.splice(0, this.followUpItems.length);
+    this.epochAbort.abort(reason);
+    this.epochAbort = new AbortController();
+
+    const evt = buildPreemptEvent(this.currentEpoch, previousEpoch, discarded);
+    for (const { meta, fn } of this.preemptListeners) {
+      try {
+        fn(evt, resolveHookCtx(ctxSource, meta));
+      } catch (err) {
+        this.recordExtensionError("preempt", err, meta.name);
       }
-      taken.add(invName);
+    }
+    return evt;
+  }
+
+  scheduleVerbEffect(
+    verbName: string,
+    mode: VerbExecutionMode | undefined,
+    task: () => Promise<void>
+  ): void {
+    if (mode === "sequential") {
+      const prev = this.sequentialChains.get(verbName) ?? Promise.resolve();
+      const next = prev.then(task, task);
+      this.sequentialChains.set(verbName, next);
+      return;
+    }
+    void Promise.resolve().then(task);
+  }
+
+  /**
+   * Shared bounded async effect executor used by both `DuplexHarness` and `DuplexAgent`
+   * (eliminating duplicated `(epoch, generation)` AbortSignal linking, progress streaming,
+   * `tool_result` reducer dispatch, and quiescent follow-up draining).
+   */
+  executeBoundedEffect<TExecCtx, TRawOut>(opts: {
+    verb: string;
+    callId: string;
+    boundEpoch: number;
+    params?: unknown;
+    executionMode?: VerbExecutionMode;
+    defaultProgressFeedback?: boolean;
+    extraIsStale?: () => boolean;
+    buildExecContext: (helpers: {
+      signal: AbortSignal;
+      isStale: () => boolean;
+      emitProgress: (
+        progress: TOutput,
+        progressOpts?: { injectFeedback?: boolean }
+      ) => { accepted: boolean; fenced: boolean };
+    }) => TExecCtx;
+    execute: (ctx: TExecCtx) => TRawOut | Promise<TRawOut>;
+    mapOutput: (raw: TRawOut) => { output?: TOutput; injectFeedback: boolean };
+    onDeliverResult: (
+      reduced: ToolResultEvent<TOutput>,
+      isPartial: boolean,
+      injectFeedback: boolean
+    ) => boolean;
+    onCompleted?: () => void;
+    onSettled: () => void;
+    ctxSource: DuplexContextSource<TContext>;
+  }): void {
+    const startMs = Date.now();
+    const { signal, cleanup } = createLinkedExecutionSignal([
+      this.epochSignal,
+      this.generationSignal,
+    ]);
+    const genAtSchedule = this.currentGeneration;
+    let settled = false;
+    this.beginEffect();
+
+    const isStale = () =>
+      signal.aborted ||
+      this.currentEpoch !== opts.boundEpoch ||
+      this.currentGeneration !== genAtSchedule ||
+      Boolean(opts.extraIsStale?.());
+
+    const emitProgress = (
+      progress: TOutput,
+      progressOpts?: { injectFeedback?: boolean }
+    ): { accepted: boolean; fenced: boolean } => {
+      if (settled || isStale()) {
+        return { accepted: false, fenced: true };
+      }
+      const reduced = this.runToolResultReducers(
+        {
+          verb: opts.verb,
+          callId: opts.callId,
+          epoch: opts.boundEpoch,
+          params: opts.params,
+          status: "ok",
+          output: progress,
+          partial: true,
+          fenced: false,
+          isError: false,
+          durationMs: Math.max(0, Date.now() - startMs),
+        },
+        opts.ctxSource
+      );
+      const defaultInject = opts.defaultProgressFeedback ?? true;
+      const inject = !reduced.suppressed && (progressOpts?.injectFeedback ?? defaultInject);
+      const accepted = reduced.suppressed
+        ? false
+        : opts.onDeliverResult(reduced, true, inject);
+      this.emitObservation("tool_result", reduced, opts.ctxSource);
+      return { accepted, fenced: false };
+    };
+
+    const execCtx = opts.buildExecContext({ signal, isStale, emitProgress });
+
+    const runTask = async () => {
+      if (isStale()) {
+        settled = true;
+        cleanup();
+        this.endEffect();
+        opts.onSettled();
+        this.emitObservation(
+          "tool_result",
+          {
+            verb: opts.verb,
+            callId: opts.callId,
+            epoch: opts.boundEpoch,
+            params: opts.params,
+            status: "fenced",
+            partial: false,
+            fenced: true,
+            isError: false,
+            durationMs: 0,
+          },
+          opts.ctxSource
+        );
+        return;
+      }
+
+      try {
+        const rawOut = await opts.execute(execCtx);
+        settled = true;
+        const fenced = isStale();
+        const mapped = opts.mapOutput(rawOut);
+        let finalEvt: ToolResultEvent<TOutput> = {
+          verb: opts.verb,
+          callId: opts.callId,
+          epoch: opts.boundEpoch,
+          params: opts.params,
+          status: fenced ? "fenced" : "ok",
+          output: fenced ? undefined : mapped.output,
+          partial: false,
+          fenced,
+          isError: false,
+          durationMs: Math.max(0, Date.now() - startMs),
+        };
+        if (!fenced) {
+          finalEvt = this.runToolResultReducers(finalEvt, opts.ctxSource);
+          if (!finalEvt.suppressed) {
+            opts.onDeliverResult(finalEvt, false, mapped.injectFeedback);
+          }
+        }
+        this.emitObservation("tool_result", finalEvt, opts.ctxSource);
+        if (!fenced) {
+          opts.onCompleted?.();
+        }
+      } catch (err) {
+        settled = true;
+        const fenced = isStale();
+        const errMsg = err instanceof Error ? err.message : String(err);
+        let errEvt: ToolResultEvent<TOutput> = {
+          verb: opts.verb,
+          callId: opts.callId,
+          epoch: opts.boundEpoch,
+          params: opts.params,
+          status: fenced ? "fenced" : "error",
+          partial: false,
+          fenced,
+          isError: true,
+          error: errMsg,
+          durationMs: Math.max(0, Date.now() - startMs),
+        };
+        if (!fenced) {
+          errEvt = this.runToolResultReducers(errEvt, opts.ctxSource);
+          if (!errEvt.suppressed) {
+            opts.onDeliverResult(errEvt, false, true);
+          }
+        }
+        this.emitObservation("tool_result", errEvt, opts.ctxSource);
+      } finally {
+        settled = true;
+        cleanup();
+        this.endEffect();
+        opts.onSettled();
+      }
+    };
+
+    this.scheduleVerbEffect(opts.verb, opts.executionMode, runTask);
+  }
+
+  // --- Interactive Slash Commands & Shortcuts ---
+
+  getShortcuts(): DuplexShortcutInfo[] {
+    const out: DuplexShortcutInfo[] = [];
+    for (const [shortcut, { meta, spec }] of this.shortcutSpecs.entries()) {
+      out.push({
+        shortcut,
+        description: spec.description,
+        extension: meta.name,
+      });
+    }
+    return out;
+  }
+
+  getShortcutConflicts(): DuplexShortcutConflict[] {
+    return [...this.shortcutConflictList];
+  }
+
+  async triggerShortcut(
+    rawShortcut: string,
+    ctxSource: DuplexContextSource<TContext>
+  ): Promise<DuplexShortcutResult> {
+    const normalized = normalizeShortcutChord(rawShortcut);
+    if (!normalized) return { handled: false, shortcut: "" };
+    const matched = this.shortcutSpecs.get(normalized);
+    if (!matched) {
+      return { handled: false, shortcut: normalized };
+    }
+    try {
+      const out = await matched.spec.handler(resolveHookCtx(ctxSource, matched.meta));
       return {
-        name: invName,
-        baseName: cmd.baseName,
-        ext: cmd.meta.name,
-        description: cmd.description,
-        handler: cmd.handler,
+        handled: true,
+        shortcut: normalized,
+        extension: matched.meta.name,
+        output: typeof out === "string" ? out : undefined,
       };
-    });
+    } catch (err) {
+      this.recordExtensionError(`shortcut:${normalized}`, err, matched.meta.name);
+      const msg = err instanceof Error ? err.message : String(err);
+      return {
+        handled: true,
+        shortcut: normalized,
+        extension: matched.meta.name,
+        output: `Shortcut ${normalized} failed: ${msg}`,
+      };
+    }
   }
 
   getCommands(): DuplexCommandInfo[] {
-    return this.resolveRegisteredCommands().map((entry) => ({
-      name: entry.name,
-      description: entry.description,
-      extension: entry.ext,
+    return this.commandList.map((c) => ({
+      name: c.effectiveName,
+      description: c.description,
+      extension: c.meta.name,
     }));
   }
 
   async executeCommand(
     rawInput: string,
-    ctx: DuplexContextSource<TContext>
+    ctxSource: DuplexContextSource<TContext>
   ): Promise<DuplexCommandResult> {
-    const trimmed = rawInput.trim().replace(/^\/+/, "");
-    if (!trimmed) return { handled: false, name: "" };
-    const spaceIdx = trimmed.search(/\s/);
-    const name = (spaceIdx === -1 ? trimmed : trimmed.slice(0, spaceIdx)).toLowerCase();
-    const args = spaceIdx === -1 ? "" : trimmed.slice(spaceIdx + 1).trim();
-    const resolved = this.resolveRegisteredCommands();
-    const entry =
-      resolved.find((c) => c.name === name) ?? resolved.find((c) => c.baseName === name);
-    if (!entry) return { handled: false, name };
+    const trimmed = rawInput.trim();
+    if (!trimmed.startsWith("/")) {
+      return { handled: false, name: "" };
+    }
+    const body = trimmed.slice(1).trim();
+    if (!body) return { handled: false, name: "" };
+    const spaceIdx = body.search(/\s/);
+    const cmdName = (spaceIdx === -1 ? body : body.slice(0, spaceIdx)).toLowerCase();
+    const args = spaceIdx === -1 ? "" : body.slice(spaceIdx + 1).trim();
+
+    // Match exact `effectiveName`, or last-registered `baseName` when unsuffixed
+    let matched = this.commandList.find((c) => c.effectiveName === cmdName);
+    if (!matched) {
+      for (let i = this.commandList.length - 1; i >= 0; i--) {
+        if (this.commandList[i].baseName === cmdName) {
+          matched = this.commandList[i];
+          break;
+        }
+      }
+    }
+    if (!matched) {
+      return { handled: false, name: cmdName };
+    }
+
     try {
-      const out = await entry.handler(args, resolveHookCtx(ctx, entry.ext));
+      const out = await matched.handler(args, resolveHookCtx(ctxSource, matched.meta));
       return {
         handled: true,
-        name: entry.name,
+        name: matched.effectiveName,
         output: typeof out === "string" ? out : undefined,
       };
-    } catch (err: any) {
-      this.recordExtensionError(entry.ext, `command:${entry.name}`, err);
-      const errMsg = String(err?.message ?? err);
+    } catch (err) {
+      this.recordExtensionError(`command:${matched.effectiveName}`, err, matched.meta.name);
+      const msg = err instanceof Error ? err.message : String(err);
       return {
         handled: true,
-        name: entry.name,
-        error: errMsg,
-        output: `[Command Error (${entry.ext})]: ${errMsg}`,
+        name: matched.effectiveName,
+        output: `Command /${matched.effectiveName} failed: ${msg}`,
       };
     }
   }
 
-  runFilters(
-    percept: TPercept,
-    ctx: DuplexContextSource<TContext>
-  ): { accepted: boolean; percept: TPercept | null; droppedBy?: string } {
-    let cur: TPercept | null = percept;
-    for (const f of this.filters) {
-      try {
-        const next = f.fn(cur, resolveHookCtx(ctx, f.meta.name));
-        if (next === null) return { accepted: false, percept: null, droppedBy: f.meta.name };
-        if (next !== undefined) cur = next;
-      } catch (err) {
-        this.recordExtensionError(f.meta.name, "onPercept", err);
-      }
-    }
-    if (cur === null || cur === undefined) {
-      return { accepted: false, percept: null };
-    }
-    return { accepted: true, percept: cur };
-  }
+  // --- Plane C: Detached Post-Commit Observation (`pi.observe`) & Gapless `watch()` ---
 
-  runValves(
-    impulse: TImpulse,
-    ctx: DuplexContextSource<TContext>,
-    onRewrite: (
-      nextCommand: TCommand,
-      reason?: string,
-      meta?: { params?: unknown; skipExecute?: boolean }
-    ) => void
-  ): { blockedReason?: string; preempt?: boolean } {
-    if (this.valves.length === 0) return {};
-    for (const valve of this.valves) {
-      const valveCtx = resolveHookCtx(ctx, valve.meta.name);
-      const t0 = nowMicros();
-      let decision: CoreValveDecision<TCommand>;
-      try {
-        decision = valve.fn(impulse, valveCtx);
-      } catch (err: any) {
-        const us = Math.max(0, nowMicros() - t0);
-        this.valveCalls += 1;
-        this.totalValveUs += us;
-        if (us > this.maxValveUs) this.maxValveUs = us;
-        this.recordExtensionError(valve.meta.name, "onImpulse", err);
-        return {
-          blockedReason: `ImpulseValve "${valve.meta.name}" threw: ${String(err?.message ?? err)}`,
-          preempt: false,
-        };
-      }
-      if (decision && typeof (decision as unknown as Promise<unknown>).then === "function") {
-        throw new TypeError(
-          `Duplex ImpulseValve "${valve.meta.name}" returned a Promise. Full-duplex action valves MUST be synchronous (< 0.1ms) so token decoding never stalls; rewrite risky actions into temporal confirmations or move async work to bus.tap().`
-        );
-      }
-      const us = Math.max(0, nowMicros() - t0);
-      this.valveCalls += 1;
-      this.totalValveUs += us;
-      if (us > this.maxValveUs) this.maxValveUs = us;
-
-      if (!decision || decision.action === "allow") continue;
-      if (decision.action === "block") {
-        return { blockedReason: decision.reason, preempt: Boolean(decision.preempt) };
-      }
-      if (decision.action === "rewrite") {
-        onRewrite(decision.command, decision.reason, {
-          params: decision.params,
-          skipExecute: decision.skipExecute,
-        });
-      }
-    }
-    return {};
-  }
-
-  runVerbResultMutators<TResult, TEvent extends Record<string, any>>(
-    initialEvent: TEvent,
-    resultKey: keyof TEvent,
-    ctx: DuplexContextSource<TContext>
-  ): { value: TResult | undefined; suppressed: boolean } {
-    let curEvent = { ...initialEvent };
-    for (const m of this.verbResultMutators) {
-      try {
-        const out = m.fn(curEvent, resolveHookCtx(ctx, m.meta.name));
-        if (out === null) {
-          return { value: undefined, suppressed: true };
-        }
-        if (out !== undefined) {
-          curEvent = { ...curEvent, [resultKey]: out };
-        }
-      } catch (err) {
-        this.recordExtensionError(m.meta.name, "onVerbResult", err);
-      }
-    }
-    return { value: curEvent[resultKey] as TResult | undefined, suppressed: false };
-  }
-
-  emitTap<K extends keyof TTapMap & string>(
+  emitObservation<K extends DuplexObserveChannel>(
     channel: K,
-    payload: TTapMap[K],
-    ctx: DuplexContextSource<TContext>
+    payload: DuplexObserveMap<TPercept, TAction, TPreview, TOutput, any>[K],
+    ctxSource: DuplexContextSource<TContext>
   ): void {
-    if (this.taps.length === 0) return;
-    const matched = this.taps.filter((t) => t.channel === channel || t.channel === "*");
-    if (matched.length === 0) return;
-    for (const entry of matched) {
-      const arg = entry.channel === "*" ? { channel, payload } : payload;
-      const tapCtx = resolveHookCtx(ctx, entry.meta.name);
+    const wildcardEvt = {
+      channel,
+      payload,
+    } as DuplexWildcardEvent<TPercept, TAction, TPreview, TOutput, any>;
+
+    // 1. Synchronous delivery to live `watch()` subscribers (or buffer during handshake!)
+    if (this.watchers.size > 0) {
+      for (const w of this.watchers) {
+        if (w.buffering) {
+          w.buffer.push(wildcardEvt);
+        } else {
+          try {
+            w.listener?.(wildcardEvt);
+          } catch {
+            // Watcher errors never affect kernel
+          }
+        }
+      }
+    }
+
+    // 2. Zero-backpressure microtask delivery to extension `pi.observe(...)` handlers
+    if (this.observers.length === 0) return;
+    const genAtEmit = this.currentGeneration;
+    for (const obs of this.observers) {
+      if (obs.channel !== "*" && obs.channel !== channel) continue;
       queueMicrotask(() => {
+        if (!obs.meta.active || obs.meta.generation !== genAtEmit) return;
         try {
-          const out = entry.fn(arg, tapCtx);
-          if (out && typeof (out as Promise<void>).catch === "function") {
-            (out as Promise<void>).catch((err) => {
-              this.tapErrors += 1;
-              this.opts.onTapError?.(channel, err, entry.meta.name);
-            });
+          const arg = obs.channel === "*" ? wildcardEvt : payload;
+          const res = obs.fn(arg, resolveHookCtx(ctxSource, obs.meta));
+          if (isPromiseLike(res)) {
+            Promise.resolve(res).catch((err) =>
+              this.recordObserverError(channel, err, obs.meta.name)
+            );
           }
         } catch (err) {
-          this.tapErrors += 1;
-          this.opts.onTapError?.(channel, err, entry.meta.name);
+          this.recordObserverError(channel, err, obs.meta.name);
         }
       });
     }
   }
 
-  applyPromptMutators(prompt: string, ctx: DuplexContextSource<TContext>): string {
-    let out = prompt;
-    for (const m of this.promptMutators) {
-      try {
-        out = m.fn(out, resolveHookCtx(ctx, m.meta.name));
-      } catch (err) {
-        this.recordExtensionError(m.meta.name, "onPrompt", err);
-      }
-    }
-    return out;
+  watch<TSnapshotExtra = Record<string, unknown>>(
+    hasPendingParserLine = false,
+    extra?: TSnapshotExtra
+  ): DuplexWatchHandle<
+    DuplexWildcardEvent<TPercept, TAction, TPreview, TOutput, any>,
+    TSnapshotExtra
+  > {
+    const snapshot: DuplexWatchSnapshot<TSnapshotExtra> = {
+      epoch: this.currentEpoch,
+      generation: this.currentGeneration,
+      quiescent: this.isQuiescent(hasPendingParserLine),
+      inFlightEffects: this.activeEffectCount,
+      followUpQueued: this.followUpItems.length,
+      activeVerbs: this.getActiveVerbs(),
+      statuses: Object.fromEntries(this.statusPills.entries()),
+      widgets: Object.fromEntries(this.widgetCards.entries()),
+      shortcuts: [...this.shortcutSpecs.keys()],
+      model: this.getModelState(),
+      extra,
+    };
+
+    const watcher: ActiveWatcher = {
+      buffering: true,
+      buffer: [],
+      listener: null,
+    };
+    this.watchers.add(watcher);
+
+    return {
+      snapshot,
+      start: (listener) => {
+        watcher.listener = listener;
+        while (watcher.buffer.length > 0) {
+          const buffered = watcher.buffer.shift()!;
+          try {
+            listener(buffered);
+          } catch {
+            // Ignore watcher callback errors
+          }
+        }
+        watcher.buffering = false;
+      },
+      unsubscribe: () => {
+        watcher.buffering = false;
+        watcher.buffer.length = 0;
+        watcher.listener = null;
+        this.watchers.delete(watcher);
+      },
+    };
   }
 
-  runModelPayloadMutators<TPayload>(
-    payload: TPayload,
-    ctx: DuplexContextSource<TContext>
-  ): TPayload | null {
-    if (this.modelPayloadMutators.length === 0) return payload;
-    let current: any = payload;
-    for (const m of this.modelPayloadMutators) {
-      let out: any;
-      try {
-        out = m.fn(current, resolveHookCtx(ctx, m.meta.name));
-      } catch (err) {
-        this.recordExtensionError(m.meta.name, "onModelPayload", err);
-        continue;
-      }
-      if (out && typeof (out as Promise<unknown>).then === "function") {
-        throw new TypeError(
-          `Duplex ModelPayloadMutator "${m.meta.name}" returned a Promise. Outbound model wire projections MUST be synchronous (< 0.5ms) so real-time video/audio/text packets never stall.`
-        );
-      }
-      if (out === null) {
-        return null;
-      }
-      if (out !== undefined) {
-        current = out;
-      }
-    }
-    return current as TPayload;
+  private recordObserverError(
+    channel: string,
+    err: unknown,
+    extensionName: string
+  ): void {
+    this.observerErrors += 1;
+    this.errorsByExtension.set(
+      extensionName,
+      (this.errorsByExtension.get(extensionName) ?? 0) + 1
+    );
+    this.opts.onObserverError?.(channel, err, extensionName);
   }
 
-  notifyPreempt(evt: TPreempt, ctx: DuplexContextSource<TContext>): void {
-    for (const l of this.preemptListeners) {
-      try {
-        l.fn(evt, resolveHookCtx(ctx, l.meta.name));
-      } catch (err) {
-        this.recordExtensionError(l.meta.name, "onPreempt", err);
-      }
-    }
+  recordExtensionError(
+    hook: string,
+    err: unknown,
+    extensionName: string
+  ): void {
+    this.extensionErrors += 1;
+    this.errorsByExtension.set(
+      extensionName,
+      (this.errorsByExtension.get(extensionName) ?? 0) + 1
+    );
+    this.opts.onExtensionError?.(hook, err, extensionName);
   }
 
   stats(): DuplexKernelStats {
-    const errorsByExtension: Record<string, number> = {};
-    for (const [k, v] of this.errorsByExt.entries()) {
-      errorsByExtension[k] = v;
-    }
-    const flags: Record<string, DuplexFlagValue | undefined> = {};
-    for (const k of this.flagSpecs.keys()) {
-      flags[k] = this.getFlag(k);
-    }
-    for (const [k, v] of this.flagValues.entries()) {
-      if (!(k in flags)) flags[k] = v;
-    }
     return {
       epoch: this.currentEpoch,
       generation: this.currentGeneration,
       extensions: this.extensionMetas.map((m) => m.name),
-      commands: this.resolveRegisteredCommands().map((c) => c.name),
-      flags,
-      flagConflicts: this.flagConflictList.map((c) => ({
-        flag: c.flag,
-        winner: c.winner.name,
-        ignored: c.ignored.name,
-      })),
+      commands: this.commandList.map((c) => `/${c.effectiveName}`),
+      shortcuts: [...this.shortcutSpecs.keys()],
+      shortcutConflicts: [...this.shortcutConflictList],
+      flags: Object.fromEntries(
+        [...this.flagSpecs.keys()].map((k) => [k, this.getFlag(k)])
+      ),
+      flagConflicts: [...this.flagConflictList],
       activeVerbs: this.getActiveVerbs(),
       valveCalls: this.valveCalls,
       meanValveUs:
-        this.valveCalls > 0 ? Number((this.totalValveUs / this.valveCalls).toFixed(2)) : 0,
-      maxValveUs: Number(this.maxValveUs.toFixed(2)),
-      tapErrors: this.tapErrors,
+        this.valveCalls > 0
+          ? Math.round((this.totalValveUs / this.valveCalls) * 100) / 100
+          : 0,
+      maxValveUs: Math.round(this.maxValveUs * 100) / 100,
+      tapErrors: this.observerErrors,
+      observerErrors: this.observerErrors,
       extensionErrors: this.extensionErrors,
-      errorsByExtension,
-      entryCount: this.journalEntries.length,
-      statuses: this.getStatuses(),
+      errorsByExtension: Object.fromEntries(this.errorsByExtension.entries()),
+      entryCount: this.ledger.entryCount,
+      statuses: Object.fromEntries(this.statusPills.entries()),
+      widgets: Object.fromEntries(this.widgetCards.entries()),
+      model: this.getModelState(),
     };
   }
 }

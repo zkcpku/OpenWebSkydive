@@ -4,7 +4,11 @@
  * virtual files with `list`, `read`, `write`, `append`, `search`, and anchor-based
  * `*** Begin Patch` ... `*** End Patch` incremental mutations.
  */
-import type { VfsStateSnapshotPayload } from "./events.js";
+import type { SpokenTaskState, VfsStateSnapshotPayload } from "./events.js";
+
+/** Hard UTF-8 byte ceiling for full workspace snapshots (`7 MiB`). */
+export const MAX_VFS_SNAPSHOT_BYTES = 7 * 1024 * 1024;
+const VFS_UTF8_ENCODER = new TextEncoder();
 
 export interface VFSFileEntry {
   path: string;
@@ -21,14 +25,25 @@ export class VirtualFileSystem {
     return this.mutations;
   }
 
-  /** Monotonically increasing optimistic-concurrency revision across all VFS mutations. */
+  /** Monotonically increasing optimistic-concurrency revision across all VFS mutations (`0` at cold start). */
   get revision(): number {
     return this.mutations;
   }
 
   constructor(initialFiles?: Record<string, string>) {
-    this.write("memory.md", initialFiles?.["memory.md"] ?? "# Account Memory\n");
-    this.write("preferences.md", initialFiles?.["preferences.md"] ?? "# User Preferences\n");
+    const now = Date.now();
+    this.files.set("memory.md", {
+      path: "memory.md",
+      content: initialFiles?.["memory.md"] ?? "# Account Memory\n",
+      revision: 0,
+      updatedAt: now,
+    });
+    this.files.set("preferences.md", {
+      path: "preferences.md",
+      content: initialFiles?.["preferences.md"] ?? "# User Preferences\n",
+      revision: 0,
+      updatedAt: now,
+    });
     if (initialFiles) {
       for (const [k, v] of Object.entries(initialFiles)) {
         if (k !== "memory.md" && k !== "preferences.md") {
@@ -262,17 +277,26 @@ export class VirtualFileSystem {
   }
 
   /**
-   * Exports a full state snapshot with optimistic `revision` for cold-start or reconnect sync.
+   * Exports a full state snapshot with optimistic `revision` (and optional `tasks`)
+   * for cold-start or reconnect sync, enforcing the 7 MiB UTF-8 payload ceiling.
    */
-  exportStateSnapshot(): VfsStateSnapshotPayload {
-    return {
+  exportStateSnapshot(tasks?: Iterable<SpokenTaskState>): VfsStateSnapshotPayload {
+    const snapshot: VfsStateSnapshotPayload = {
       revision: this.mutations,
       files: this.list().map((f) => ({
         path: f.path,
         content: f.content,
         revision: f.revision,
       })),
+      ...(tasks ? { tasks: [...tasks].map((t) => ({ ...t })) } : {}),
     };
+    const byteLen = VFS_UTF8_ENCODER.encode(JSON.stringify(snapshot)).byteLength;
+    if (byteLen > MAX_VFS_SNAPSHOT_BYTES) {
+      throw new Error(
+        `OpenSkydive VFS state snapshot exceeds the ${MAX_VFS_SNAPSHOT_BYTES}-byte limit (${byteLen} bytes).`
+      );
+    }
+    return snapshot;
   }
 
   /**
@@ -281,8 +305,14 @@ export class VirtualFileSystem {
    */
   restoreStateSnapshot(
     snapshot: VfsStateSnapshotPayload,
-    opts?: { force?: boolean }
+    opts?: { force?: boolean; activeTasks?: Map<string, SpokenTaskState> }
   ): { applied: boolean; revision: number; conflictRevision?: number } {
+    const byteLen = VFS_UTF8_ENCODER.encode(JSON.stringify(snapshot)).byteLength;
+    if (byteLen > MAX_VFS_SNAPSHOT_BYTES) {
+      throw new Error(
+        `OpenSkydive VFS state snapshot exceeds the ${MAX_VFS_SNAPSHOT_BYTES}-byte limit (${byteLen} bytes).`
+      );
+    }
     if (!opts?.force && snapshot.revision < this.mutations) {
       return {
         applied: false,
@@ -298,7 +328,7 @@ export class VirtualFileSystem {
       this.files.set(norm, {
         path: norm,
         content: entry.content,
-        revision: Math.max(1, entry.revision),
+        revision: Math.max(0, entry.revision),
         updatedAt: now,
       });
     }
@@ -306,7 +336,7 @@ export class VirtualFileSystem {
       this.files.set("memory.md", {
         path: "memory.md",
         content: "# Account Memory\n",
-        revision: 1,
+        revision: 0,
         updatedAt: now,
       });
     }
@@ -314,9 +344,15 @@ export class VirtualFileSystem {
       this.files.set("preferences.md", {
         path: "preferences.md",
         content: "# User Preferences\n",
-        revision: 1,
+        revision: 0,
         updatedAt: now,
       });
+    }
+    if (opts?.activeTasks && snapshot.tasks) {
+      opts.activeTasks.clear();
+      for (const t of snapshot.tasks) {
+        opts.activeTasks.set(t.alias, { ...t });
+      }
     }
     this.mutations = Math.max(this.mutations, snapshot.revision);
     return { applied: true, revision: this.mutations };

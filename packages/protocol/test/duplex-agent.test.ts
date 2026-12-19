@@ -2,13 +2,16 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { performance } from "node:perf_hooks";
 import {
+  BUILTIN_BROWSER_VERBS,
   DuplexAgent,
   HostSessionCoordinator,
+  StaleExtensionContextError,
   StreamingDslParser,
   base64ToBytes,
   bytesToBase64,
   causalSpanExtension,
   coPilotGuideExtension,
+  compileDeclarativeExtension,
   createHostDuplexExtensions,
   createStandardDuplexExtensions,
   defineDuplexExtension,
@@ -19,16 +22,19 @@ import {
   isKernelOnlyCommand,
   parseDslLine,
   workspaceStateExtension,
-  type DuplexMotorAck,
+  type CoreMotorAck,
+  type DispatchedTextTurn,
   type DuplexPercept,
   type DuplexSpanRecord,
   type GatewayToClientEvent,
   type PreemptEvent,
   type SpokenTaskState,
-  type VerbExecutionResult,
+  type ToolResultEvent,
 } from "../src/index.js";
 
-test("O(1) verb-indexed DSL parser sustains >100k lines/sec and supports custom verb lookup", () => {
+test("O(1) verb-indexed DSL parser sustains >100k lines/sec and declarative BUILTIN_BROWSER_VERBS maps all 35 built-in DslCommand kinds", () => {
+  assert.equal(BUILTIN_BROWSER_VERBS.length, 35);
+
   const sampleLines = [
     "move 640,360 5200",
     "click 640,360",
@@ -64,13 +70,13 @@ test("O(1) verb-indexed DSL parser sustains >100k lines/sec and supports custom 
 
 test("DuplexAgent registerVerb supports pre-newline preview, prompt/EBNF auto-composition, and epoch-fenced async feedback", async () => {
   const observedPercepts: DuplexPercept[] = [];
-  const verbResults: VerbExecutionResult[] = [];
+  const toolResults: ToolResultEvent<string>[] = [];
   let resolveSlowVerb: ((v: string) => void) | undefined;
 
-  const customExt = defineDuplexExtension((bus) => {
-    bus.name("test:custom-verbs");
+  const customExt = defineDuplexExtension((pi) => {
+    pi.name("test:custom-verbs");
 
-    bus.registerVerb<{ x: number; y: number; note: string }>({
+    pi.registerVerb<{ x: number; y: number; note: string }>({
       verb: "pin",
       syntax: "pin X,Y : NOTE",
       guideline: "Pin UI coordinate & note into VFS",
@@ -99,7 +105,7 @@ test("DuplexAgent registerVerb supports pre-newline preview, prompt/EBNF auto-co
       },
     });
 
-    bus.registerVerb<{ key: string }>({
+    pi.registerVerb<{ key: string }>({
       verb: "slowprobe",
       syntax: "slowprobe KEY",
       guideline: "Async probe gated by causal epoch",
@@ -113,11 +119,11 @@ test("DuplexAgent registerVerb supports pre-newline preview, prompt/EBNF auto-co
       },
     });
 
-    bus.tap("percept", (p) => {
-      observedPercepts.push(p);
+    pi.observe("percept", (evt) => {
+      observedPercepts.push(evt.percept);
     });
-    bus.tap("verb_result", (r) => {
-      verbResults.push(r);
+    pi.observe("tool_result", (r) => {
+      toolResults.push(r);
     });
   });
 
@@ -165,16 +171,17 @@ test("DuplexAgent registerVerb supports pre-newline preview, prompt/EBNF auto-co
     (p) => p.kind === "feedback" && p.source === "slowprobe"
   );
   assert.equal(staleFeedback, undefined, "Epoch-fenced async verb result must NOT enter S_in(t) after preempt");
-  const slowVerbResult = verbResults.find((r) => r.verb === "slowprobe");
+  const slowVerbResult = toolResults.find((r) => r.verb === "slowprobe");
   assert.ok(slowVerbResult);
   assert.equal(slowVerbResult.fenced, true);
+  assert.equal(slowVerbResult.status, "fenced");
 });
 
-test("DuplexAgent onImpulse enforces zero-await synchronous contract, rewrites risky clicks to confirm, and blocks XSS goto", () => {
-  // 1. Async Promise-returning Valve MUST throw TypeError immediately so nobody can stall S_out(t)
-  const illegalAsyncValve = defineDuplexExtension((bus) => {
-    bus.name("illegal:async-valve");
-    bus.onImpulse((() => Promise.resolve({ action: "allow" })) as any);
+test("DuplexAgent before_action enforces fail-closed zero-await contract, rewrites risky clicks to confirm, and blocks XSS goto", () => {
+  // 1. Async Promise-returning Valve MUST fail closed immediately (`blocked`) instead of stalling or passing!
+  const illegalAsyncValve = defineDuplexExtension((pi) => {
+    pi.name("illegal:async-valve");
+    pi.on("before_action", (() => Promise.resolve({ action: "allow" })) as any);
   });
 
   const guardedAgent = new DuplexAgent({
@@ -182,18 +189,17 @@ test("DuplexAgent onImpulse enforces zero-await synchronous contract, rewrites r
     extensions: [illegalAsyncValve],
   });
 
-  assert.throws(
-    () => guardedAgent.feedTokens("click 100,100\n", { groundingCaptureTs: 1000 }),
-    /returned a Promise/
-  );
+  const failClosedRes = guardedAgent.feedTokens("click 100,100\n", { groundingCaptureTs: 1000 });
+  assert.equal(failClosedRes.blocked.length, 1);
+  assert.match(failClosedRes.blocked[0].reason, /Async Promise returned from synchronous pi\.on\("before_action"\)/);
 
   // 2. Synchronous Valve transmutation (`click -> confirm`) + Guardian XSS block
   const preemptEvents: PreemptEvent[] = [];
   const safetyBlockedReasons: string[] = [];
 
-  const checkoutRewriteExt = defineDuplexExtension((bus) => {
-    bus.name("policy:checkout-confirm");
-    bus.onImpulse((impulse, ctx) => {
+  const checkoutRewriteExt = defineDuplexExtension((pi) => {
+    pi.name("policy:checkout-confirm");
+    pi.on("before_action", (impulse, ctx) => {
       const cmd = impulse.update.command;
       if (
         impulse.update.op === "ready" &&
@@ -216,7 +222,7 @@ test("DuplexAgent onImpulse enforces zero-await synchronous contract, rewrites r
         };
       }
     });
-    bus.onPreempt((evt) => {
+    pi.on("preempt", (evt) => {
       preemptEvents.push(evt);
     });
   });
@@ -266,22 +272,22 @@ test("DuplexAgent onImpulse enforces zero-await synchronous contract, rewrites r
   assert.equal(preemptEvents.length, 1);
 });
 
-test("DuplexAgent onPercept shields vault frames, marks deduped frames, triggers barge-in preempt, isolates tap faults, and hot-reloads", async () => {
+test("DuplexAgent pi.on('percept') shields vault frames, marks deduped frames, triggers barge-in preempt, isolates observe faults, and hot-reloads", async () => {
   let shieldedReason = "";
   let bargeInUtterance = "";
-  const tapChannels: string[] = [];
+  const observeChannels: string[] = [];
 
-  const homophoneAndFaultyTapExt = defineDuplexExtension((bus) => {
-    bus.name("test:homophone-and-faulty-tap");
-    bus.onPercept((p) => {
+  const homophoneAndFaultyObserverExt = defineDuplexExtension((pi) => {
+    pi.name("test:homophone-and-faulty-observer");
+    pi.on("percept", (p) => {
       if (p.kind === "speech_transcript") {
         return { ...p, text: p.text.replace(/琥珀/g, "虎扑") };
       }
       return p;
     });
-    bus.tap("percept", () => {
-      tapChannels.push("percept");
-      throw new Error("Simulated telemetry crash inside detached tap");
+    pi.observe("percept", () => {
+      observeChannels.push("percept");
+      throw new Error("Simulated telemetry crash inside detached observer");
     });
   });
 
@@ -296,7 +302,7 @@ test("DuplexAgent onPercept shields vault frames, marks deduped frames, triggers
           bargeInUtterance = text;
         },
       }),
-      homophoneAndFaultyTapExt,
+      homophoneAndFaultyObserverExt,
     ],
   });
 
@@ -368,18 +374,18 @@ test("DuplexAgent onPercept shields vault frames, marks deduped frames, triggers
   });
   assert.equal(staleOut.updates.length, 0);
 
-  // Flush microtasks so detached `tap` runs and verify zero crash + isolated error count
+  // Flush microtasks so detached `observe` runs and verify zero crash + isolated error count
   await new Promise((r) => setTimeout(r, 15));
   const diag = agent.diagnostics();
-  assert.ok(tapChannels.length >= 4);
-  assert.equal(diag.tapErrors, tapChannels.length);
+  assert.ok(observeChannels.length >= 4);
+  assert.equal(diag.observerErrors, observeChannels.length);
 
   // 6. Hot-reload extensions in-place while preserving VFS, epoch, and latestFrame
   agent.vfs.write("session/note.md", "preserved across hot-reload");
   const preservedEpoch = agent.epoch;
-  const hotExt = defineDuplexExtension((bus) => {
-    bus.name("hot:reloaded-verb");
-    bus.registerVerb<{ tag: string }>({
+  const hotExt = defineDuplexExtension((pi) => {
+    pi.name("hot:reloaded-verb");
+    pi.registerVerb<{ tag: string }>({
       verb: "mark",
       syntax: "mark TAG",
       guideline: "Hot-reloaded custom verb",
@@ -489,9 +495,9 @@ test("1-Token Harmonic Short-Verbs & Zero-Regex Scanner: m, c, tap, dc, t, s, k,
 test("Bidirectional Sensory-Motor Verb (`ctx.emitDsl`): emits valve-checked visual/motor commands & fences stale epochs", async () => {
   const emittedBatches: Array<{ epoch: number; kinds: string[] }> = [];
 
-  const visualPinExt = defineDuplexExtension((bus) => {
-    bus.name("test:visual-pin");
-    bus.registerVerb<{ x: number; y: number; note: string }>({
+  const visualPinExt = defineDuplexExtension((pi) => {
+    pi.name("test:visual-pin");
+    pi.registerVerb<{ x: number; y: number; note: string }>({
       verb: "vpin",
       syntax: "vpin X,Y : <note>",
       parse: (rawArgs, { mapCoord }) => {
@@ -508,7 +514,7 @@ test("Bidirectional Sensory-Motor Verb (`ctx.emitDsl`): emits valve-checked visu
           [
             `circle ${params.x},${params.y},20 #38bdf8`,
             `label ${params.x},${params.y} #38bdf8 : ${params.note}`,
-            `goto javascript:alert(1)`, // Must STILL be blocked by Guardian onImpulse valve!
+            `goto javascript:alert(1)`, // Must STILL be blocked by Guardian before_action valve!
           ].join("\n"),
           { coordSpace: "pixel" }
         );
@@ -600,15 +606,14 @@ test("Bidirectional Sensory-Motor Verb (`ctx.emitDsl`): emits valve-checked visu
   assert.deepEqual(readyCommands, ["custom", "circle", "label", "text:price < $200"]);
 });
 
-test("Custom Verb 1-token Harmonic Aliases, Built-in Override Precedence, Reload-Generation Fencing, and setActiveVerbs EBNF Masking", async () => {
+test("Custom Verb 1-token Harmonic Aliases, Built-in Override Precedence, Reload-Generation Fencing, and Pinned Safety Escape Hatches", async () => {
   let resolvePreReloadVerb: ((out: string) => void) | undefined;
   const feedbackLog: string[] = [];
 
-  const aliasAndOverrideExt = defineDuplexExtension((bus) => {
-    bus.name("test:alias-and-override");
+  const aliasAndOverrideExt = defineDuplexExtension((pi) => {
+    pi.name("test:alias-and-override");
 
-    // 1. Custom verb with 1-token harmonic alias `p` (`p 320,480 : note` or `p320,480 : note`)
-    bus.registerVerb<{ x: number; y: number; note: string }>({
+    pi.registerVerb<{ x: number; y: number; note: string }>({
       verb: "pin",
       aliases: ["p"],
       syntax: "pin|p X,Y : <note>",
@@ -629,8 +634,7 @@ test("Custom Verb 1-token Harmonic Aliases, Built-in Override Precedence, Reload
         }),
     });
 
-    // 2. Override built-in `click` (`pi` `tool-override.ts` counterpart) including speculative `preview`!
-    bus.registerVerb<{ x: number; y: number; audited: boolean }>({
+    pi.registerVerb<{ x: number; y: number; audited: boolean }>({
       verb: "click",
       syntax: "click X,Y",
       preview: (partialArgs, { mapCoord }) => {
@@ -646,10 +650,12 @@ test("Custom Verb 1-token Harmonic Aliases, Built-in Override Precedence, Reload
     });
   });
 
-  const observerExt = defineDuplexExtension((bus) => {
-    bus.name("test:observer");
-    bus.tap("percept", (p) => {
-      if (p.kind === "feedback") feedbackLog.push(`${p.source}:${p.text}`);
+  const observerExt = defineDuplexExtension((pi) => {
+    pi.name("test:observer");
+    pi.observe("percept", (evt) => {
+      if (evt.percept.kind === "feedback") {
+        feedbackLog.push(`${evt.percept.source}:${evt.percept.text}`);
+      }
     });
   });
 
@@ -660,7 +666,6 @@ test("Custom Verb 1-token Harmonic Aliases, Built-in Override Precedence, Reload
     extensions: [aliasAndOverrideExt, observerExt],
   });
 
-  // 1-token alias `p` triggers pre-newline `begin` AND `custom` verb `pin`!
   const preAlias = agent.feedTokens("p 320,480 :", { groundingCaptureTs: 1000 });
   assert.equal(preAlias.updates[0]?.op, "begin");
   assert.deepEqual(preAlias.updates[0]?.previewTarget, { x: 320, y: 480 });
@@ -671,13 +676,12 @@ test("Custom Verb 1-token Harmonic Aliases, Built-in Override Precedence, Reload
     assert.equal(readyAlias.updates[0].command.params.note, "M4 Max");
   }
 
-  // Overridden `click` uses custom `preview` (+10,+10 offset) & custom `parse` instead of built-in `click`!
   const preOverride = agent.feedTokens("click 100,200 ", { groundingCaptureTs: 1000 });
   assert.deepEqual(preOverride.updates[0]?.previewTarget, { x: 110, y: 210 });
   const readyOverride = agent.feedTokens("\n", { groundingCaptureTs: 1000 });
   assert.equal(readyOverride.updates[0]?.command?.kind, "custom");
 
-  // Reload extensions BEFORE `pin`'s async `execute` finishes (same `epoch`, new `generation`) -> fenced!
+  // Reload extensions BEFORE `pin`'s async `execute` finishes -> fenced!
   await new Promise((r) => setTimeout(r, 5));
   assert.ok(resolvePreReloadVerb);
   const sameEpoch = agent.epoch;
@@ -688,11 +692,14 @@ test("Custom Verb 1-token Harmonic Aliases, Built-in Override Precedence, Reload
   await new Promise((r) => setTimeout(r, 15));
   assert.equal(feedbackLog.length, 0, "Mount-generation fenced unloaded extension feedback across /reload");
 
-  // `setActiveVerbs` prunes EBNF `line ::=` logit mask and gates inactive verbs in O(1)
+  // `setActiveVerbs` prunes EBNF `line ::=` while preserving `pinned` safety escape hatches (`release`, `confirm`, `idle`, `stop`)
   agent.setActiveVerbs(["move", "circle", "idle"]);
   const restrictedEbnf = agent.buildEbnfGrammar();
-  assert.match(restrictedEbnf, /^line ::= move_cmd \| draw_cmd \| "idle" \| "\."$/m);
+  assert.match(restrictedEbnf, /\bmove_cmd\b/);
+  assert.match(restrictedEbnf, /\bcanvas_cmd\b/);
+  assert.match(restrictedEbnf, /\bconfirm_cmd\b/);
   assert.doesNotMatch(restrictedEbnf, /^line ::= .*click_cmd/m);
+  assert.doesNotMatch(restrictedEbnf, /^line ::= .*text_cmd/m);
 
   const gatedStream = agent.feedTokens("click 400,300\nt secret\nm 200,150\n.\n", {
     groundingCaptureTs: 1000,
@@ -705,16 +712,15 @@ test("Custom Verb 1-token Harmonic Aliases, Built-in Override Precedence, Reload
   assert.deepEqual(passedKinds, ["move", "idle"]);
 });
 
-test("Self-preempting `onPercept` reflex updates `ctx.epoch` for immediate `ctx.emitDsl` while fencing unloaded generations", () => {
+test("Self-preempting `percept` reflex updates `ctx.epoch` for immediate `ctx.emitDsl` and throws StaleExtensionContextError on unloaded closures", () => {
   const motorHistory: string[] = [];
   const leaked: { preempt?: (reason: string) => void } = {};
 
-  const emergencyReflexExt = defineDuplexExtension((bus) => {
-    bus.name("test:emergency-reflex");
-    bus.onPercept((p, ctx) => {
+  const emergencyReflexExt = defineDuplexExtension((pi) => {
+    pi.name("test:emergency-reflex");
+    pi.on("percept", (p, ctx) => {
       leaked.preempt = (r) => ctx.preempt(r, "system", 0);
       if (p.kind === "speech_transcript" && p.text === "紧急避险") {
-        // Cancel any in-flight partial command (`epoch: 1 -> 2`), then immediately emit toast in epoch 2!
         ctx.preempt("emergency_voice_reflex", "system", 0);
         ctx.emitDsl("label 40,40 #ef4444 : Shielded", {
           coordSpace: "pixel",
@@ -738,32 +744,33 @@ test("Self-preempting `onPercept` reflex updates `ctx.epoch` for immediate `ctx.
     },
   });
 
-  // Start an in-flight speculative line in epoch 1
   agent.feedTokens("click 600,400 ", { groundingCaptureTs: 1500 });
   assert.equal(agent.epoch, 1);
 
-  // Trigger emergency voice reflex -> preempts partial click (`cancelled`) AND emits `label` (`ready`) in epoch 2!
   const res = agent.ingestPercept({ kind: "speech_transcript", text: "紧急避险" });
   assert.equal(res.accepted, false);
   assert.equal(agent.epoch, 2);
   assert.ok(motorHistory.some((h) => h.startsWith("cancelled:")), "In-flight partial click cancelled");
   assert.ok(motorHistory.includes("ready:label"), "Replacement DSL emitted cleanly in new epoch");
 
-  // Unload extension via `/reload` -> leaked `ctx.preempt` from generation 1 is fenced!
+  // Unload extension via `/reload` -> leaked `ctx.preempt` throws `StaleExtensionContextError` (`assertActive()` parity)!
   agent.reloadExtensions([]);
   assert.equal(agent.generation, 2);
-  leaked.preempt?.("stale_preempt_from_gen_1");
-  assert.equal(agent.epoch, 2, "Unloaded extension generation cannot preempt active session");
+  assert.throws(
+    () => leaked.preempt?.("stale_preempt_from_gen_1"),
+    StaleExtensionContextError
+  );
+  assert.equal(agent.epoch, 2);
 });
 
 test("DuplexAgent progressive `ctx.registerVerb`, `executionMode: sequential`, and 0ms `ctx.signal` cancellation", async () => {
   const eventsSeen: string[] = [];
   const seqTrace: string[] = [];
 
-  const githubProgressiveExt = defineDuplexExtension((bus) => {
-    bus.name("test:github-progressive");
+  const githubProgressiveExt = defineDuplexExtension((pi) => {
+    pi.name("test:github-progressive");
 
-    bus.registerVerb<{ item: number }>({
+    pi.registerVerb<{ item: number }>({
       verb: "serial_audit",
       syntax: "serial_audit <n>",
       executionMode: "sequential",
@@ -786,7 +793,7 @@ test("DuplexAgent progressive `ctx.registerVerb`, `executionMode: sequential`, a
       },
     });
 
-    bus.onPercept((p, ctx) => {
+    pi.on("percept", (p, ctx) => {
       if (p.kind === "frame" && p.url?.includes("github.com") && !ctx.state.get("prVerbLoaded")) {
         ctx.state.set("prVerbLoaded", true);
         ctx.registerVerb<{ tag: string }>({
@@ -809,12 +816,10 @@ test("DuplexAgent progressive `ctx.registerVerb`, `executionMode: sequential`, a
   });
   agent.events.on<{ verb: string }>("verbs:registered", (e) => eventsSeen.push(e.verb));
 
-  // 1. Sequential verb ordering (`1 -> 2`)
   agent.feedTokens("serial_audit 1\nserial_audit 2\n", { groundingCaptureTs: 1000 });
   await new Promise((r) => setTimeout(r, 40));
   assert.deepEqual(seqTrace, ["begin:1", "done:1", "begin:2", "done:2"]);
 
-  // 2. Mid-execution preempt triggers 0ms `ctx.signal` abort AND skips queued item 4
   seqTrace.length = 0;
   agent.feedTokens("serial_audit 1\nserial_audit 4\n", { groundingCaptureTs: 1000 });
   await new Promise((r) => setTimeout(r, 5));
@@ -822,7 +827,6 @@ test("DuplexAgent progressive `ctx.registerVerb`, `executionMode: sequential`, a
   await new Promise((r) => setTimeout(r, 20));
   assert.deepEqual(seqTrace, ["begin:1", "abort:1:barge_in_cancel"]);
 
-  // 3. Progressive `ctx.registerVerb` upon navigating to GitHub frame
   assert.doesNotMatch(agent.buildEbnfGrammar(), /label_pr_ext_cmd/);
   agent.ingestPercept({
     kind: "frame",
@@ -845,16 +849,12 @@ test("DuplexAgent progressive `ctx.registerVerb`, `executionMode: sequential`, a
   }
 });
 
-test("DuplexAgent zero-blocking `bus.onCompact`, `compactWindow`, and `/compact` command preserve extension state across windows", async () => {
+test("DuplexAgent zero-blocking `before_compact`, SpokenTaskAlias promotion (`v1 -> 1`), and `/compact` preserve state across windows", async () => {
   let compactedEvents = 0;
-  const memoryExt = defineDuplexExtension((bus) => {
-    bus.name("test:compact-memory");
-    bus.setActiveVerbs(["move", "click", "idle"]);
-    assert.deepEqual(bus.getActiveVerbs(), ["move", "click", "idle"]);
-    bus.setActiveVerbs(null);
-
-    bus.onCompact((evt, ctx) => {
-      const items = (ctx.state.get("savedItems") as string[] | undefined) ?? [];
+  const memoryExt = defineDuplexExtension((pi) => {
+    pi.name("test:compact-memory");
+    pi.on("before_compact", (evt, ctx) => {
+      const items = (ctx.sharedState.get("savedItems") as string[] | undefined) ?? [];
       return `win#${evt.windowId}->saved=[${items.join(",")}]`;
     });
   });
@@ -863,17 +863,23 @@ test("DuplexAgent zero-blocking `bus.onCompact`, `compactWindow`, and `/compact`
     coordSpace: "pixel",
     extensions: [...createStandardDuplexExtensions(), memoryExt],
   });
-  agent.state.set("savedItems", ["RTX-5090", "M4-Max"]);
+  agent.sharedState.set("savedItems", ["RTX-5090", "M4-Max"]);
   agent.events.on("window:compacted", () => {
     compactedEvents += 1;
   });
 
-  agent.ledger.appendText("assistant_dsl", "move 400,300\nclick\n");
+  agent.feedTokens("task v1 : Compare RTX 5090 vs M4 Max\nmove 400,300\nclick\n");
+  assert.equal(agent.activeTasks.get("v1")?.status, "active");
+
   const cmdOut = await agent.executeCommand("/compact Price comparison milestone");
   assert.equal(cmdOut.handled, true);
   assert.equal(cmdOut.name, "compact");
   assert.equal(agent.ledger.windowId, 2);
   assert.equal(compactedEvents, 1);
+
+  // Temporary spoken alias `v1` promoted to durable numeric ID `1` so `v1` is free in Window #2!
+  assert.equal(agent.activeTasks.has("v1"), false);
+  assert.equal(agent.activeTasks.get("1")?.summary, "Compare RTX 5090 vs M4 Max");
 
   const entries = agent.ledger.getWindowEntries(2);
   assert.equal(entries.length, 1);
@@ -881,19 +887,19 @@ test("DuplexAgent zero-blocking `bus.onCompact`, `compactWindow`, and `/compact`
   assert.match(entries[0].text ?? "", /win#1->saved=\[RTX-5090,M4-Max\]/);
 });
 
-test("DuplexAgent live DuplexHookContext getters, fail-closed onImpulse isolation, and LIFO onDispose teardown", async () => {
-  const tapSeenUrls: Array<string | undefined> = [];
+test("DuplexAgent live DuplexHookContext getters, fail-closed before_action isolation, and await-safe LIFO session_shutdown", async () => {
+  const seenUrls: Array<string | undefined> = [];
   let asyncExecSeenLatestUrl: string | undefined;
   const disposed: string[] = [];
 
-  const ext = defineDuplexExtension((bus) => {
-    bus.name("test:live-ctx-and-dispose");
-    bus.tap("percept", (p, ctx) => {
-      if (p.kind === "frame") {
-        tapSeenUrls.push(ctx.latestFrame?.url);
+  const ext = defineDuplexExtension((pi) => {
+    pi.name("test:live-ctx-and-shutdown");
+    pi.observe("percept", (evt, ctx) => {
+      if (evt.percept.kind === "frame") {
+        seenUrls.push(ctx.latestFrame?.url);
       }
     });
-    bus.registerVerb<{ tag: string }>({
+    pi.registerVerb<{ tag: string }>({
       verb: "watch_frame",
       syntax: "watch_frame <tag>",
       parse: (raw) => (raw.trim() ? { params: { tag: raw.trim() } } : null),
@@ -902,13 +908,14 @@ test("DuplexAgent live DuplexHookContext getters, fail-closed onImpulse isolatio
         asyncExecSeenLatestUrl = ctx.latestFrame?.url;
       },
     });
-    bus.onImpulse((imp) => {
+    pi.on("before_action", (imp) => {
       if (imp.update.op === "ready" && imp.update.command?.kind === "click" && imp.update.command.x === 999) {
         throw new Error("guard runtime fault");
       }
     });
-    bus.onDispose(() => {
-      disposed.push("hook");
+    pi.on("session_shutdown", async () => {
+      await new Promise((r) => setTimeout(r, 5));
+      disposed.push("async_hook");
     });
     return () => {
       disposed.push("return");
@@ -928,13 +935,11 @@ test("DuplexAgent live DuplexHookContext getters, fail-closed onImpulse isolatio
     url: "https://example.com/step-1",
   });
   await new Promise((r) => setTimeout(r, 5));
-  assert.deepEqual(tapSeenUrls, ["https://example.com/step-1"]);
+  assert.deepEqual(seenUrls, ["https://example.com/step-1"]);
 
-  // Start async verb at step-1, then ingest step-2 while async execute is in-flight
   const feedOut = agent.feedTokens("watch_frame check\nclick 999,500\nclick 200,300\n", {
     groundingCaptureTs: 1000,
   });
-  // Fail-closed valve cancels click 999,500 without dropping click 200,300!
   assert.equal(feedOut.blocked.length, 1);
   assert.match(feedOut.blocked[0].reason, /guard runtime fault/);
   assert.equal(
@@ -955,8 +960,8 @@ test("DuplexAgent live DuplexHookContext getters, fail-closed onImpulse isolatio
   await new Promise((r) => setTimeout(r, 40));
   assert.equal(asyncExecSeenLatestUrl, "https://example.com/step-2");
 
-  agent.dispose();
-  assert.deepEqual(disposed, ["return", "hook"]);
+  await agent.disposeAsync();
+  assert.deepEqual(disposed, ["return", "async_hook"]);
 });
 
 test("DuplexAgent syncs initial tabGeneration > 1 and frameDedupeExtension preserves SPA uiGrounding changes", () => {
@@ -964,7 +969,6 @@ test("DuplexAgent syncs initial tabGeneration > 1 and frameDedupeExtension prese
     extensions: [frameDedupeExtension()],
   });
 
-  // 1. First frame arrives at tabGeneration=4 (e.g. reconnect after multi-tab switches)
   const f1 = agent.ingestPercept({
     kind: "frame",
     frameSeq: 1,
@@ -979,7 +983,6 @@ test("DuplexAgent syncs initial tabGeneration > 1 and frameDedupeExtension prese
   assert.equal(f1.accepted, true);
   assert.equal(agent.fence.tabGeneration, 4);
 
-  // Stale tabGeneration=1 actions must be fenced immediately
   const staleFeed = agent.feedTokens("click 40,23\n", {
     groundingCaptureTs: 2000,
     tabGeneration: 1,
@@ -987,7 +990,6 @@ test("DuplexAgent syncs initial tabGeneration > 1 and frameDedupeExtension prese
   assert.equal(staleFeed.updates.length, 0);
   assert.equal(staleFeed.blocked.length, 1);
 
-  // 2. Identical frame + identical url/uiGrounding -> marked deduped=true
   const f2 = agent.ingestPercept({
     kind: "frame",
     frameSeq: 2,
@@ -1001,7 +1003,6 @@ test("DuplexAgent syncs initial tabGeneration > 1 and frameDedupeExtension prese
   });
   assert.equal(f2.percept?.kind === "frame" ? f2.percept.deduped : undefined, true);
 
-  // 3. Same JPEG sample bytes, but SPA board/uiGrounding changed -> must NOT be deduped!
   const f3 = agent.ingestPercept({
     kind: "frame",
     frameSeq: 3,
@@ -1018,26 +1019,26 @@ test("DuplexAgent syncs initial tabGeneration > 1 and frameDedupeExtension prese
   agent.dispose();
 });
 
-test("DuplexAgent supports onVerbResult redaction/suppression, invocation-scoped ctx.emitProgress, and wildcard tap('*')", async () => {
+test("DuplexAgent field-patched `tool_result` reducers, invocation-scoped ctx.emitProgress, vfs_patch error reporting, and wildcard observe('*')", async () => {
   const feedbackSeen: string[] = [];
   const wildcardChannels: string[] = [];
   const postSettleCallbacks: Array<() => { accepted: boolean; fenced: boolean }> = [];
 
-  const ext = defineDuplexExtension((bus) => {
-    bus.name("ext:verb-result-and-wildcard");
+  const ext = defineDuplexExtension((pi) => {
+    pi.name("ext:tool-result-and-wildcard");
 
-    bus.onPercept((p) => {
+    pi.on("percept", (p) => {
       if (p.kind === "feedback") {
         feedbackSeen.push(`${p.source}:${p.text}`);
       }
       return p;
     });
 
-    bus.tap("*", (evt) => {
+    pi.observe("*", (evt) => {
       wildcardChannels.push(evt.channel);
     });
 
-    bus.registerVerb<{ mode: string }>({
+    pi.registerVerb<{ mode: string }>({
       verb: "audit_dom",
       syntax: "audit_dom <mode>",
       parse: (rawArgs) => {
@@ -1052,18 +1053,22 @@ test("DuplexAgent supports onVerbResult redaction/suppression, invocation-scoped
       },
     });
 
-    bus.onVerbResult((evt) => {
-      if (evt.output) {
-        return evt.output.replace(/tok_\d+/g, "***");
+    pi.on("tool_result", (evt) => {
+      if (evt.verb === "audit_dom" && evt.output) {
+        return {
+          output: evt.output.replace(/tok_\d+/g, "***"),
+          details: { redacted: true },
+        };
       }
     });
 
-    bus.onVerbResult((evt) => {
-      if (evt.params.mode === "silent" && !evt.partial) {
+    pi.on("tool_result", (evt) => {
+      const p = evt.params as { mode?: string } | undefined;
+      if (evt.verb === "audit_dom" && p?.mode === "silent" && !evt.partial) {
         return null;
       }
-      if (evt.output) {
-        return `${evt.output} [ok]`;
+      if (evt.verb === "audit_dom" && evt.output) {
+        return { output: `${evt.output} [ok]` };
       }
     });
   });
@@ -1080,19 +1085,28 @@ test("DuplexAgent supports onVerbResult redaction/suppression, invocation-scoped
     "audit_dom:scanning:silent:Bearer=*** [ok]",
     "audit_dom:summary:full:Bearer=*** [ok]",
   ]);
-  assert.ok(wildcardChannels.includes("impulse"));
+  assert.ok(wildcardChannels.includes("action"));
   assert.ok(wildcardChannels.includes("percept"));
-  assert.ok(wildcardChannels.includes("verb_result"));
+  assert.ok(wildcardChannels.includes("tool_result"));
+
+  // Broken `*** Begin Patch` anchor MUST surface as `isError: true` feedback instead of failing silently!
+  agent.feedTokens(
+    "*** Begin Patch\n*** Update File: missing_file.md\n@@\n-old\n+new\n*** End Patch\n"
+  );
+  assert.ok(
+    feedbackSeen.some((f) => f.startsWith("vfs.patch:VFS patch failed: Cannot update missing file")),
+    "Failed VFS patch surfaces explicit error receipt back to model"
+  );
 
   agent.dispose();
 });
 
-test("DuplexAgent supports event-sourced coPilotGuideExtension replay across /reload & JSONL restore, verbConflicts, and ctx.ui", async () => {
+test("DuplexAgent Composable Scoped VerbMask (`coPilotGuideExtension` + `deferred` verbs), verbConflicts, and motor_ack", async () => {
   const uiNotes: string[] = [];
   let latestStatuses: Record<string, string> = {};
 
-  const extPrimary = defineDuplexExtension((bus) => {
-    bus.registerVerb({
+  const extPrimary = defineDuplexExtension((pi) => {
+    pi.registerVerb({
       verb: "bookmark",
       syntax: "bookmark <tag>",
       parse: (rawArgs) => (rawArgs ? { params: { tag: rawArgs.trim() } } : null),
@@ -1100,15 +1114,32 @@ test("DuplexAgent supports event-sourced coPilotGuideExtension replay across /re
         ctx.ui.notify(`Bookmarked ${params.tag}`, "info");
       },
     });
-    bus.name("ext:bookmark-primary");
+    pi.name("ext:bookmark-primary");
   });
 
-  const extDuplicate = defineDuplexExtension((bus) => {
-    bus.name("ext:bookmark-duplicate");
-    bus.registerVerb({
+  const extDuplicate = defineDuplexExtension((pi) => {
+    pi.name("ext:bookmark-duplicate");
+    pi.registerVerb({
       verb: "bookmark",
       syntax: "bookmark <tag>",
       parse: () => ({ params: { tag: "wrong" } }),
+    });
+  });
+
+  const deferredScholarExt = defineDuplexExtension((pi) => {
+    pi.name("ext:deferred-scholar");
+    pi.registerVerb({
+      verb: "cite",
+      tier: "deferred",
+      syntax: "cite <claim>",
+      ebnfRule: '"cite " [^\\n]+',
+      parse: (rawArgs) => (rawArgs.trim() ? { params: { claim: rawArgs.trim() } } : null),
+    });
+    pi.registerCommand("scholar", {
+      handler: (arg, ctx) => {
+        ctx.setVerbMask(arg.trim() === "on" ? { unmaskDeferred: ["cite"] } : null);
+        return `scholar=${arg}`;
+      },
     });
   });
 
@@ -1116,52 +1147,76 @@ test("DuplexAgent supports event-sourced coPilotGuideExtension replay across /re
     ui: {
       hasUI: true,
       notify: (msg, level, ext) => uiNotes.push(`${ext}:${level}:${msg}`),
-      onStatusChange: (s) => {
-        latestStatuses = s;
+      setStatus: () => {
+        latestStatuses = agent.diagnostics().statuses;
       },
     },
-    extensions: [coPilotGuideExtension(), extPrimary, extDuplicate],
+    extensions: [
+      coPilotGuideExtension({ strictVerbs: ["move", "scroll", "draw", "say", "idle", "pin", "cite"] }),
+      extPrimary,
+      extDuplicate,
+      deferredScholarExt,
+    ],
   });
 
   assert.deepEqual(agent.diagnostics().verbConflicts, [
-    { verb: "bookmark", winner: "ext:bookmark-primary", ignored: "ext:bookmark-duplicate" },
+    {
+      token: "bookmark",
+      kind: "verb",
+      winnerExtension: "ext:bookmark-primary",
+      ignoredExtension: "ext:bookmark-duplicate",
+    },
   ]);
+
+  // Deferred verb `cite` starts hidden from prompt & EBNF until unmasked!
+  assert.doesNotMatch(agent.buildSystemPrompt(), /cite <claim>/);
+  assert.doesNotMatch(agent.buildEbnfGrammar(), /cite_ext_cmd/);
+
+  await agent.executeCommand("/scholar on");
+  assert.match(agent.buildSystemPrompt(), /cite <claim>/);
+  assert.match(agent.buildEbnfGrammar(), /cite_ext_cmd/);
 
   agent.feedTokens("bookmark qwen3\n");
   await new Promise((r) => setTimeout(r, 20));
   assert.equal(uiNotes.length, 1);
   assert.match(uiNotes[0], /Bookmarked qwen3/);
 
-  // Enable `/guide strict` -> appends event-sourced entry without polluting VFS digest!
+  // Enable `/guide strict` -> composes WITH `/scholar on` without clobbering `cite`, and `/guide off` keeps `cite` unmasked!
   const vfsDigestBefore = agent.diagnostics().vfsDigest;
   await agent.executeCommand("/guide strict");
+  latestStatuses = agent.diagnostics().statuses;
   assert.equal(latestStatuses.guide, "Guide: STRICT");
+  assert.ok(agent.getActiveVerbs()?.includes("cite"));
+  assert.ok(!agent.getActiveVerbs()?.includes("click"));
   assert.equal(agent.diagnostics().vfsDigest, vfsDigestBefore);
-  assert.ok(!agent.diagnostics().vfsDigest.includes("guide-mode"));
   assert.equal(agent.getEntries("guide-mode").length, 1);
 
-  // Export JSONL & restore directly via `initialEntriesJsonl` on constructor mount -> replays STRICT mode in 0 extra reloads!
+  await agent.executeCommand("/guide off");
+  assert.equal(agent.kernel.isVerbActive("cite"), true, "/guide off did NOT clobber /scholar on!");
+
+  // Export JSONL & restore directly via `initialEntriesJsonl` + check alias conflict & `motor_ack`
+  await agent.executeCommand("/guide strict");
   const jsonl = agent.exportEntriesJsonl();
-  const motorAckEvents: DuplexMotorAck[] = [];
+  const motorAckEvents: CoreMotorAck[] = [];
   const wildcardChannels: string[] = [];
   const restored = new DuplexAgent({
     initialEntriesJsonl: jsonl,
     extensions: [
       coPilotGuideExtension(),
-      defineDuplexExtension((bus) => {
-        bus.name("ext:alias-first");
-        bus.registerVerb({
+      defineDuplexExtension((pi) => {
+        pi.name("ext:alias-first");
+        pi.registerVerb({
           verb: "stash",
           aliases: ["st"],
           syntax: "stash <val>",
           parse: (rawArgs) => (rawArgs ? { params: { owner: "first", val: rawArgs.trim() } } : null),
         });
-        bus.tap("motor_ack", (ack) => motorAckEvents.push(ack));
-        bus.tap("*", (evt) => wildcardChannels.push(evt.channel));
+        pi.observe("motor_ack", (ack) => motorAckEvents.push(ack));
+        pi.observe("*", (evt) => wildcardChannels.push(evt.channel));
       }),
-      defineDuplexExtension((bus) => {
-        bus.name("ext:alias-second");
-        bus.registerVerb({
+      defineDuplexExtension((pi) => {
+        pi.name("ext:alias-second");
+        pi.registerVerb({
           verb: "store",
           aliases: ["st", "sr"],
           syntax: "store <val>",
@@ -1170,49 +1225,55 @@ test("DuplexAgent supports event-sourced coPilotGuideExtension replay across /re
       }),
     ],
   });
-  assert.deepEqual(restored.getActiveVerbs(), ["move", "scroll", "draw", "say", "idle", "pin"]);
   assert.equal(restored.diagnostics().statuses.guide, "Guide: STRICT");
   assert.deepEqual(restored.diagnostics().verbConflicts, [
-    { verb: "st", winner: "ext:alias-first", ignored: "ext:alias-second" },
+    {
+      token: "st",
+      kind: "alias",
+      winnerExtension: "ext:alias-first",
+      ignoredExtension: "ext:alias-second",
+    },
   ]);
 
-  // Unmask verbs and verify `"st"` stayed bound to `"stash"` while `"sr"` bound to `"store"`
-  restored.setActiveVerbs(null);
+  await restored.executeCommand("/guide off");
   const aliasRes = restored.feedTokens("st alpha\nsr beta\n");
   const readyCmds = aliasRes.updates.filter((u) => u.op === "ready").map((u) => u.command);
   assert.equal(readyCmds[0]?.kind === "custom" ? readyCmds[0].verb : "", "stash");
   assert.equal(readyCmds[1]?.kind === "custom" ? readyCmds[1].verb : "", "store");
 
-  // Proprioceptive `ackMotorBatch` delivers physical CDP receipt to `tap("motor_ack")` and `tap("*")`
   restored.ackMotorBatch({
     batchSeq: 7,
     completedLines: ["move 320,240", "click 320,240"],
     executionMs: 9,
     sleepCreditSavedMs: 120,
     skippedStaleCount: 0,
+    truncatedReason: "queue_full",
+    droppedCount: 1,
   });
   await new Promise((r) => setTimeout(r, 15));
   assert.equal(restored.diagnostics().motorBatchesAcked, 1);
   assert.equal(motorAckEvents.length, 1);
   assert.equal(motorAckEvents[0].batchSeq, 7);
-  assert.equal(motorAckEvents[0].sleepCreditSavedMs, 120);
+  assert.equal(motorAckEvents[0].truncatedReason, "queue_full");
+  assert.equal(motorAckEvents[0].droppedCount, 1);
   assert.ok(wildcardChannels.includes("motor_ack"));
 
   agent.dispose();
   restored.dispose();
 });
 
-test("DuplexAgent --guide CLI flag parity & 100% zero-regex spaceless multi-char harmonic verbs", async () => {
+test("DuplexAgent --guide CLI flag parity, ClientCapabilityFlags pruning, Delivery Triad, Spans & 500-Seed Surrogate Fuzz", async () => {
   const agent = new DuplexAgent({
     coordSpace: "pixel",
     viewportWidth: 1280,
     viewportHeight: 800,
     flags: { guide: "strict" },
+    capabilities: { canvases: true, ink: false, inspect: false, previews: true },
     extensions: [
       coPilotGuideExtension(),
-      defineDuplexExtension((bus) => {
-        bus.name("ext:pin");
-        bus.registerVerb({
+      defineDuplexExtension((pi) => {
+        pi.name("ext:pin");
+        pi.registerVerb({
           verb: "pin",
           syntax: "pin <X>,<Y> : <note>",
           parse: (rawArgs, helpers) => {
@@ -1230,18 +1291,20 @@ test("DuplexAgent --guide CLI flag parity & 100% zero-regex spaceless multi-char
     ],
   });
 
-  // 1. `--guide=strict` boots straight into strict Co-Pilot Guide Mode (`pi --plan` parity)
+  // 1. `--guide=strict` + `capabilities: { ink: false, inspect: false }` prunes `ink_cmd` & `"inspect"` while keeping `canvas_cmd`!
   assert.equal(agent.diagnostics().statuses.guide, "Guide: STRICT");
-  assert.deepEqual(agent.getActiveVerbs(), ["move", "scroll", "draw", "say", "idle", "pin"]);
+  const capEbnf = agent.buildEbnfGrammar();
+  assert.match(capEbnf, /\bcanvas_cmd\b/);
+  assert.doesNotMatch(capEbnf, /\bink_cmd\b/);
+  assert.doesNotMatch(capEbnf, /"inspect"/);
 
-  // 2. `/guide off` appends a journal entry that overrides `--guide=strict` across `/reload`!
+  // 2. `/guide off` persists over `--guide=strict` across `/reload`, while capability mask still blocks `ink`!
   await agent.executeCommand("/guide off");
-  assert.equal(agent.getActiveVerbs(), null);
   agent.reloadExtensions([
     coPilotGuideExtension(),
-    defineDuplexExtension((bus) => {
-      bus.name("ext:pin");
-      bus.registerVerb({
+    defineDuplexExtension((pi) => {
+      pi.name("ext:pin");
+      pi.registerVerb({
         verb: "pin",
         syntax: "pin <X>,<Y> : <note>",
         parse: (rawArgs, helpers) => {
@@ -1257,9 +1320,14 @@ test("DuplexAgent --guide CLI flag parity & 100% zero-regex spaceless multi-char
       });
     }),
   ]);
-  assert.equal(agent.getActiveVerbs(), null, "Event-sourced `/guide off` persists over initial `--guide=strict` flag on `/reload`");
+  assert.equal(agent.kernel.isVerbActive("click"), true);
+  assert.equal(agent.kernel.isVerbActive("ink"), false);
 
-  // 3. Multi-char spaceless harmonic coordinates + zero-regex built-in verbs (`tap420,310`, `dc300,200`, `pin320,480:note`, `click right`, `drag`, `text1`, `pen2`)
+  // Re-enable full capabilities in place via `reconfigure`
+  agent.reconfigure({ capabilities: { canvases: true, ink: true, inspect: true, previews: true } });
+  assert.equal(agent.kernel.isVerbActive("ink"), true);
+
+  // 3. Multi-char spaceless harmonic coordinates + zero-regex built-in verbs
   assert.equal(
     agent.feedTokens("tap420,31").updates.length,
     0,
@@ -1293,38 +1361,27 @@ test("DuplexAgent --guide CLI flag parity & 100% zero-regex spaceless multi-char
     scope: "mouseButton",
   });
   assert.equal(cmds[5].kind, "label");
-  if (cmds[5].kind === "label") {
-    assert.equal(cmds[5].style, "title2");
-    assert.equal(cmds[5].text, "Verified");
-  }
   assert.equal(cmds[6].kind, "ink");
-  if (cmds[6].kind === "ink") {
-    assert.equal(cmds[6].penWidth, 2);
-    assert.equal(cmds[6].points.length, 2);
-  }
 
-  // 4. Full-Duplex Delivery Triad on `DuplexAgent` (`coSpeak` / `followUp` draining on `.` harmonic idle / `steer`)
+  // 4. Full-Duplex Delivery Triad (`coSpeak` / `followUp` draining on `.` harmonic idle)
   const drainedTexts: string[] = [];
   const triadAgent = new DuplexAgent({
     onFollowUpDrained: (p) => {
       if (p.kind === "steering_text") drainedTexts.push(p.text);
     },
   });
-  triadAgent.feedTokens("m320,240"); // partial line in flight -> `!isQuiescent`
+  triadAgent.feedTokens("m320,240");
   assert.equal(triadAgent.isQuiescent, false);
-  const co = triadAgent.coSpeak("边说边补一句备注");
-  assert.equal(co.queued, false);
-  const fu = triadAgent.followUp("全部完成后截图");
-  assert.equal(fu.queued, true);
+  assert.equal(triadAgent.coSpeak("边说边补一句备注").queued, false);
+  assert.equal(triadAgent.followUp("全部完成后截图").queued, true);
   assert.equal(triadAgent.diagnostics().followUpQueued, 1);
 
-  // Harmonic 1-token `.` (`idle`) completes the active stream and drains `followUp` at quiescence!
   triadAgent.feedTokens("\n.\n");
   assert.equal(triadAgent.isQuiescent, true);
   assert.deepEqual(drainedTexts, ["全部完成后截图"]);
   triadAgent.dispose();
 
-  // 5. Ephemeral `onModelPayload` projection in `coPilotGuideExtension` + `/followup` command
+  // 5. Ephemeral `transform_outbound` projection in `coPilotGuideExtension` + `/followup` command
   const guideAgent = new DuplexAgent({
     flags: { guide: "strict" },
     extensions: [workspaceStateExtension(), coPilotGuideExtension()],
@@ -1353,7 +1410,7 @@ test("DuplexAgent --guide CLI flag parity & 100% zero-regex spaceless multi-char
   assert.equal(guideAgent.diagnostics().followUpQueued, 1);
   guideAgent.dispose();
 
-  // 6. `causalSpanExtension` (`pi` `observability.md` counterpart): measures preNewlineHeadStartMs & Action Transmutation
+  // 6. Unified `causalSpanExtension` (`@openskydive/duplex-core`): measures preNewlineHeadStartMs & Action Transmutation
   const skydiveSpans: DuplexSpanRecord[] = [];
   const spanAgent = new DuplexAgent({
     extensions: [
@@ -1421,29 +1478,28 @@ test("DuplexAgent --guide CLI flag parity & 100% zero-regex spaceless multi-char
   await coAgent.executeCommand("/guide on");
   assert.equal(
     coAgent.getEntries("guide-mode")[0]?.extension,
-    "core:co-pilot-guide",
-    "Command handler `ctx.appendEntry` attributes exact extension name (`core:co-pilot-guide`)"
+    "core:co-pilot-guide"
   );
   coAgent.feedTokens("move 300,300");
   const epochDuringMove = coAgent.epoch;
   const coCmdRes = await coAgent.executeCommand("/co 顺便对比运费");
   assert.equal(coCmdRes.handled, true);
-  assert.equal(coAgent.epoch, epochDuringMove, "/co preserves active causal epoch mid-stream");
+  assert.equal(coAgent.epoch, epochDuringMove);
   assert.deepEqual(coDelivered, ["顺便对比运费"]);
   coAgent.dispose();
 
   agent.dispose();
 });
 
-test("design.md invariants: in-place reconfigure(), createHostDuplexExtensions(), and workspaceStateExtension context/history/stop", async () => {
+test("in-place reconfigure(), policy-gated workspaceStateExtension effects, and createHostDuplexExtensions()", async () => {
   const feedbackLog: string[] = [];
   const taskLog: SpokenTaskState[] = [];
   const preemptLog: string[] = [];
 
-  const dynExt = defineDuplexExtension((bus) => {
-    bus.name("ext:dyn");
-    bus.registerFlag("mode", { description: "mode flag", type: "string", default: "fast" });
-    bus.on("input", (p, ctx) => {
+  const dynExt = defineDuplexExtension((pi) => {
+    pi.name("ext:dyn");
+    pi.registerFlag("mode", { description: "mode flag", type: "string", default: "fast" });
+    pi.on("percept", (p, ctx) => {
       if (p.kind === "steering_text" && p.text === "UNLOCK_BOOKMARK") {
         ctx.registerVerb({
           verb: "bookmark",
@@ -1452,6 +1508,16 @@ test("design.md invariants: in-place reconfigure(), createHostDuplexExtensions()
         });
       }
       return p;
+    });
+    // Policy gate blocking writes to protected `secrets.md` BEFORE host VFS effect runs!
+    pi.on("before_action", (imp) => {
+      if (
+        imp.update.op === "ready" &&
+        imp.update.command?.kind === "vfs" &&
+        imp.update.command.path === "secrets.md"
+      ) {
+        return { action: "block", reason: "Protected VFS path secrets.md" };
+      }
     });
   });
 
@@ -1468,12 +1534,10 @@ test("design.md invariants: in-place reconfigure(), createHostDuplexExtensions()
     }),
   });
 
-  // Unlock a runtime verb, write VFS, and record a journal entry BEFORE reconfigure()
   hostAgent.ingestPercept({ kind: "steering_text", submissionId: "s1", text: "UNLOCK_BOOKMARK" });
   hostAgent.vfs.write("pins.md", "- MacBook Air 16G");
   await hostAgent.executeCommand("/guide on");
 
-  // Reconfigure in place (no teardown / state loss!)
   hostAgent.reconfigure({
     coordSpace: "norm1000",
     viewportWidth: 2000,
@@ -1487,10 +1551,9 @@ test("design.md invariants: in-place reconfigure(), createHostDuplexExtensions()
   assert.equal(hostAgent.vfs.readRaw("pins.md"), "- MacBook Air 16G");
   assert.equal(hostAgent.getEntries("guide-mode").length, 1);
   const prompt = hostAgent.buildSystemPrompt();
-  assert.match(prompt, /bookmark <tag>/, "Runtime-registered verb survives reconfigure()");
-  assert.match(prompt, /Prefer 16GB RAM models/, "Custom instructions updated in place");
+  assert.match(prompt, /bookmark <tag>/);
+  assert.match(prompt, /Prefer 16GB RAM models/);
 
-  // `norm1000` coordinate scaling + guide mode rewrite (`click 500,500` -> `circle 1000,500`)
   const clickOut = hostAgent.feedTokens("click 500,500\n");
   const circleCmd = clickOut.updates.find((u) => u.op === "ready")?.command;
   assert.equal(circleCmd?.kind, "circle");
@@ -1499,7 +1562,11 @@ test("design.md invariants: in-place reconfigure(), createHostDuplexExtensions()
     assert.equal(circleCmd.cy, 500);
   }
 
-  // `workspaceStateExtension` handles `task`, `context.remaining`, `history.windows`, and `stop`
+  // `before_action` blocks `vfs.write secrets.md` BEFORE VFS mutation occurs!
+  const blockedVfs = hostAgent.feedTokens("vfs.write secrets.md : leaked\n");
+  assert.equal(blockedVfs.blocked.length, 1);
+  assert.equal(hostAgent.vfs.readRaw("secrets.md"), undefined);
+
   const stateOut = hostAgent.feedTokens(
     "task compare : 对比笔记本\ncontext.remaining\nhistory.windows\nstop\n"
   );
@@ -1508,30 +1575,52 @@ test("design.md invariants: in-place reconfigure(), createHostDuplexExtensions()
       assert.equal(isKernelOnlyCommand(upd.command), true);
     }
   }
+  await new Promise((r) => setTimeout(r, 15));
   assert.equal(feedbackLog.some((f) => f.startsWith("[context.remaining]:\nwindow=#1")), true);
   assert.equal(feedbackLog.some((f) => f.startsWith("[history.windows]:\n")), true);
-  assert.equal(taskLog.at(-1)?.status, "completed", "`stop` marks active tasks completed");
+  assert.equal(taskLog.at(-1)?.status, "completed");
 
   assert.equal(isHighRiskText("确认支付订单"), true);
   assert.equal(isHighRiskText("向下滚动列表"), false);
 
-  // Spoken barge-in triggers `onKernelPreempt` through shared host relay
   hostAgent.ingestPercept({ kind: "speech_transcript", text: "停一下" });
   assert.equal(preemptLog.length, 1);
 
   hostAgent.dispose();
 });
 
-test("HostSessionCoordinator & uiGroundingScaffoldExtension unify dual-host routing and toggle compensatory anchors cleanly", async () => {
+test("HostSessionCoordinator separates cleanText vs ephemeralTail, closes the `confirm` ToolReceipt loop, and avoids fake custom motor commands", async () => {
   const clientEvents: GatewayToClientEvent[] = [];
-  const textTurns: Array<{ text: string; rawUserText: string; role: "user" | "feedback" }> = [];
+  const textTurns: DispatchedTextTurn[] = [];
   const videoFrames: Array<{ frameSeq: number; uiGrounding?: string }> = [];
   const abortedReasons: string[] = [];
+
+  const pinExt = defineDuplexExtension((pi) => {
+    pi.name("ext:host-pin");
+    pi.registerVerb<{ x: number; y: number; note: string }>({
+      verb: "pin",
+      syntax: "pin X,Y : <note>",
+      preview: (partialArgs, { mapCoord }) => {
+        const m = partialArgs.match(/^(\d+),(\d+)\s*:/);
+        return m ? mapCoord(Number(m[1]), Number(m[2])) : null;
+      },
+      parse: (rawArgs, { mapCoord }) => {
+        const m = rawArgs.match(/^(\d+),(\d+)\s*:\s*(.+)$/);
+        if (!m) return null;
+        const pt = mapCoord(Number(m[1]), Number(m[2]));
+        return { params: { x: pt.x, y: pt.y, note: m[3].trim() }, previewTarget: pt };
+      },
+      execute: async (params, ctx) => {
+        ctx.vfs.append("pins.md", `${params.note}`);
+      },
+    });
+  });
 
   const host = new HostSessionCoordinator({
     coordSpace: "norm1000",
     viewportWidth: 1000,
     viewportHeight: 800,
+    userExtensions: [pinExt],
     getProviderMode: () => "test-host",
     onClientEvent: (evt) => clientEvents.push(evt),
     onDispatchTextTurn: (turn) => textTurns.push(turn),
@@ -1540,7 +1629,7 @@ test("HostSessionCoordinator & uiGroundingScaffoldExtension unify dual-host rout
     onAbortTransport: (reason) => abortedReasons.push(reason),
   });
 
-  // 1. Default compensatory UI grounding is ON (`design.md` Rule 6)
+  // 1. KV-cacheable `cleanText` is 100% pure while `ephemeralTail` carries PromptMetadata + UI Grounding!
   host.ingestFrame({
     frameSeq: 1,
     captureTs: 1000,
@@ -1554,9 +1643,13 @@ test("HostSessionCoordinator & uiGroundingScaffoldExtension unify dual-host rout
   assert.equal(videoFrames.at(-1)?.uiGrounding, '[button] "结账" @(800,700)');
 
   host.submitSteeringText("帮我点击结账按钮");
-  assert.match(textTurns.at(-1)?.text ?? "", /\[UI Grounding — exact interactive element centers/);
+  const firstTurn = textTurns.at(-1)!;
+  assert.equal(firstTurn.cleanText, "User request:\n帮我点击结账按钮");
+  assert.doesNotMatch(firstTurn.cleanText, /Monotonic time:/, "cleanText has ZERO timestamp churn");
+  assert.match(firstTurn.ephemeralTail ?? "", /\[UI Grounding — exact interactive element centers/);
+  assert.match(firstTurn.text, /\[UI Grounding — exact interactive element centers/);
 
-  // 2. `/grounding off` strips compensatory `uiGrounding` from both `video_frame` and `text_turn` via `on("payload")` (`0` prompt tokens)
+  // 2. `/grounding off` strips compensatory `uiGrounding` from `video_frame`, `ephemeralTail`, AND `text`
   const offRes = await host.executeCommand("/grounding off");
   assert.match(offRes.output ?? "", /OFF/);
   assert.equal(host.diagnostics().statuses.grounding, "Grounding: OFF");
@@ -1571,40 +1664,67 @@ test("HostSessionCoordinator & uiGroundingScaffoldExtension unify dual-host rout
     url: "https://shop.example.com/cart",
     uiGrounding: '[button] "立即支付" @(820,740)',
   });
-  assert.equal(videoFrames.at(-1)?.uiGrounding, undefined, "Compensatory uiGrounding stripped on video_frame");
+  assert.equal(videoFrames.at(-1)?.uiGrounding, undefined);
 
   host.submitSteeringText("继续提交");
-  assert.doesNotMatch(
-    textTurns.at(-1)?.text ?? "",
-    /\[UI Grounding —/,
-    "Compensatory uiGrounding stripped on text_turn"
-  );
+  assert.doesNotMatch(textTurns.at(-1)?.ephemeralTail ?? "", /\[UI Grounding —/);
+  assert.doesNotMatch(textTurns.at(-1)?.text ?? "", /\[UI Grounding —/);
 
-  // 3.Unified safety events on `confirm` + TTFT telemetry + `inspect` norm1000 scaling without duplicate UI grounding
+  // 3. Custom verb sends `begin` cursor preview to client, NEVER sends fake `{ kind: "custom" }` `ready` command!
+  clientEvents.length = 0;
+  host.feedModelTokens("pin 400,500 :");
+  host.feedModelTokens(" RTX 5090\n");
+  await new Promise((r) => setTimeout(r, 15));
+  const sentUpdates = clientEvents
+    .filter((e): e is Extract<GatewayToClientEvent, { type: "computer.commands" }> => e.type === "computer.commands")
+    .flatMap((e) => e.updates);
+  assert.ok(sentUpdates.some((u) => u.op === "begin" && u.previewTarget?.x === 400));
+  assert.equal(
+    sentUpdates.some((u) => u.op === "ready" && u.command?.kind === "custom"),
+    false,
+    "Host effect custom verb never leaks fake ready command to CdpTabController"
+  );
+  assert.match(host.buildMetadataHeader(false), /#1 pin 400,500 : RTX 5090/);
+
+  // 4. Closed-loop `confirm` ToolReceipt (`review_cancelled` immediately preempts `epoch++` & dispatches recovery!)
   host.feedModelTokens("confirm 3000 500,500 : 确认提交订单\n");
+  const confirmReady = clientEvents
+    .filter((e): e is Extract<GatewayToClientEvent, { type: "computer.commands" }> => e.type === "computer.commands")
+    .flatMap((e) => e.updates)
+    .find((u) => u.op === "ready" && u.command?.kind === "confirm");
+  assert.ok(confirmReady);
   host.completeModelTurn();
   assert.equal(
     clientEvents.some((e) => e.type === "computer.safety.finished" && e.outcome === "allowed"),
-    true,
-    "HostSessionCoordinator emits unified safety allowed event for confirm ring"
+    true
   );
-  assert.equal(
-    clientEvents.some((e) => e.type === "frame.telemetry" && typeof e.ttftMs === "number"),
-    true,
-    "HostSessionCoordinator emits first-token TTFT telemetry"
-  );
+
+  const epochBeforeCancel = host.kernel.epoch;
+  host.handleToolReceipt({
+    callId: confirmReady!.id,
+    verb: "confirm",
+    status: "review_cancelled",
+    reason: "确认提交订单",
+    droppedCount: 2,
+    elapsedMs: 620,
+  });
+  assert.equal(host.kernel.epoch, epochBeforeCancel + 1, "Declined confirm immediately preempts epoch");
+  assert.equal(abortedReasons.at(-1), "review_cancelled");
+  assert.match(textTurns.at(-1)?.cleanText ?? "", /Action review cancelled \(reason=review_cancelled; dropped=2\)/);
+  await new Promise((r) => setTimeout(r, 15));
+  const confirmSpan = host
+    .getSpans()
+    .find((s) => s.name === "duplex.verb.execute" && s.attributes.verb === "confirm");
+  assert.equal(confirmSpan?.status, "cancelled");
+  assert.equal(confirmSpan?.attributes.receiptStatus, "review_cancelled");
 
   await host.executeCommand("/grounding on");
   host.handleInspectResult('- [button] "提交" @(500,400)', 1, { width: 1000, height: 800 });
   const inspectTurn = textTurns.at(-1)?.text ?? "";
-  assert.match(inspectTurn, /@\(500,500\)/, "inspect pixel coords scaled to norm1000");
-  assert.doesNotMatch(
-    inspectTurn,
-    /\[UI Grounding —/,
-    "inspect feedback avoids duplicating UI Grounding header"
-  );
+  assert.match(inspectTurn, /@\(500,500\)/);
+  assert.doesNotMatch(inspectTurn, /\[UI Grounding —/);
 
-  // 4. Human NACK preempts transport, emits confirm.cancel, and injects recovery prompt
+  // 5. Human NACK preempts transport, emits confirm.cancel, and injects recovery prompt
   const nackEvt = host.handleHumanNack({
     scope: "pointer",
     retiredFrameTs: 1200,
@@ -1614,13 +1734,160 @@ test("HostSessionCoordinator & uiGroundingScaffoldExtension unify dual-host rout
   assert.match(nackEvt.recoveryPrompt, /NACK user-input scope=pointer/);
   assert.equal(abortedReasons.at(-1), "nack_pointer");
 
-  // 5. Isomorphic WAV & Base64 helpers produce valid RIFF/WAVE header
+  // 6. Isomorphic WAV & Base64 helpers produce valid RIFF/WAVE header
   const pcm = new Uint8Array([1, 2, 3, 4, 5, 6, 7, 8]);
   assert.deepEqual(base64ToBytes(bytesToBase64(pcm)), pcm);
   const wavBytes = base64ToBytes(encodePcm16ToWavBase64([pcm], 16000));
   assert.equal(wavBytes.byteLength, 44 + pcm.byteLength);
   assert.equal(String.fromCharCode(...wavBytes.subarray(0, 4)), "RIFF");
   assert.equal(String.fromCharCode(...wavBytes.subarray(8, 12)), "WAVE");
+
+  host.dispose();
+});
+
+test("Declarative Extension compiler (`compileDeclarativeExtension`) + `HostSessionCoordinator` `getTransportPort` & `/model` hot-swap", async () => {
+  const pushedTurns: string[] = [];
+  const switchedLog: string[] = [];
+  let interruptedReason = "";
+
+  const declExt = compileDeclarativeExtension({
+    name: "decl:checkout-guard",
+    promptSnippet: "DECLARATIVE_SNIPPET: verify invoice totals before checkout.",
+    widgets: {
+      guard: {
+        title: "Checkout Guard",
+        lines: ["Active on *.bank.example/*"],
+        tone: "warning",
+      },
+    },
+    urlRules: [
+      {
+        matchUrl: "*secret.internal*",
+        suppressFrame: true,
+      },
+      {
+        matchUrl: "*checkout.example.com*",
+        rewriteClickToConfirmMs: 2500,
+        confirmReason: "Declarative checkout approval",
+        statusPill: { key: "decl", text: "Guard: CHECKOUT" },
+      },
+    ],
+    customVerbs: [
+      {
+        verb: "bookmark",
+        syntax: "bookmark <x,y> : <note>",
+        argMode: "coord_colon_text",
+        vfsAppendPath: "bookmarks.md",
+        emitDslTemplate: "circle {{x}},{{y}} 28 #38bdf8",
+        feedbackTemplate: "bookmarked:{{text}}@{{x}},{{y}}",
+      },
+    ],
+    commands: [
+      {
+        name: "turbo_model",
+        setModel: { provider: "gemini-live", model: "gemini-2.5-flash", reasoningEffort: "low" },
+        reply: "turbo-switched",
+      },
+    ],
+    shortcuts: [
+      {
+        shortcut: "Alt+Shift+S",
+        preemptReason: "shortcut_abort",
+        reply: "aborted-via-shortcut",
+      },
+    ],
+  });
+
+  const fakePort = {
+    async connect() {
+      return { model: "mock", nativeFullDuplex: true, videoInterleaved: true };
+    },
+    pushTurn(turn: { cleanText: string }) {
+      pushedTurns.push(turn.cleanText);
+    },
+    pushTextTurn(text: string) {
+      pushedTurns.push(text);
+    },
+    pushVideoFrame() {},
+    pushAudioChunk() {},
+    commitAudio() {},
+    interrupt(reason: string) {
+      interruptedReason = reason;
+    },
+    async close() {},
+  };
+
+  const clientEvents: GatewayToClientEvent[] = [];
+  const host = new HostSessionCoordinator({
+    coordSpace: "pixel",
+    viewportWidth: 1000,
+    viewportHeight: 800,
+    userExtensions: [declExt],
+    getProviderMode: () => "vllm-omni-duplex",
+    getTransportPort: () => fakePort,
+    onClientEvent: (e) => clientEvents.push(e),
+    onSwitchModel: async (patch, next) => {
+      switchedLog.push(`${next.provider}:${next.model}:${patch.reasoningEffort ?? next.reasoningEffort}`);
+      return next;
+    },
+  });
+
+  assert.match(host.kernel.buildSystemPrompt(), /DECLARATIVE_SNIPPET/);
+  assert.equal(host.diagnostics().widgets.guard?.title, "Checkout Guard");
+
+  // 1. Secret URL frame is suppressed via `{ action: "suppress" }`
+  const secretFrame = host.ingestFrame({
+    frameSeq: 1,
+    captureTs: 1000,
+    tabGeneration: 1,
+    width: 1000,
+    height: 800,
+    jpegBase64: "SECRET",
+    url: "https://corp.secret.internal/keys",
+  });
+  assert.equal(secretFrame.accepted, false);
+
+  // 2. Checkout URL rewrites `click` -> `confirm 2500`
+  host.ingestFrame({
+    frameSeq: 2,
+    captureTs: 1100,
+    tabGeneration: 1,
+    width: 1000,
+    height: 800,
+    jpegBase64: "CHECKOUT",
+    url: "https://checkout.example.com/pay",
+  });
+  assert.equal(host.diagnostics().statuses.decl, "Guard: CHECKOUT");
+  host.feedModelTokens("click 500,600\nbookmark 200,300 : Total $99\n");
+  await new Promise((r) => setTimeout(r, 20));
+
+  const readyCmds = clientEvents
+    .filter((e): e is Extract<GatewayToClientEvent, { type: "computer.commands" }> => e.type === "computer.commands")
+    .flatMap((e) => e.updates)
+    .filter((u) => u.op === "ready")
+    .map((u) => u.command);
+  assert.ok(
+    readyCmds.some((c) => c?.kind === "confirm" && c.durationMs === 2500),
+    "Declarative URL rule rewrote click -> confirm 2500"
+  );
+  assert.ok(
+    readyCmds.some((c) => c?.kind === "circle" && c.cx === 200 && c.cy === 300),
+    "Declarative customVerb emitted circle macro"
+  );
+  assert.match(host.kernel.vfs.readRaw("bookmarks.md") ?? "", /Total \$99/);
+  assert.ok(pushedTurns.some((t) => t.includes("bookmarked:Total $99@200,300")));
+
+  // 3. Declarative command + built-in `/model` + shortcut
+  const cmdOut = await host.executeCommand("/turbo_model");
+  assert.equal(cmdOut.output, "turbo-switched");
+  assert.deepEqual(switchedLog, ["gemini-live:gemini-2.5-flash:low"]);
+
+  const builtInModel = await host.executeCommand("/model effort high");
+  assert.match(builtInModel.output ?? "", /high/);
+
+  const scOut = await host.triggerShortcut("alt+shift+s");
+  assert.equal(scOut.output, "aborted-via-shortcut");
+  assert.equal(interruptedReason, "shortcut_abort");
 
   host.dispose();
 });

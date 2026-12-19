@@ -17,11 +17,11 @@
 
 **【内建】** 本仓库用第一章提到的**快慢分离**来盯屏：用极轻的本地计算先筛一遍，再决定送什么给模型。
 
-- **静态帧指纹去重（[`frameDedupeExtension`](../packages/protocol/src/duplex-extensions.ts)）**：每张截图进来时，先在输入插座 `bus.on("input")` 里做一次跨步抽样的 FNV-1a 哈希（[`computeFastFrameFingerprint`](../packages/protocol/src/timing.ts)，耗时微秒级）。如果像素指纹、页面 URL 和可见元素摘要跟上一帧完全相同，就把这一帧标为 `deduped: true`，推进最新时间戳，但不让视觉编码器重复编码同一张画面。
+- **静态帧指纹去重（[`frameDedupeExtension`](../packages/protocol/src/duplex-extensions.ts)）**：每张截图进来时，先在感知插座 `pi.on("percept")` 里做一次跨步抽样的 FNV-1a 哈希（[`computeFastFrameFingerprint`](../packages/protocol/src/timing.ts)，耗时微秒级）。如果像素指纹、页面 URL 和可见元素摘要跟上一帧完全相同，就把这一帧标为 `deduped: true`，推进最新时间戳，但不让视觉编码器重复编码同一张画面。
 - **分层无障碍树锚点（[`ax-pruner.ts`](../packages/protocol/src/ax-pruner.ts) + [`content-overlay.ts`](../packages/chrome-extension/src/content-overlay.ts)）**：截屏的同时，浏览器用 9 步流水线提取当前视口内真正可交互的元素，算出每个元素的几何中心与包围盒，拼成一份简短的文本索引随画面一起提供。针对顶部塞满几十个频道链接的门户页面，提取器专门限制了导航区配额，把上下文名额留给正文区的商品卡片、输入框和按钮。
 - **同音词就地纠偏（[`co-speech.ts`](../packages/protocol/src/co-speech.ts)）**：本地小语音模型容易把页面上的专有名词听成同音字。网关结合当前页面刚提取出的可见词表做零依赖声调拼音比对，把语音识别出的同音词在进模型前对齐到页面真实文字上。
 
-文本工具输出偶发超长，塞进历史消息数组后再按漏斗分阶段清理即可；但高频屏幕帧与每帧几十个 UI 锚点如果先进历史数组，几秒内就会撑满小模型上下文。因此在入口直接按数据寿命分流成静止帧丢弃、当帧单次投影 `on("payload")` 与精简子句历史三条支路：
+文本工具输出偶发超长，塞进历史消息数组后再按漏斗分阶段清理即可；但高频屏幕帧与每帧几十个 UI 锚点如果先进历史数组，几秒内就会撑满小模型上下文。因此在入口直接按数据寿命分流成静止帧丢弃、当帧瞬时尾部 `ephemeralTail`（`pi.on("transform_outbound")`）与精简子句历史（`cleanText`）三条支路：
 
 <div align="center">
   <img src="./assets/ch1-compaction-zh.svg" width="100%" alt="事后四级压缩漏斗与入口分流单次投影对比" />
@@ -96,11 +96,11 @@ sequenceDiagram
 
 **完全不管用。** 只要截图字节发进了模型请求（如果是云端 API，就已经离开了你的电脑），泄露就已经发生了；提示词只能约束模型“嘴上别说”，挡不住上下文留存，也挡不住网页提示词注入诱导模型读取。
 
-**【内建】** 真正的隔离必须发生在**进模型之前**。默认挂载的 [`vaultShieldExtension`](../packages/protocol/src/duplex-extensions.ts) 挂在最前端的 `bus.on("input")` 插座上：
+**【内建】** 真正的隔离必须发生在**进模型之前**。默认挂载的 [`vaultShieldExtension`](../packages/protocol/src/duplex-extensions.ts) 挂在最前端的 `pi.on("percept")` 插座上：
 
 ```ts
 // packages/protocol/src/duplex-extensions.ts
-bus.on("input", (percept, ctx) => {
+pi.on("percept", (percept, ctx) => {
   if (percept.kind !== "frame") return percept;
   const check = checkForbiddenTarget({
     url: percept.url,
@@ -109,15 +109,15 @@ bus.on("input", (percept, ctx) => {
   });
   if (check.forbidden) {
     ctx.preempt("forbidden_target_shield", "system", percept.captureTs);
-    return null; // 直接丢弃该帧，模型连一个字节都收不到
+    return { action: "suppress" }; // 直接丢弃该帧，模型连一个字节都收不到
   }
   return percept;
 });
 ```
 
-与此同时，在动作落地的另一端，浏览器内容脚本也会在 DOM 层二次拒绝向任何 `<input type="password">` 注入点击或字符。
+与此同时，在动作落地的另一端，浏览器共享模块 [`dom-guardian.ts`](../packages/chrome-extension/src/dom-guardian.ts) 也会在 DOM 层二次拒绝向任何 `<input type="password">` 注入点击或字符。
 
-- **【边界】** 这里同样要诚实说明边界：这套遮蔽守住的是“密码管理页、无痕窗口与标准密码框不进模型、不被自动点击”；如果某个网页自己用普通 `<div>` 或明文 `<input type="text">` 渲染银行卡号或密钥，单靠 URL 规则和 `type="password"` 是认不出来的，需要配合业务侧自定义的 `bus.on("input")` 域名规则（见第四章）一起拦截。
+- **【边界】** 这里同样要诚实说明边界：这套遮蔽守住的是“密码管理页、无痕窗口与标准密码框不进模型、不被自动点击”；如果某个网页自己用普通 `<div>` 或明文 `<input type="text">` 渲染银行卡号或密钥，单靠 URL 规则和 `type="password"` 是认不出来的，需要配合业务侧自定义的 `pi.on("percept")` 域名规则（见第四章）一起拦截。
 
 ---
 
@@ -133,7 +133,7 @@ bus.on("input", (percept, ctx) => {
    当上下文使用率逼近阈值，或者模型主动发出 `context.new <一句话进展摘要>`、用户输入 `/compact` 时，宿主**不暂停实时流去等待额外的总结请求**，而是同步收集三份现成材料开启新窗口：
    - 压缩发起方给出的一句话当前焦点；
    - 当前活跃任务表（`activeTasks`）与 `VFS` 文件清单；
-   - 各个扩展在 `bus.on("compact")` 插座里同步交出的关键状态摘要（例如已保存的引用条数）。
+   - 各个扩展在 `pi.on("before_compact")` 插座里同步交出的关键状态摘要（例如已保存的引用条数）。
 
 这样一来，旧窗口里的冗余滚动日志被干净利落地翻篇，而真正要接着干的活儿和记在 `pins.md` 里的比价结果原封不动地留了下来：
 
@@ -177,7 +177,7 @@ bus.on("input", (percept, ctx) => {
 1. 盯动态屏幕不能傻截全量帧：用微秒级像素指纹滤掉静止画面，只在真正变化时唤醒视觉编码。
 2. 模型擅长看图认目标，程序擅长做乘除法；用 `0–1000` 归一化坐标让模型报相对位置，像素换算交给宿主代码。
 3. 动作送达浏览器前必须核对画面是否过期（`DisplayFrameFence`），页面跳走后宁可重看一帧，也绝不按旧截图盲点。
-4. 隐私隔离不能靠提示词劝模型“别看”，必须在 `bus.on("input")` 进模型之前直接丢弃敏感帧。
+4. 隐私隔离不能靠提示词劝模型“别看”，必须在 `pi.on("percept")` 进模型之前直接丢弃敏感帧。
 5. 把需要长期留存的对比笔记写进 `VFS` 文件，窗口压缩（`/compact`）就能在不暂停实时流的前提下随时轻装翻篇。
 
 ---

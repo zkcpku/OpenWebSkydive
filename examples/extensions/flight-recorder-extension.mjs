@@ -5,10 +5,10 @@
  *   (or `OPENSKYDIVE_FLIGHT_LOG=/tmp/duplex.jsonl`)
  *
  * Demonstrates:
- *   1. `bus.registerFlag("flight-log", ...)` (`pi.registerFlag` counterpart)
- *   2. `bus.tap("*", ...)` wildcard side-channel observer (`0 ms` backpressure on `S_out(t)`)
- *   3. `bus.registerCommand("flight", ...)` & `bus.registerCommand("perfetto", ...)` live telemetry & 4-track Perfetto exporter
- *   4. `bus.on("dispose", ...)` LIFO teardown flushing queued async JSONL writes cleanly on `/reload`
+ *   1. `pi.registerFlag("flight-log", ...)` (`pi.registerFlag` counterpart)
+ *   2. `pi.observe("*", ...)` wildcard post-commit observer (`0 ms` backpressure on `S_out(t)`)
+ *   3. `pi.registerCommand("flight", ...)` & `pi.registerCommand("perfetto", ...)` live telemetry & 4-track Perfetto exporter
+ *   4. `pi.on("session_shutdown", async () => { await writeChain; })` `await`-safe LIFO flush on `/reload` & `close()`
  */
 
 import fs from "node:fs/promises";
@@ -18,17 +18,17 @@ import {
   formatPerfettoTraceJson,
 } from "@openskydive/protocol";
 
-export default defineDuplexExtension((bus) => {
+export default defineDuplexExtension((pi) => {
   const spanRing = [];
   causalSpanExtension({
     onSpan: (span) => {
       spanRing.push(span);
       if (spanRing.length > 256) spanRing.shift();
     },
-  })(bus);
+  })(pi);
 
-  bus.name("user:flight-recorder-tap");
-  bus.registerFlag("flight-log", {
+  pi.name("user:flight-recorder-tap");
+  pi.registerFlag("flight-log", {
     description: "Optional JSONL output file path for zero-backpressure flight telemetry",
     type: "string",
     default: "",
@@ -37,7 +37,7 @@ export default defineDuplexExtension((bus) => {
   let writeChain = Promise.resolve();
 
   function resolveLogPath(ctx) {
-    const flagged = ctx?.getFlag?.("flight-log") ?? bus.getFlag("flight-log");
+    const flagged = ctx?.getFlag?.("flight-log") ?? pi.getFlag("flight-log");
     if (typeof flagged === "string" && flagged.trim()) return flagged.trim();
     return process.env.OPENSKYDIVE_FLIGHT_LOG || "";
   }
@@ -49,10 +49,10 @@ export default defineDuplexExtension((bus) => {
       epoch: ctx.epoch,
       ...entry,
     });
-    const ring = ctx.state.get("flightRing") ?? [];
+    const ring = ctx.sharedState.get("flightRing") ?? [];
     ring.push(line);
     if (ring.length > 64) ring.shift();
-    ctx.state.set("flightRing", ring);
+    ctx.sharedState.set("flightRing", ring);
 
     const logPath = resolveLogPath(ctx);
     if (logPath) {
@@ -63,15 +63,15 @@ export default defineDuplexExtension((bus) => {
     return writeChain;
   }
 
-  bus.tap("*", async (evt, ctx) => {
+  pi.observe("*", async (evt, ctx) => {
     switch (evt.channel) {
-      case "impulse": {
+      case "action": {
         const imp = evt.payload;
-        if (imp.update.op === "ready" && imp.update.command) {
+        if (imp.update.op === "ready" && imp.update.action) {
           await record(
             {
               event: "impulse",
-              kind: imp.update.command.kind,
+              kind: imp.update.action.kind,
               rewrittenFrom: imp.rewrittenFrom?.kind,
             },
             ctx
@@ -81,13 +81,19 @@ export default defineDuplexExtension((bus) => {
       }
       case "preempt": {
         const p = evt.payload;
-        await record({ event: "preempt", reason: p.reason, scope: p.scope }, ctx);
+        await record({ event: "preempt", reason: p.reason }, ctx);
         break;
       }
-      case "verb_result": {
+      case "tool_result": {
         const r = evt.payload;
         await record(
-          { event: "verb_result", verb: r.verb, fenced: r.fenced, durationMs: r.durationMs },
+          {
+            event: "tool_result",
+            verb: r.verb,
+            status: r.status,
+            fenced: r.fenced,
+            durationMs: r.durationMs,
+          },
           ctx
         );
         break;
@@ -98,8 +104,8 @@ export default defineDuplexExtension((bus) => {
           {
             event: "motor_ack",
             batchSeq: ack.batchSeq,
-            completedCount: ack.completedLines.length,
-            executionMs: ack.executionMs,
+            completedCount: ack.completedCount,
+            executionMs: ack.durationMs,
             sleepCreditSavedMs: ack.sleepCreditSavedMs,
           },
           ctx
@@ -111,10 +117,10 @@ export default defineDuplexExtension((bus) => {
     }
   });
 
-  bus.registerCommand("flight", {
+  pi.registerCommand("flight", {
     description: "Inspect recent zero-backpressure flight-recorder ring buffer entries",
     handler: (_args, ctx) => {
-      const ring = ctx.state.get("flightRing") ?? [];
+      const ring = ctx.sharedState.get("flightRing") ?? [];
       const tail = ring.slice(-5);
       return tail.length > 0
         ? `FlightRecorder (${ring.length} total):\n${tail.join("\n")}`
@@ -122,7 +128,7 @@ export default defineDuplexExtension((bus) => {
     },
   });
 
-  bus.registerCommand("perfetto", {
+  pi.registerCommand("perfetto", {
     description: "Export collected causal spans as 4-track Perfetto JSON (/perfetto [output_path])",
     handler: async (args) => {
       const json = formatPerfettoTraceJson(spanRing, {
@@ -137,7 +143,7 @@ export default defineDuplexExtension((bus) => {
     },
   });
 
-  bus.on("dispose", () => {
-    void writeChain;
+  pi.on("session_shutdown", async () => {
+    await writeChain;
   });
 });

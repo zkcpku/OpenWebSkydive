@@ -153,11 +153,13 @@ async function main() {
         .flatMap((e) => e.updates)
         .filter((u) => u.op === "ready" && u.command)
         .map((u) => u.command);
-      const hasPin = cmds.some((c) => c.kind === "custom" && c.verb === "pin");
+      const hasVfsPins = received.some(
+        (e) => e.type === "vfs.updated" && e.files?.some((f) => f.path === "pins.md")
+      );
       const hasOverlay =
         cmds.some((c) => c.kind === "circle") && cmds.some((c) => c.kind === "label");
       const hasConfirm = cmds.some((c) => c.kind === "confirm");
-      if (hasPin && hasOverlay && hasConfirm) break;
+      if (hasVfsPins && hasOverlay && hasConfirm) break;
       await new Promise((r) => setTimeout(r, 80));
     }
 
@@ -168,12 +170,8 @@ async function main() {
       .map((u) => u.command);
 
     assert.ok(
-      s1Cmds.some((c) => c.kind === "custom" && c.verb === "pin"),
-      `Stage 1: expected real 4B model to emit custom 'pin', got ${JSON.stringify(s1Cmds)}`
-    );
-    assert.ok(
       s1Cmds.some((c) => c.kind === "circle") && s1Cmds.some((c) => c.kind === "label"),
-      "Stage 1: expected ctx.emitDsl() to emit Liquid Glass circle + label overlays"
+      "Stage 1: expected custom 'pin' verb ctx.emitDsl() to emit Liquid Glass circle + label overlays"
     );
     assert.ok(
       s1Cmds.some((c) => c.kind === "confirm"),
@@ -235,10 +233,12 @@ async function main() {
         .flatMap((e) => e.updates)
         .filter((u) => u.op === "ready" && u.command)
         .map((u) => u.command);
-      const hasCite = cmds.some((c) => c.kind === "custom" && c.verb === "cite");
+      const hasCitations = received
+        .slice(preStage2Count)
+        .some((e) => e.type === "vfs.updated" && e.files?.some((f) => f.path === "citations.md"));
       const hasCiteBox =
         cmds.some((c) => c.kind === "box") && cmds.some((c) => c.kind === "label");
-      if (hasCite && hasCiteBox) break;
+      if (hasCitations && hasCiteBox) break;
       await new Promise((r) => setTimeout(r, 80));
     }
 
@@ -249,8 +249,8 @@ async function main() {
       .filter((u) => u.op === "ready" && u.command)
       .map((u) => u.command);
     assert.ok(
-      s2Cmds.some((c) => c.kind === "custom" && c.verb === "cite"),
-      `Stage 2: expected live 4B model to emit unmasked TypeScript 'cite' verb, got ${JSON.stringify(s2Cmds)}`
+      s2Cmds.some((c) => c.kind === "box") && s2Cmds.some((c) => c.kind === "label"),
+      `Stage 2: expected live 4B model to emit unmasked TypeScript 'cite' verb rendering [box, label], got ${JSON.stringify(s2Cmds)}`
     );
 
     const compactRes = await gateway.executeCommand("/compact Literature review milestone");

@@ -109,7 +109,7 @@ When an unpreserved `steer` preemption fires, queued `followUp` items from the o
 
 What actually happens in code when you say *"Stop"*?
 
-1. **[Built-in] Zero-round-trip voice abort reflex**: [`bargeInReflexExtension`](../packages/protocol/src/duplex-extensions.ts) inspects incoming transcripts inside `bus.on("input")`. Matching phrases such as `"stop"`, `"cancel"`, `"不对"`, or `"停一下"` ([`isSemanticAbortUtterance`](../packages/protocol/src/co-speech.ts)) calls `ctx.preempt(...)` immediately without waiting for an LLM round-trip.
+1. **[Built-in] Zero-round-trip voice abort reflex**: [`bargeInReflexExtension`](../packages/protocol/src/duplex-extensions.ts) inspects incoming transcripts inside `pi.on("percept")`. Matching phrases such as `"stop"`, `"cancel"`, `"不对"`, or `"停一下"` ([`isSemanticAbortUtterance`](../packages/protocol/src/co-speech.ts)) calls `ctx.preempt(...)` immediately without waiting for an LLM round-trip.
 2. **[Built-in] Partial-line cancellation & `AbortSignal`**: The stream parser drops uncommitted characters and emits `op: "cancelled"`; in-flight async verbs receive `ctx.signal.aborted === true`; [`cdp-controller.ts`](../packages/chrome-extension/src/cdp-controller.ts) halts pending browser `wait` timers and live-typing queues.
 3. **[Built-in] Visual KV warmup while you speak**: On `speech_started`, the local runtime pre-encodes the current viewport into the vision KV cache; when `CoSpeechClauseDetector` slices a `200 ms` prosodic pause, decoding starts against the warm cache (`158-398 ms` warm TTFT on the local 4B model).
 
@@ -131,7 +131,7 @@ Following Chapter 6 of `pi-agent-book`, live voice, browser control, background 
 | **2. Safe Point** | Where can new input or tool switches land without tearing an action in half? | Newline `\n` boundaries for actions; `isQuiescent` for `followUp` drain | [Built-in] |
 | **3. Cancel** | How do in-flight waits, typing queues, or HTTP calls stop promptly? | `ctx.signal` (`AbortSignal`), parser `cancelled` op, extension `nack_cancel` | [Built-in] / [Boundary] |
 | **4. Preempt** | How do late remnants from superseded plans expire automatically? | Monotonic `epoch++` + `DisplayFrameFence` frame retirement | [Built-in] |
-| **5. Fast/Slow Split** | How do sub-millisecond safety reflexes avoid waiting on `300 ms` VLM inference? | Fast path: sync `on("input")`, `< 0.1 ms` `on("action")`, pre-`\n` cursor flight; Slow path: VLM inference & async `execute` | [Built-in] / [Extension] |
+| **5. Fast/Slow Split** | How do sub-millisecond safety reflexes avoid waiting on `300 ms` VLM inference? | Fast path: sync `pi.on("percept")`, `< 0.1 ms` `pi.on("before_action")`, pre-`\n` cursor flight; Slow path: VLM inference & async `execute` | [Built-in] / [Extension] |
 
 When turn-based coding agents add an always-on assistant mode, they hit the same non-blocking constraint and must force subagents asynchronous; `DuplexBus` starts with background parallel slow verbs as the default contract and gates completions on `(epoch, generation)`:
 

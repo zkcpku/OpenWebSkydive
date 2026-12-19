@@ -17,11 +17,11 @@ Pushing two full-resolution screenshots per second unconditionally causes two im
 
 **[Built-in]** OpenWebSkydive applies the **Fast/Slow Split** at observation ingress:
 
-- **Microsecond static-frame dedupe ([`frameDedupeExtension`](../packages/protocol/src/duplex-extensions.ts))**: Inside `bus.on("input")`, [`computeFastFrameFingerprint`](../packages/protocol/src/timing.ts) computes a strided FNV-1a pixel hash. If the fingerprint, URL, and UI grounding signature match the previous frame, the frame is marked `deduped: true`, advancing freshness timestamps without re-running vision encoding.
+- **Microsecond static-frame dedupe ([`frameDedupeExtension`](../packages/protocol/src/duplex-extensions.ts))**: Inside `pi.on("percept")`, [`computeFastFrameFingerprint`](../packages/protocol/src/timing.ts) computes a strided FNV-1a pixel hash. If the fingerprint, URL, and UI grounding signature match the previous frame, the frame is marked `deduped: true`, advancing freshness timestamps without re-running vision encoding.
 - **9-step pruned accessibility anchors ([`ax-pruner.ts`](../packages/protocol/src/ax-pruner.ts) + [`content-overlay.ts`](../packages/chrome-extension/src/content-overlay.ts))**: Alongside screenshots, the extension extracts interactive viewport elements with `@(x,y)` centers and caps top-nav quotas so body controls keep priority.
 - **Zero-dependency homophone alignment ([`co-speech.ts`](../packages/protocol/src/co-speech.ts))**: Before model ingress, tone-aware pinyin matching aligns ASR homophones against visible labels on the active page.
 
-Verbose CLI tool outputs only happen occasionally, so post-hoc four-stage cleanup inside `messages[]` works well for coding agents. Continuous frames and per-frame UI anchors would flood history within seconds, so `DuplexAgent` splits static-frame drops, single-call `on("payload")` projections, and clean clause history at ingress:
+Verbose CLI tool outputs only happen occasionally, so post-hoc four-stage cleanup inside `messages[]` works well for coding agents. Continuous frames and per-frame UI anchors would flood history within seconds, so `DuplexAgent` splits static-frame drops, single-call `ephemeralTail` (`pi.on("transform_outbound")`) projections, and clean `cleanText` clause history at ingress:
 
 <div align="center">
   <img src="./assets/ch1-compaction-en.svg" width="100%" alt="Post-Hoc 4-Stage Compaction Funnel vs. Ingress Split & Ephemeral Payload" />
@@ -86,11 +86,11 @@ sequenceDiagram
 
 Telling a model in its system prompt *"Please ignore passwords on screen"* does not protect privacy: once pixel bytes leave the browser in a model request, sensitive data has already entered context (or crossed the network).
 
-**[Built-in]** [`vaultShieldExtension`](../packages/protocol/src/duplex-extensions.ts) runs synchronously inside `bus.on("input")` *before* model serialization:
+**[Built-in]** [`vaultShieldExtension`](../packages/protocol/src/duplex-extensions.ts) runs synchronously inside `pi.on("percept")` *before* model serialization:
 
 ```ts
 // packages/protocol/src/duplex-extensions.ts
-bus.on("input", (percept, ctx) => {
+pi.on("percept", (percept, ctx) => {
   if (percept.kind !== "frame") return percept;
   const check = checkForbiddenTarget({
     url: percept.url,
@@ -99,15 +99,15 @@ bus.on("input", (percept, ctx) => {
   });
   if (check.forbidden) {
     ctx.preempt("forbidden_target_shield", "system", percept.captureTs);
-    return null; // Drop frame immediately; zero bytes reach the model
+    return { action: "suppress" }; // Drop frame immediately; zero bytes reach the model
   }
   return percept;
 });
 ```
 
-On the actuator side, the content script also refuses clicks or keystrokes targeting `<input type="password">`.
+On the actuator side, shared [`dom-guardian.ts`](../packages/chrome-extension/src/dom-guardian.ts) also refuses clicks or keystrokes targeting `<input type="password">`.
 
-- **[Boundary]** Built-in shielding covers password managers (`1Password`, `Bitwarden`, `chrome://settings/passwords`), incognito tabs, and `type="password"` inputs; plain-text secrets rendered inside ordinary `<div>` nodes require custom domain rules in `bus.on("input")`.
+- **[Boundary]** Built-in shielding covers password managers (`1Password`, `Bitwarden`, `chrome://settings/passwords`), incognito tabs, and `type="password"` inputs; plain-text secrets rendered inside ordinary `<div>` nodes require custom domain rules in `pi.on("percept")`.
 
 ---
 
@@ -118,7 +118,7 @@ After ten minutes of laptop comparison, pausing a live voice session for five se
 **[Built-in]** OpenWebSkydive separates working notes from rolling conversation history across three tiers:
 
 1. **In-session `VFS` ([`vfs.ts`](../packages/protocol/src/vfs.ts))**: Verbs and extensions write durable comparison notes into `pins.md` or `notes.md` via `vfs.write`, `vfs.append`, or `*** Begin Patch` blocks. `VFS` maintains a monotonic optimistic-concurrency `revision` (`exportStateSnapshot` / `restoreStateSnapshot`) that survives across context window resets and reconnects, while the session application context (`buildSessionApplicationContext`) enforces a hard `32,768`-byte ceiling separate from per-frame `PromptMetadata` headers (`Round-trip time` + `#seq` `Confirmed commands`).
-2. **Sub-millisecond window rollover ([`ContextWindowLedger`](../packages/protocol/src/context-window.ts) + `/compact`)**: When token usage crosses the watermark (or `context.new <focus>` / `/compact` runs), the host opens a fresh window synchronously by carrying over the one-line focus summary, `activeTasks` + `VFS` manifest, and synchronous `bus.on("compact")` extension summaries:
+2. **Sub-millisecond window rollover ([`ContextWindowLedger`](../packages/protocol/src/context-window.ts) + `/compact`)**: When token usage crosses the watermark (or `context.new <focus>` / `/compact` runs), the host opens a fresh window synchronously by carrying over the one-line focus summary, `activeTasks` + `VFS` manifest, and synchronous `pi.on("before_compact")` extension summaries:
 
 <div align="center">
   <img src="./assets/ch3-file-memory-en.svg" width="100%" alt="File-Centric Memory vs. Three-Tier Full-Duplex Stream State" />
@@ -131,7 +131,7 @@ After ten minutes of laptop comparison, pausing a live voice session for five se
 1. Strided FNV-1a frame deduplication avoids re-encoding static screens while keeping freshness timestamps current.
 2. Models estimate relative `0-1000` positions; deterministic host math computes exact CSS pixels.
 3. `DisplayFrameFence` blocks actions grounded on retired frames or previous tab generations.
-4. `vaultShieldExtension` drops sensitive frames inside `bus.on("input")` before model ingress.
+4. `vaultShieldExtension` drops sensitive frames inside `pi.on("percept")` before model ingress.
 5. Storing structured notes in `VFS` lets `/compact` roll windows in `< 1 ms` without pausing live speech.
 
 ---

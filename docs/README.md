@@ -17,7 +17,7 @@
 | [第一章 从回合制到全双工：循环与五个原语](./01-from-turns-to-streams.md) | 回合制在语音和盯屏场景卡在哪三处？输入流和动作流同时跑时，唤醒、安全点、取消、抢占、快慢分离这五个原语怎么落地？`coSpeak`、`steer`、`followUp` 各走哪条路？`session.bootstrap` 与三路解耦流为什么不在回执里带截图？ | [`packages/duplex-core/src/kernel.ts`](../packages/duplex-core/src/kernel.ts)、[`packages/protocol/src/host-session.ts`](../packages/protocol/src/host-session.ts) |
 | [第二章 观察空间与上下文：盯屏、坐标与窗口](./02-observation-and-context.md) | 屏幕一直在变，怎样既不漏关键变化又不重复编码静止画面？为什么坐标换算该交给程序？页面跳走后怎样按法则 B 整批截断过期动作并释放长按键？`32 KiB` 环境说明书、逐帧状态头与乐观锁 `VFS` 各管什么？ | [`packages/protocol/src/fence.ts`](../packages/protocol/src/fence.ts)、[`packages/protocol/src/vfs.ts`](../packages/protocol/src/vfs.ts) |
 | [第三章 动作空间：从 JSON 工具调用到流式行指令](./03-streaming-actions.md) | 为什么 JSON 工具调用会拖慢实时操作？单行指令怎样在 `\n` 到达前提前移光标、逐字打字？执行端如何靠单通道队列与 `#序号` 确认账本防连点？工具变多后怎样按需激活？ | [`packages/duplex-core/src/stream-parser.ts`](../packages/duplex-core/src/stream-parser.ts)、[`packages/chrome-extension/src/cdp-controller.ts`](../packages/chrome-extension/src/cdp-controller.ts) |
-| [第四章 扩展系统：把规则与新动词装进流里](./04-extensions.md) | 改提示词、写 YAML 工作流还是写扩展？统一的 `bus.on(event, handler)` 插座为什么禁止在动作检查里 `await`？`confirm` 倒计时如何原地冻结队列并在按 `Esc` 时触发 `review_cancelled` 清空尾动作？ | [`packages/omni-gateway/src/extension-loader.ts`](../packages/omni-gateway/src/extension-loader.ts)、[`examples/extensions/`](../examples/extensions/) |
+| [第四章 扩展系统：把规则与新动词装进流里](./04-extensions.md) | 改提示词、写 YAML 工作流还是写扩展？三平面 `pi.on` / `pi.observe` / `watch()` 为什么在 `before_action` 采用 Fail-Closed 同步门禁？`confirm` 倒计时如何原地冻结队列并通过 `ToolReceipt` 闭环处理确认或 `Esc` 取消？ | [`packages/omni-gateway/src/extension-loader.ts`](../packages/omni-gateway/src/extension-loader.ts)、[`examples/extensions/`](../examples/extensions/) |
 | [第五章 可观测性与评估：查世界，不听汇报](./05-observability-and-eval.md) | 没有离散轮次号以后，怎样用 `epoch` 串起 Perfetto 四轨火焰图与轻量物理回执 `motor_ack`？慢速 `inspect` 如何防重入并在超时时降级回纯视觉？怎样在真实 Chromium DOM 上独立验收？ | [`packages/duplex-core/src/spans.ts`](../packages/duplex-core/src/spans.ts)、[`benchmarks/run-eval.mjs`](../benchmarks/run-eval.mjs) |
 
 想在一页内对照 Claude Agent SDK 快速掌握完整消息生命周期、并发策略与全部插座，可先读 **[《全双工 Agent 循环工作原理》(`agent-loop.md`)](./agent-loop.md)**（[English](./agent-loop.en.md)）；遇到陌生词可随时翻阅 **[术语表](./GLOSSARY.md)**；想按具体机制直接跳进实现文件，可查 **[源码导读](./SOURCES.md)**；参与代码演进与代码审查时，请对照根目录的 **[设计准则 (`design.md`)](../design.md)**。
@@ -63,4 +63,4 @@ pnpm eval:fast
 本手册的章节组织、概念拆解方式与“内建 / 扩展 / 边界”标尺，直接受以下作品启发：
 
 - **[Dante-dan/pi-agent-book（《Pi Agent 从入门到精通》）](https://github.com/Dante-dan/pi-agent-book)**：特别是第六章关于观察与动作空间五个控制原语（唤醒、安全点、取消、抢占、快慢分离）的归纳，以及第五章关于扩展插座与补偿型 / 边界型部件的讨论。
-- **[badlogic/pi-mono](https://github.com/badlogic/pi-mono)**：展示了把内核（`pi-agent-core`）与具体产品运行时拆开、用单文件扩展承载策略的简洁设计。本项目的 `@openskydive/duplex-core` 与 `@openskydive/protocol` 分层直接借鉴了这一思路。
+- **[badlogic/pi-mono](https://github.com/badlogic/pi-mono)**：展示了把流传输底座（`pi-ai`）、内核（`pi-agent-core`）与具体产品运行时拆开、用单文件扩展承载策略的简洁设计。本项目的 `@openskydive/stream`、`@openskydive/duplex-core` 与 `@openskydive/protocol` 分层直接借鉴了这一思路。

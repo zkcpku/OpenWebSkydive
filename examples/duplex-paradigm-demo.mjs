@@ -127,10 +127,10 @@ async function main() {
       `(${harmonicUs.toFixed(2)} µs/line · ${Math.round((iterations / harmonicMs) * 1000).toLocaleString()} lines/s)`
   );
 
-  // 2. Mount standard extensions + user `pin` extension + intentionally faulty Tap
-  const slowBrokenTap = defineDuplexExtension((bus) => {
-    bus.name("test:faulty-tap");
-    bus.tap("impulse", async () => {
+  // 2. Mount standard extensions + user `pin` extension + intentionally faulty observer
+  const slowBrokenObserver = defineDuplexExtension((pi) => {
+    pi.name("test:faulty-observer");
+    pi.observe("action", async () => {
       await new Promise((r) => setTimeout(r, 80));
       throw new Error("Simulated telemetry sink outage");
     });
@@ -150,7 +150,7 @@ async function main() {
       ...createStandardDuplexExtensions(),
       causalSpanExtension({ onSpan: (sp) => collectedSpans.push(sp) }),
       pinCompareExtension,
-      slowBrokenTap,
+      slowBrokenObserver,
     ],
     onMotorUpdates: (updates) => {
       for (const u of updates) {
@@ -185,7 +185,7 @@ async function main() {
     (u) => u.op === "ready" && u.command?.kind === "confirm"
   );
   console.log(
-    `[3. Zero-Await on("action") Guard] Raw 'click 820,740' on /checkout rewritten in ` +
+    `[3. Zero-Await on("before_action") Guard] Raw 'click 820,740' on /checkout rewritten in ` +
       `${agent.diagnostics().maxValveUs} µs -> ${rewrittenClick?.command?.kind} (${
         rewrittenClick?.command?.kind === "confirm" ? rewrittenClick.command.reason : ""
       })`
@@ -204,8 +204,8 @@ async function main() {
 
   const diag = agent.diagnostics();
   console.log(
-    `[5. Causal Epoch & Tap Isolation] Voice barge-in advanced epoch ${prevEpoch} -> ${diag.epoch}; ` +
-      `isolated tap errors=${diag.tapErrors} (0 ms token stall); extensions=[${diag.extensions.join(", ")}]`
+    `[5. Causal Epoch & Observer Isolation] Voice barge-in advanced epoch ${prevEpoch} -> ${diag.epoch}; ` +
+      `isolated observer errors=${diag.observerErrors} (0 ms token stall); extensions=[${diag.extensions.join(", ")}]`
   );
 
   // 6. Event-sourced `appendEntry` + `initialEntriesJsonl` session restore + proprioceptive `motor_ack`
@@ -218,10 +218,10 @@ async function main() {
     initialEntriesJsonl: savedJournal,
     extensions: [
       coPilotGuideExtension(),
-      defineDuplexExtension((bus) => {
-        bus.name("user:proprioception-probe");
-        bus.tap("motor_ack", (ack) => {
-          motorAcks.push(`${ack.completedLines.length} lines in ${ack.executionMs}ms`);
+      defineDuplexExtension((pi) => {
+        pi.name("user:proprioception-probe");
+        pi.observe("motor_ack", (ack) => {
+          motorAcks.push(`${ack.completedLines.length} lines in ${ack.durationMs}ms`);
         });
       }),
     ],

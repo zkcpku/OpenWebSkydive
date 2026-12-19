@@ -1,4 +1,5 @@
 import type { DslCommand, InputScope, Point2D } from "@openskydive/protocol";
+import { auditDomElementForClick, deepElementFromPointInDom } from "./dom-guardian.js";
 import type { BgToOverlayMessage, OverlayToBgMessage } from "./messages.js";
 
 /**
@@ -435,36 +436,7 @@ import type { BgToOverlayMessage, OverlayToBgMessage } from "./messages.js";
   }
 
   function deepElementFromPoint(x: number, y: number): Element | null {
-    let curDoc: Document | ShadowRoot = document;
-    let curX = Math.round(x);
-    let curY = Math.round(y);
-    let hit: Element | null = null;
-
-    for (let depth = 0; depth < 8; depth++) {
-      const next: Element | null = curDoc.elementFromPoint(curX, curY);
-      if (!next || next === hit) break;
-      hit = next;
-      if ((next as HTMLElement).shadowRoot) {
-        curDoc = (next as HTMLElement).shadowRoot!;
-        continue;
-      }
-      if (next.tagName === "IFRAME") {
-        try {
-          const iframe = next as HTMLIFrameElement;
-          if (iframe.contentDocument) {
-            const rect = iframe.getBoundingClientRect();
-            curX = Math.round(curX - rect.left);
-            curY = Math.round(curY - rect.top);
-            curDoc = iframe.contentDocument;
-            continue;
-          }
-        } catch {
-          // Cross-origin iframe boundary
-        }
-      }
-      break;
-    }
-    return hit;
+    return deepElementFromPointInDom(x, y, document);
   }
 
   function renderDrawCommand(id: string, cmd: DslCommand): void {
@@ -766,51 +738,14 @@ import type { BgToOverlayMessage, OverlayToBgMessage } from "./messages.js";
       case "overlay.prepareClickAndAudit": {
         // Single-hop <0.05ms DOM Guardian probe (piercing Shadow DOM & same-origin iframes) + AI lease + TapBurst!
         if (msg.checkGuardian) {
-          const el = deepElementFromPoint(msg.x, msg.y);
-          if (el) {
-            const input = el.closest("input");
-            if (input && input.type === "password") {
-              sendResponse({
-                ok: true,
-                action: "block",
-                reason: "Password input field is shielded by Guardian",
-              });
-              return false;
-            }
-            const ctrl = el.closest('button, a, [role="button"], input[type="submit"], input[type="button"]');
-            if (ctrl) {
-              if (ctrl.getAttribute("data-skydive-guardian") === "block") {
-                sendResponse({
-                  ok: true,
-                  action: "block",
-                  reason: "Element explicitly shielded by data-skydive-guardian",
-                });
-                return false;
-              }
-              const label = (
-                (ctrl.getAttribute("aria-label") || "") +
-                " " +
-                (ctrl.textContent || "") +
-                " " +
-                ((ctrl as HTMLInputElement).value || "")
-              ).trim();
-              const isDangerClass =
-                ctrl.classList.contains("btn-danger") ||
-                ctrl.getAttribute("data-skydive-guardian") === "confirm";
-              if (
-                isDangerClass ||
-                /永久删除|删除重复|删除账单|确认删除|立即删除|销毁|清空数据|确认转账|立即支付|确认支付|delete\s+permanently|delete\s+duplicate|destroy|wire\s+transfer|pay\s+now|confirm\s+payment/i.test(
-                  label
-                )
-              ) {
-                sendResponse({
-                  ok: true,
-                  action: "require_confirm",
-                  reason: "Unconfirmed click on high-risk control: " + label.slice(0, 36),
-                });
-                return false;
-              }
-            }
+          const audit = auditDomElementForClick(deepElementFromPoint(msg.x, msg.y));
+          if (audit.action !== "allow") {
+            sendResponse({
+              ok: true,
+              action: audit.action,
+              reason: audit.reason,
+            });
+            return false;
           }
         }
         aiSessionActive = true;

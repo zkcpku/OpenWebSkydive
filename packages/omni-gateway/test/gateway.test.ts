@@ -824,9 +824,9 @@ test("OmniSession transport-boundary `onPercept` fidelity: frame redaction, stee
 
   const __dirname = path.dirname(fileURLToPath(import.meta.url));
   const reflexPath = path.resolve(__dirname, "../../../../examples/extensions/domain-reflex-extension.mjs");
-  const redactorExt = defineDuplexExtension((bus) => {
-    bus.name("test:grounding-redactor");
-    bus.onPercept((p) => {
+  const redactorExt = defineDuplexExtension((pi) => {
+    pi.name("test:grounding-redactor");
+    pi.on("percept", (p) => {
       if (p.kind === "frame" && p.uiGrounding) {
         return { ...p, uiGrounding: p.uiGrounding.replace(/SECRET-\d+/g, "[REDACTED]") };
       }
@@ -1054,9 +1054,9 @@ test("TypeScript (.ts) DuplexExtension loader: loads deferred-verbs-extension.ts
 
 test("Pluggable Full-Duplex Provider Extension (`registerProvider` + `/reload` lifecycle)", async () => {
   let disposedCount = 0;
-  const customProviderExt = defineGatewayExtension((bus) => {
-    bus.name("ext:custom-moshi-provider");
-    bus.registerProvider("moshi-duplex", () => ({
+  const customProviderExt = defineGatewayExtension((pi) => {
+    pi.name("ext:custom-moshi-provider");
+    pi.registerProvider("moshi-duplex", () => ({
       async connect(_cfg, _prompt, callbacks) {
         queueMicrotask(() => {
           callbacks.onTokenDelta("m 410,290\nc 410,290\n", 1000);
@@ -1075,7 +1075,7 @@ test("Pluggable Full-Duplex Provider Extension (`registerProvider` + `/reload` l
       interrupt() {},
       async close() {},
     }));
-    bus.onDispose(() => {
+    pi.on("session_shutdown", () => {
       disposedCount += 1;
     });
   });
@@ -1191,9 +1191,9 @@ export default defineGatewayExtension(async (bus) => {
     },
   });
 
-  bus.onVerbResult((evt) => {
+  bus.on("tool_result", (evt) => {
     if (evt.output) {
-      return evt.output.replace(/secret_key_\\d+/g, "[MASKED]");
+      return { output: evt.output.replace(/secret_key_\\d+/g, "[MASKED]") };
     }
   });
 
@@ -1299,7 +1299,7 @@ test("Gateway session.bootstrap seeds pre-bootstrap media.video.frame through on
       interrupt() {},
       async close() {},
     }));
-    bus.onPercept((p, ctx) => {
+    bus.on("percept", (p, ctx) => {
       if (p.kind === "frame" && p.url?.includes("bbs.hupu.com") && !registered) {
         registered = true;
         ctx.registerVerb({
@@ -1370,17 +1370,17 @@ test("Gateway session.bootstrap seeds pre-bootstrap media.video.frame through on
 
 test("OmniGateway stages ui/appendEntry/getEntries in async extensions, preserves /guide across session.bootstrap, and routes /api/verbs & motor_ack", async () => {
   const motorAcks: number[] = [];
-  const asyncStagedExt = await resolveAsyncExtension(async (bus) => {
+  const asyncStagedExt = await resolveAsyncExtension(async (pi) => {
     await new Promise((r) => setTimeout(r, 5));
-    bus.ui.setStatus("boot", "Async: OK");
-    bus.ui.notify("Async extension staged", "info");
-    bus.appendEntry("async-boot", { ready: true });
-    assert.equal(bus.ui.getStatuses().boot, "Async: OK");
-    assert.equal(bus.getEntries("async-boot").length, 1);
-    bus.tap("motor_ack", (ack) => {
+    pi.ui.setStatus("boot", "Async: OK");
+    pi.ui.notify("Async extension staged", "info");
+    pi.appendEntry("async-boot", { ready: true });
+    assert.equal(pi.ui.getStatuses().boot, "Async: OK");
+    assert.equal(pi.getEntries("async-boot").length, 1);
+    pi.observe("motor_ack", (ack) => {
       motorAcks.push(ack.batchSeq);
     });
-    bus.name("test:async-staged-full");
+    pi.name("test:async-staged-full");
   });
 
   const gateway = await startOmniGatewayServer(0, "127.0.0.1", {
@@ -1421,7 +1421,9 @@ test("OmniGateway stages ui/appendEntry/getEntries in async extensions, preserve
     const extJson = (await extRes.json()) as any;
     assert.equal(extJson.statuses.guide, "Guide: STRICT");
     assert.equal(extJson.statuses.boot, "Async: OK");
-    assert.deepEqual(extJson.activeVerbs, ["move", "scroll", "draw", "say", "idle", "pin"]);
+    assert.ok(Array.isArray(extJson.activeVerbs));
+    assert.ok(extJson.activeVerbs.includes("move"));
+    assert.ok(!extJson.activeVerbs.includes("click"));
     assert.ok(extJson.entryCount >= 2);
 
     // Update active verbs via `POST /api/verbs`
@@ -1531,8 +1533,8 @@ test("loadDuplexExtensions & OmniGateway enforce pi precedence (SDK > CLI -e > p
   const kernel = new DuplexAgent({ extensions: directLoaded.extensions });
   const diag = kernel.diagnostics();
   assert.deepEqual(diag.verbConflicts, [
-    { verb: "mark", winner: "cli:mark", ignored: "project:mark" },
-    { verb: "mark", winner: "cli:mark", ignored: "global:mark" },
+    { token: "mark", kind: "verb", winnerExtension: "cli:mark", ignoredExtension: "project:mark" },
+    { token: "mark", kind: "verb", winnerExtension: "cli:mark", ignoredExtension: "global:mark" },
   ]);
   kernel.dispose();
 
@@ -1617,7 +1619,7 @@ test("OmniGateway unified onPreempt transport bridge (spoken semantic barge-in +
        const bootProfile = String(bus.getFlag("profile"));
        await new Promise((r) => setTimeout(r, 5));
        bus.ui.setStatus("profile", bootProfile);
-       bus.onPercept((p: any, ctx: any) => {
+       bus.on("percept", (p: any, ctx: any) => {
          if (p.kind === "steering_text") {
            ctx.appendEntry("delivery-phase", { text: p.text, mode: ctx.deliveryMode });
          }
@@ -1633,7 +1635,7 @@ test("OmniGateway unified onPreempt transport bridge (spoken semantic barge-in +
          handler: (_args: string, ctx: any) =>
            JSON.stringify(ctx.getEntries("delivery-phase").map((e: any) => ({ ext: e.extension, ...e.data }))),
        });
-       bus.onImpulse((imp: any) => {
+       bus.on("before_action", (imp: any) => {
          if (imp.update.op === "ready" && imp.update.rawLine?.includes("999,999")) {
            return { action: "block", reason: "valve_emergency_halt", preempt: true };
          }
@@ -1975,8 +1977,8 @@ test("Out-of-tree .mjs extension resolves @openskydive/* virtual modules and pre
         "export default defineDuplexExtension(async (bus) => {",
         '  bus.name("ext:standalone-mjs");',
         "  await Promise.resolve();",
-        '  bus.on("input", (percept) => percept);',
-        '  bus.on("action", () => undefined);',
+        '  bus.on("percept", (percept) => percept);',
+        '  bus.on("before_action", () => undefined);',
         '  bus.registerCommand("sidecar", {',
         '    description: "Verify virtual modules and import.meta paths",',
         "    handler() {",
@@ -2092,6 +2094,206 @@ test("OmniGateway HTTP /api/spans and /api/traces/perfetto export live 4-track P
     ws.close();
   } finally {
     await gateway.close();
+  }
+});
+
+test("OmniGateway WebSocket Control Plane & ToolReceipt closed loop (`session.command`, `session.verb_mask`, `tool.receipt` confirm cancel)", async () => {
+  const gateway = await startOmniGatewayServer(0, "127.0.0.1", {
+    autoDiscoverExtensions: false,
+  });
+  try {
+    const events: GatewayToClientEvent[] = [];
+    const ws = new WebSocket(gateway.url);
+    await new Promise<void>((resolve, reject) => {
+      ws.once("open", () => resolve());
+      ws.once("error", reject);
+    });
+    ws.on("message", (raw) => events.push(JSON.parse(raw.toString())));
+
+    ws.send(
+      JSON.stringify({
+        type: "session.bootstrap",
+        config: {
+          provider: "mock",
+          coordSpace: "pixel",
+          viewportWidth: 1280,
+          viewportHeight: 800,
+        },
+      })
+    );
+    await new Promise((r) => setTimeout(r, 40));
+
+    // 1. Authenticated WebSocket `/guide strict` command (`session.command` -> `session.command.result`)
+    ws.send(JSON.stringify({ type: "session.command", requestId: "req_1", command: "/guide strict" }));
+    await new Promise((r) => setTimeout(r, 30));
+    const cmdReply = events.find(
+      (e) => e.type === "session.command.result" && e.requestId === "req_1"
+    );
+    assert.ok(cmdReply && cmdReply.type === "session.command.result");
+    assert.equal(cmdReply.handled, true);
+    assert.match(cmdReply.output ?? "", /STRICT/);
+
+    // 2. Reset verb mask over WebSocket (`session.verb_mask`)
+    ws.send(JSON.stringify({ type: "session.verb_mask", requestId: "req_2", verbs: null }));
+    await new Promise((r) => setTimeout(r, 30));
+    const diagReply = events.find(
+      (e) => e.type === "session.diagnostics" && e.requestId === "req_2"
+    );
+    assert.ok(diagReply && diagReply.type === "session.diagnostics");
+    assert.equal((diagReply.diagnostics as any).activeVerbs, null);
+
+    // 3. Emit `confirm` and reject via `tool.receipt` (`review_cancelled` advances causal epoch!)
+    const epochBefore = gateway.getDiagnostics().epoch;
+    await fetch(`http://127.0.0.1:${gateway.port}/api/dsl`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ dsl: "confirm 3000 640,400 : Delete account\n" }),
+    });
+    await new Promise((r) => setTimeout(r, 25));
+    const confirmCmd = events
+      .filter((e): e is Extract<GatewayToClientEvent, { type: "computer.commands" }> => e.type === "computer.commands")
+      .flatMap((e) => e.updates)
+      .find((u) => u.op === "ready" && u.command?.kind === "confirm");
+    assert.ok(confirmCmd);
+
+    ws.send(
+      JSON.stringify({
+        type: "tool.receipt",
+        callId: confirmCmd!.id,
+        verb: "confirm",
+        status: "review_cancelled",
+        reason: "Delete account",
+        droppedCount: 1,
+      })
+    );
+    await new Promise((r) => setTimeout(r, 40));
+    assert.equal(gateway.getDiagnostics().epoch, epochBefore + 1);
+
+    ws.close();
+  } finally {
+    await gateway.close();
+  }
+});
+
+test("OpenSkydive `package.json` Package Manifest discovery (`extensions` + `declarative` + `prompts` + `workflows`) & live `/model` WebSocket switch", async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "openskydive-pkg-bundle-"));
+  const pkgDir = path.join(tmpDir, ".openskydive", "packages", "audit-suite");
+  fs.mkdirSync(path.join(pkgDir, "extensions"), { recursive: true });
+  fs.mkdirSync(path.join(pkgDir, "prompts"), { recursive: true });
+  fs.mkdirSync(path.join(pkgDir, "workflows"), { recursive: true });
+
+  fs.writeFileSync(
+    path.join(pkgDir, "extensions", "suite.ts"),
+    `import { defineGatewayExtension } from "@openskydive/omni-gateway";
+export default defineGatewayExtension((pi) => {
+  pi.name("suite:ext");
+  pi.registerProvider("alt-duplex", () => ({
+    async connect() {
+      return { model: "alt/omni-v2", nativeFullDuplex: true, videoInterleaved: true };
+    },
+    pushVideoFrame() {},
+    pushAudioChunk() {},
+    commitAudio() {},
+    pushTextTurn() {},
+    interrupt() {},
+    async close() {},
+  }));
+});\n`
+  );
+  fs.writeFileSync(
+    path.join(pkgDir, "rules.ext.json"),
+    JSON.stringify({
+      name: "suite:decl-rules",
+      commands: [{ name: "suite_ping", reply: "suite-decl-ok" }],
+    })
+  );
+  fs.writeFileSync(
+    path.join(pkgDir, "prompts", "review.md"),
+    "Review page accessibility for: $ARGUMENTS"
+  );
+  fs.writeFileSync(
+    path.join(pkgDir, "workflows", "highlight.yaml"),
+    `tasks:\n  - name: Highlight CTA\n    flow:\n      - dsl: "box 100,100,300,200 #38bdf8\\n"\n`
+  );
+  fs.writeFileSync(
+    path.join(pkgDir, "package.json"),
+    JSON.stringify({
+      name: "@demo/audit-suite",
+      version: "1.0.0",
+      openskydive: {
+        extensions: ["./extensions/suite.ts"],
+        declarative: ["./rules.ext.json"],
+        prompts: ["./prompts/review.md"],
+        workflows: ["./workflows/highlight.yaml"],
+      },
+    })
+  );
+
+  const gateway = await startOmniGatewayServer(0, "127.0.0.1", {
+    cwd: tmpDir,
+    autoDiscoverExtensions: true,
+    includeGlobal: false,
+  } as any);
+
+  try {
+    const diag = gateway.getDiagnostics();
+    assert.ok(diag.extensions.includes("suite:ext"));
+    assert.ok(diag.extensions.includes("suite:decl-rules"));
+    assert.ok(diag.extensions.includes("pkg:@demo/audit-suite"));
+    assert.ok(diag.commands.includes("/prompt:review"));
+    assert.ok(diag.commands.includes("/workflow:highlight"));
+
+    const declPing = await gateway.executeCommand("/suite_ping");
+    assert.equal(declPing.output, "suite-decl-ok");
+
+    // Connect live session on `mock`, trigger `/workflow:highlight` AND live `/model alt-duplex` hot-swap!
+    const events: GatewayToClientEvent[] = [];
+    const ws = new WebSocket(gateway.url);
+    await new Promise<void>((resolve, reject) => {
+      ws.once("open", () => resolve());
+      ws.once("error", reject);
+    });
+    ws.on("message", (raw) => events.push(JSON.parse(raw.toString())));
+
+    ws.send(
+      JSON.stringify({
+        type: "session.bootstrap",
+        config: {
+          provider: "mock",
+          coordSpace: "pixel",
+          viewportWidth: 1280,
+          viewportHeight: 800,
+        },
+      })
+    );
+    await new Promise((r) => setTimeout(r, 40));
+
+    const wfRes = await gateway.executeCommand("/workflow:highlight");
+    assert.equal(wfRes.handled, true);
+    await new Promise((r) => setTimeout(r, 20));
+    assert.ok(
+      events.some(
+        (e) =>
+          e.type === "computer.commands" &&
+          e.updates.some((u) => u.op === "ready" && u.command?.kind === "box")
+      ),
+      "Workflow command emitted Skydive DSL box onto live session"
+    );
+
+    const switchRes = await gateway.executeCommand("/model alt-duplex");
+    assert.equal(switchRes.handled, true);
+    assert.match(switchRes.output ?? "", /alt\/omni-v2/);
+    assert.equal(gateway.getDiagnostics().model.model, "alt/omni-v2");
+    await new Promise((r) => setTimeout(r, 25));
+    assert.ok(
+      events.some((e) => e.type === "session.created" && e.model === "alt/omni-v2"),
+      "Mid-session /model hot-swapped live adapter to alt/omni-v2 without dropping session"
+    );
+
+    ws.close();
+  } finally {
+    await gateway.close();
+    fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
 

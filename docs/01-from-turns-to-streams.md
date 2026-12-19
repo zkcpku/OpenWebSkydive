@@ -133,7 +133,7 @@ isQuiescent(parserHasPendingLine: boolean): boolean {
 | **2. 安全点（Safe Point）** | 新信息或模式切换插在哪里才不会把动作劈成两半？ | 行指令的换行符 `\n` 边界、`followUp` 等待的 `isQuiescent` 空闲态 | 【内建】 |
 | **3. 取消（Cancel）** | 已经启动的等待、打字或网络请求怎样尽快停下？ | `ctx.signal`（`AbortSignal`）、解析器 `cancelled` 事件、插件 `nack_cancel` | 【内建】/【边界】 |
 | **4. 抢占（Preempt）** | 新意图到来时怎样让沿途残留的旧动作自动失效？ | 单调递增 `epoch++` + 画面过期围栏 `DisplayFrameFence` | 【内建】 |
-| **5. 快慢分离（Fast/Slow Split）** | 毫秒级急停和安全拦截怎样不被几百毫秒的模型推理拖慢？ | 快路径：`on("input")` 急停/遮蔽、`< 0.1 ms` `on("action")` 护栏、双光标预移；慢路径：VLM 视觉推理与异步动词 | 【内建】/【扩展】 |
+| **5. 快慢分离（Fast/Slow Split）** | 毫秒级急停和安全拦截怎样不被几百毫秒的模型推理拖慢？ | 快路径：`pi.on("percept")` 急停/遮蔽、`< 0.1 ms` `pi.on("before_action")` 护栏、双光标预移；慢路径：VLM 视觉推理与异步动词 | 【内建】/【扩展】 |
 
 半双工编码 Agent 演化到常驻在线模式时，同样会被迫把耗时子任务强制改为后台异步运行，防止堵死输入队列；全双工总线从起点就把慢动词放在后台并发执行，并在回包入口核对 `(epoch, generation)` 自动丢弃过期结果：
 

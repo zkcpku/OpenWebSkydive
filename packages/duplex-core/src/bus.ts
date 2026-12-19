@@ -1,22 +1,21 @@
 import {
   DuplexKernelEngine,
-  didActionDiscriminantChange,
   type DuplexKernelStats,
   type ExtensionSourceMeta,
 } from "./kernel.js";
-import { PrefixVerbStreamParser } from "./stream-parser.js";
 import {
-  createLinkedExecutionSignal,
+  PrefixVerbStreamParser,
+  type ParsedStreamEntry,
+} from "./stream-parser.js";
+import type { TimelineLedger, TimelineLedgerOptions, WindowResetSummary } from "./timeline.js";
+import {
   type CoreBusContext,
   type CoreEffectContext,
   type CoreExtension,
+  type CoreExtensionAPI,
   type CoreImpulse,
   type CoreMotorAck,
   type CorePreemptEvent,
-  type CoreTapChannel,
-  type CoreTapMap,
-  type CoreTapObserverFn,
-  type CoreVerbResultEvent,
   type CoreVerbSpec,
   type DuplexCommandInfo,
   type DuplexCommandResult,
@@ -26,30 +25,57 @@ import {
   type DuplexFlagInfo,
   type DuplexFlagValue,
   type DuplexJournalEntry,
+  type DuplexModelController,
+  type DuplexModelState,
+  type DuplexModelSwitchPatch,
+  type DuplexObserveChannel,
+  type DuplexObserveFn,
   type DuplexQueueMode,
+  type DuplexReasoningEffort,
+  type DuplexShortcutInfo,
+  type DuplexShortcutResult,
   type DuplexUIBindings,
+  type DuplexUserInputEvent,
   type DuplexVerbConflict,
+  type DuplexWatchHandle,
+  type DuplexWildcardEvent,
   type StreamActionUpdate,
+  type VerbMaskDelta,
+  type VerbMaskRule,
 } from "./types.js";
 
-export interface DuplexBusOptions<TPercept, TAction, TPreview = unknown> {
+export interface DuplexHarnessOptions<TPercept, TAction, TPreview = unknown> {
   idPrefix?: string;
   basePrompt?: string;
   baseEbnf?: string;
   ui?: DuplexUIBindings;
+  modelController?: DuplexModelController;
+  initialModel?: DuplexModelState;
   flags?: Record<string, DuplexFlagValue>;
   initialEntriesJsonl?: string;
   followUpMode?: DuplexQueueMode;
+  ledgerOptions?: TimelineLedgerOptions;
   extensions?: CoreExtension<TPercept, TAction, TPreview>[];
-  onActionUpdates?: (updates: StreamActionUpdate<TAction, TPreview>[], epoch: number) => void;
+  onActionUpdates?: (
+    updates: StreamActionUpdate<TAction, TPreview, any>[],
+    epoch: number
+  ) => void;
   onCoSpeakDelivered?: (percept: TPercept, epoch: number) => void;
   onSteerDelivered?: (percept: TPercept, epoch: number) => void;
   onFollowUpDrained?: (percept: TPercept, epoch: number) => void;
-  onTapError?: (channel: CoreTapChannel, error: unknown, extensionName: string) => void;
-  onExtensionError?: (hook: string, error: unknown, extensionName: string) => void;
+  onObserverError?: (
+    channel: DuplexObserveChannel,
+    error: unknown,
+    extensionName: string
+  ) => void;
+  onExtensionError?: (
+    hook: string,
+    error: unknown,
+    extensionName: string
+  ) => void;
 }
 
-export interface DuplexBusDiagnostics extends DuplexKernelStats {
+export interface DuplexHarnessDiagnostics extends DuplexKernelStats {
   seq: number;
   motorAcks: number;
   inFlightEffects: number;
@@ -57,53 +83,67 @@ export interface DuplexBusDiagnostics extends DuplexKernelStats {
   quiescent: boolean;
   verbs: string[];
   verbConflicts: DuplexVerbConflict[];
+  windowId: number;
+  windowUsedPercent: number;
 }
 
 /**
- * Domain-agnostic Full-Duplex Session Bus (`DuplexBus<TPercept, TAction, TPreview>`).
+ * Domain-agnostic Full-Duplex Session Harness (`DuplexHarness<TPercept, TAction, TPreview>`).
  */
-export class DuplexBus<TPercept, TAction, TPreview = unknown> {
+export class DuplexHarness<TPercept, TAction, TPreview = unknown> {
   private impulseSeq = 0;
   private macroSeq = 0;
   private motorAckCount = 0;
+
   readonly kernel: DuplexKernelEngine<
     TPercept,
-    CoreImpulse<TAction, TPreview>,
+    CoreImpulse<TAction, TPreview, any>,
     TAction,
-    CoreTapMap<TPercept, TAction, TPreview>,
-    CorePreemptEvent<TAction, TPreview>,
-    CoreBusContext<TPercept, TAction, TPreview>
+    TPercept,
+    CorePreemptEvent<TAction, TPreview, TPercept>,
+    CoreBusContext<TPercept, TAction, TPreview>,
+    unknown,
+    TPreview
   >;
-  readonly state: Map<string, unknown>;
+  readonly sharedState: Map<string, unknown>;
+  readonly ledger: TimelineLedger;
   readonly events: DuplexEventBus;
-  readonly parser: PrefixVerbStreamParser<TAction, TPreview>;
-  private readonly opts: DuplexBusOptions<TPercept, TAction, TPreview>;
-  private verbSpecs = new Map<string, CoreVerbSpec<TAction, TPercept, TPreview, any>>();
+  readonly parser: PrefixVerbStreamParser<TAction, TPreview, any>;
 
-  constructor(opts: DuplexBusOptions<TPercept, TAction, TPreview> = {}) {
+  private readonly opts: DuplexHarnessOptions<TPercept, TAction, TPreview>;
+  private readonly verbSpecs = new Map<
+    string,
+    CoreVerbSpec<TAction, TPercept, TPreview, any, any>
+  >();
+  private readonly runtimeMeta: ExtensionSourceMeta = {
+    name: "runtime",
+    generation: 1,
+    active: true,
+  };
+
+  constructor(opts: DuplexHarnessOptions<TPercept, TAction, TPreview> = {}) {
     this.opts = opts;
     this.kernel = new DuplexKernelEngine({
       ui: opts.ui,
+      modelController: opts.modelController,
+      initialModel: opts.initialModel,
       flags: opts.flags,
       initialEntriesJsonl: opts.initialEntriesJsonl,
       followUpMode: opts.followUpMode,
-      onTapError: (ch, err, ext) => opts.onTapError?.(ch as CoreTapChannel, err, ext),
+      ledgerOptions: opts.ledgerOptions,
+      onObserverError: (ch, err, ext) =>
+        opts.onObserverError?.(ch as DuplexObserveChannel, err, ext),
       onExtensionError: opts.onExtensionError,
     });
-    this.state = this.kernel.state;
+    this.sharedState = this.kernel.sharedState;
+    this.ledger = this.kernel.ledger;
     this.events = this.kernel.events;
-    this.parser = new PrefixVerbStreamParser<TAction, TPreview>(opts.idPrefix ?? "act");
+    this.parser = new PrefixVerbStreamParser<TAction, TPreview, any>(
+      opts.idPrefix ?? "act"
+    );
     if (opts.extensions) {
       for (const ext of opts.extensions) this.use(ext);
     }
-  }
-
-  get followUpMode(): DuplexQueueMode {
-    return this.kernel.followUpMode;
-  }
-
-  set followUpMode(mode: DuplexQueueMode) {
-    this.kernel.followUpMode = mode;
   }
 
   get epoch(): number {
@@ -112,6 +152,18 @@ export class DuplexBus<TPercept, TAction, TPreview = unknown> {
 
   get generation(): number {
     return this.kernel.generation;
+  }
+
+  get isQuiescent(): boolean {
+    return this.kernel.isQuiescent(this.parser.hasPendingLine);
+  }
+
+  get followUpMode(): DuplexQueueMode {
+    return this.kernel.followUpMode;
+  }
+
+  set followUpMode(mode: DuplexQueueMode) {
+    this.kernel.followUpMode = mode;
   }
 
   setUIBindings(ui: DuplexUIBindings): this {
@@ -132,6 +184,10 @@ export class DuplexBus<TPercept, TAction, TPreview = unknown> {
     return this.kernel.getFlags();
   }
 
+  setVerbMask(scopeOwner: string, rule: VerbMaskRule | null): VerbMaskDelta {
+    return this.kernel.setScopedVerbMask(scopeOwner, rule);
+  }
+
   setActiveVerbs(verbs: readonly string[] | null): this {
     this.kernel.setActiveVerbs(verbs);
     return this;
@@ -146,30 +202,42 @@ export class DuplexBus<TPercept, TAction, TPreview = unknown> {
     data: TData,
     extensionName = "runtime"
   ): DuplexJournalEntry<TData> {
-    return this.kernel.appendEntry(customType, data, extensionName);
+    return this.ledger.appendEntry(
+      customType,
+      data,
+      extensionName,
+      this.epoch,
+      this.generation
+    );
   }
 
   getEntries<TData = unknown>(customType?: string): DuplexJournalEntry<TData>[] {
-    return this.kernel.getEntries(customType);
+    return this.ledger.getEntries(customType);
   }
 
   exportEntriesJsonl(): string {
-    return this.kernel.exportEntriesJsonl();
+    return this.ledger.exportEntriesJsonl();
   }
 
   importEntriesJsonl(jsonl: string): number {
-    return this.kernel.importEntriesJsonl(jsonl);
+    return this.ledger.importEntriesJsonl(jsonl);
   }
 
   private mountVerbSpec(
-    spec: CoreVerbSpec<TAction, TPercept, TPreview, any>,
+    spec: CoreVerbSpec<TAction, TPercept, TPreview, any, any>,
     owner: ExtensionSourceMeta,
     isRuntimeUpdate: boolean
   ): void {
-    const claim = this.kernel.claimVerb(spec.verb, spec.aliases, owner, isRuntimeUpdate);
+    const claim = this.kernel.claimVerb(spec.verb, spec.aliases, owner, {
+      isRuntimeUpdate,
+      tier: spec.tier,
+      capability: spec.capability,
+    });
     if (!claim.accepted) return;
-    const effectiveSpec: CoreVerbSpec<TAction, TPercept, TPreview, any> =
-      spec.aliases !== undefined ? { ...spec, aliases: claim.acceptedAliases } : spec;
+    const effectiveSpec: CoreVerbSpec<TAction, TPercept, TPreview, any, any> =
+      spec.aliases !== undefined
+        ? { ...spec, aliases: claim.acceptedAliases }
+        : spec;
     this.verbSpecs.set(claim.key, effectiveSpec);
     this.parser.registerVerb(effectiveSpec);
     if (isRuntimeUpdate) {
@@ -177,43 +245,638 @@ export class DuplexBus<TPercept, TAction, TPreview = unknown> {
     }
   }
 
-  use(ext: CoreExtension<TPercept, TAction, TPreview>, fallbackName?: string): this {
+  private buildExtensionAPI(
+    reg: Parameters<
+      Parameters<typeof this.kernel.mountExtension>[1]
+    >[0]
+  ): CoreExtensionAPI<TPercept, TAction, TPreview> {
+    return {
+      name: reg.setName,
+      on: reg.on,
+      observe: reg.observe as DuplexObserveFn<
+        CoreBusContext<TPercept, TAction, TPreview>,
+        TPercept,
+        TAction,
+        TPreview,
+        TPercept
+      >,
+      events: reg.events,
+      ui: reg.ui,
+      appendEntry: reg.appendEntry,
+      getEntries: reg.getEntries,
+      registerVerb: (spec) => this.mountVerbSpec(spec, reg.meta, false),
+      registerCommand: reg.addCommand,
+      registerShortcut: reg.addShortcut,
+      registerFlag: reg.addFlag,
+      getFlag: reg.getFlag,
+      setVerbMask: reg.setVerbMask,
+      setActiveVerbs: (verbs) => {
+        this.kernel.setActiveVerbs(verbs);
+      },
+      getActiveVerbs: () => this.kernel.getActiveVerbs(),
+    };
+  }
+
+  use(
+    ext: CoreExtension<TPercept, TAction, TPreview>,
+    fallbackName?: string
+  ): this {
     this.kernel.mountExtension(fallbackName || ext.name, (reg) =>
-      ext({
-        name: reg.setName,
-        on: reg.on,
-        events: reg.events,
-        ui: reg.ui,
-        appendEntry: reg.appendEntry,
-        getEntries: reg.getEntries,
-        onPercept: reg.addFilter,
-        onImpulse: reg.addValve,
-        onVerbResult: reg.addVerbResultMutator,
-        tap: reg.addTap as CoreTapObserverFn<TPercept, TAction, TPreview>,
-        registerVerb: (spec) => this.mountVerbSpec(spec, reg.meta, false),
-        registerCommand: reg.addCommand,
-        registerFlag: reg.addFlag,
-        getFlag: reg.getFlag,
-        setActiveVerbs: (verbs) => this.setActiveVerbs(verbs),
-        getActiveVerbs: () => this.getActiveVerbs(),
-        onPrompt: reg.addPromptMutator,
-        onModelPayload: reg.addModelPayloadMutator,
-        onCompact: reg.addCompactMutator,
-        onPreempt: reg.addPreemptListener,
-        onDispose: reg.addDisposeCleanup,
-      })
+      ext(this.buildExtensionAPI(reg))
     );
     return this;
   }
 
-  compact(note?: string): string {
-    const boundGen = this.kernel.generation;
-    const extNotes = this.kernel.runCompactMutators(note, (extName) =>
-      this.createContext(this.kernel.epoch, boundGen, extName)
+  async useAsync(
+    ext: CoreExtension<TPercept, TAction, TPreview>,
+    fallbackName?: string
+  ): Promise<this> {
+    await this.kernel.mountExtensionAsync(fallbackName || ext.name, (reg) =>
+      ext(this.buildExtensionAPI(reg))
     );
-    const summary = [note?.trim(), ...extNotes].filter(Boolean).join(" | ");
-    this.events.emit("window:compacted", { summary });
-    return summary;
+    return this;
+  }
+
+  reloadExtensions(
+    extensions: readonly CoreExtension<TPercept, TAction, TPreview>[]
+  ): DuplexHarnessDiagnostics {
+    void this.kernel.clearExtensionsSync((meta) => this.createScopedContext(meta));
+    this.verbSpecs.clear();
+    this.parser.clearVerbs();
+    for (const ext of extensions) {
+      this.use(ext);
+    }
+    void this.kernel.emitSessionStart("reload", (meta) =>
+      this.createScopedContext(meta)
+    );
+    return this.diagnostics();
+  }
+
+  async reloadExtensionsAsync(
+    extensions: readonly CoreExtension<TPercept, TAction, TPreview>[]
+  ): Promise<DuplexHarnessDiagnostics> {
+    await this.kernel.emitSessionShutdown("reload", (meta) =>
+      this.createScopedContext(meta)
+    );
+    await this.kernel.clearExtensionsSync(
+      (meta) => this.createScopedContext(meta),
+      { skipShutdownHandlers: true }
+    );
+    this.verbSpecs.clear();
+    this.parser.clearVerbs();
+    for (const ext of extensions) {
+      await this.useAsync(ext);
+    }
+    await this.kernel.emitSessionStart("reload", (meta) =>
+      this.createScopedContext(meta)
+    );
+    return this.diagnostics();
+  }
+
+  private createScopedContext(
+    meta: ExtensionSourceMeta,
+    boundEpoch = this.epoch
+  ): CoreBusContext<TPercept, TAction, TPreview> {
+    const harness = this;
+    const uiFacade = this.kernel.createUIFacade(meta.name, () =>
+      this.kernel.assertExtensionActive(meta)
+    );
+
+    return {
+      get epoch() {
+        return harness.epoch;
+      },
+      get generation() {
+        return harness.generation;
+      },
+      get isQuiescent() {
+        return harness.isQuiescent;
+      },
+      get deliveryMode() {
+        return harness.kernel.deliveryMode;
+      },
+      get state() {
+        harness.kernel.assertExtensionActive(meta);
+        return harness.kernel.getExtensionState(meta.name);
+      },
+      get sharedState() {
+        harness.kernel.assertExtensionActive(meta);
+        return harness.sharedState;
+      },
+      get events() {
+        harness.kernel.assertExtensionActive(meta);
+        return harness.events;
+      },
+      get hasUI() {
+        return harness.kernel.hasUI;
+      },
+      ui: uiFacade,
+      appendEntry: (customType, data) => {
+        harness.kernel.assertExtensionActive(meta);
+        return harness.appendEntry(customType, data, meta.name);
+      },
+      getEntries: (customType) => {
+        harness.kernel.assertExtensionActive(meta);
+        return harness.getEntries(customType);
+      },
+      getFlag: (name) => {
+        harness.kernel.assertExtensionActive(meta);
+        return harness.getFlag(name);
+      },
+      preempt: (reason) => {
+        harness.kernel.assertExtensionActive(meta);
+        return harness.preempt(reason);
+      },
+      injectPercept: (percept, opts) => {
+        harness.kernel.assertExtensionActive(meta);
+        if (!opts?.allowAcrossEpochs && harness.epoch !== boundEpoch) {
+          return { accepted: false, fenced: true };
+        }
+        const res = harness.coSpeak(percept);
+        return { accepted: res.accepted, fenced: false };
+      },
+      coSpeak: (percept) => {
+        harness.kernel.assertExtensionActive(meta);
+        return harness.coSpeak(percept);
+      },
+      steer: (percept, reason) => {
+        harness.kernel.assertExtensionActive(meta);
+        return harness.steer(percept, reason);
+      },
+      followUp: (percept) => {
+        harness.kernel.assertExtensionActive(meta);
+        return harness.followUp(percept);
+      },
+      recordDeferredFact: (customType, data) => {
+        harness.kernel.assertExtensionActive(meta);
+        return harness.appendEntry(customType, data, meta.name);
+      },
+      emitDsl: (dslScript) => {
+        harness.kernel.assertExtensionActive(meta);
+        if (harness.epoch !== boundEpoch) return [];
+        const child = harness.parser.fork(`macro_${++harness.macroSeq}`);
+        const entries = [
+          ...child.feed(dslScript, boundEpoch),
+          ...child.flush(boundEpoch),
+        ];
+        return harness.processParsedEntries(entries, boundEpoch).updates;
+      },
+      setVerbMask: (rule) => {
+        harness.kernel.assertExtensionActive(meta);
+        return harness.kernel.setScopedVerbMask(meta.name, rule);
+      },
+      setActiveVerbs: (verbs) => {
+        harness.kernel.assertExtensionActive(meta);
+        harness.setActiveVerbs(verbs);
+      },
+      getActiveVerbs: () => {
+        harness.kernel.assertExtensionActive(meta);
+        return harness.getActiveVerbs();
+      },
+      registerVerb: (spec) => {
+        harness.kernel.assertExtensionActive(meta);
+        harness.mountVerbSpec(spec, meta, true);
+      },
+      getModel: () => {
+        harness.kernel.assertExtensionActive(meta);
+        return harness.kernel.getModelState();
+      },
+      setModel: (patch: DuplexModelSwitchPatch) => {
+        harness.kernel.assertExtensionActive(meta);
+        return harness.kernel.setModel(patch, meta.name, (m) =>
+          harness.createScopedContext(m, boundEpoch)
+        );
+      },
+      setReasoningEffort: (effort: DuplexReasoningEffort) => {
+        harness.kernel.assertExtensionActive(meta);
+        return harness.kernel.setReasoningEffort(effort, meta.name, (m) =>
+          harness.createScopedContext(m, boundEpoch)
+        );
+      },
+    };
+  }
+
+  ingest(
+    percept: TPercept,
+    mode: DuplexDeliveryMode = "co-speech"
+  ): { accepted: boolean; percept: TPercept | null; droppedBy?: string } {
+    this.runtimeMeta.generation = this.generation;
+    const prevMode = this.kernel.deliveryMode;
+    this.kernel.deliveryMode = mode;
+    try {
+      const filtered = this.kernel.runPerceptFilters(percept, (m) =>
+        this.createScopedContext(m)
+      );
+      if (!filtered.accepted || filtered.percept === null) {
+        return filtered;
+      }
+      this.kernel.emitObservation(
+        "percept",
+        {
+          epoch: this.epoch,
+          deliveryMode: mode,
+          percept: filtered.percept,
+        },
+        (m) => this.createScopedContext(m)
+      );
+      return filtered;
+    } finally {
+      this.kernel.deliveryMode = prevMode;
+    }
+  }
+
+  coSpeak(percept: TPercept): DuplexDeliverResult<TPercept> {
+    const res = this.ingest(percept, "co-speech");
+    if (res.accepted && res.percept !== null) {
+      this.opts.onCoSpeakDelivered?.(res.percept, this.epoch);
+    }
+    return {
+      mode: "co-speech",
+      accepted: res.accepted,
+      queued: false,
+      preempted: false,
+      epoch: this.epoch,
+      percept: res.percept,
+      droppedBy: res.droppedBy,
+    };
+  }
+
+  steer(
+    percept: TPercept,
+    reasonOrOpts: string | { reason?: string; preserveFollowUps?: boolean } = "user_steer"
+  ): DuplexDeliverResult<TPercept> {
+    const reason =
+      typeof reasonOrOpts === "string"
+        ? reasonOrOpts
+        : reasonOrOpts.reason ?? "user_steer";
+    const preserveFollowUps =
+      typeof reasonOrOpts === "object" ? Boolean(reasonOrOpts.preserveFollowUps) : false;
+    this.preempt(reason, [], { preserveFollowUps });
+    const res = this.ingest(percept, "interrupt");
+    if (res.accepted && res.percept !== null) {
+      this.opts.onSteerDelivered?.(res.percept, this.epoch);
+    }
+    return {
+      mode: "interrupt",
+      accepted: res.accepted,
+      queued: false,
+      preempted: true,
+      epoch: this.epoch,
+      percept: res.percept,
+      droppedBy: res.droppedBy,
+    };
+  }
+
+  followUp(percept: TPercept): DuplexDeliverResult<TPercept> {
+    if (this.isQuiescent) {
+      const res = this.ingest(percept, "follow-up");
+      if (res.accepted && res.percept !== null) {
+        this.opts.onFollowUpDrained?.(res.percept, this.epoch);
+      }
+      return {
+        mode: "follow-up",
+        accepted: res.accepted,
+        queued: false,
+        preempted: false,
+        epoch: this.epoch,
+        percept: res.percept,
+        droppedBy: res.droppedBy,
+      };
+    }
+    this.kernel.enqueueFollowUp(percept);
+    return {
+      mode: "follow-up",
+      accepted: true,
+      queued: true,
+      preempted: false,
+      epoch: this.epoch,
+      percept,
+    };
+  }
+
+  private drainFollowUpsIfQuiescent(): void {
+    const drained = this.kernel.drainFollowUps(this.parser.hasPendingLine);
+    for (const item of drained) {
+      const res = this.ingest(item, "follow-up");
+      if (res.accepted && res.percept !== null) {
+        this.opts.onFollowUpDrained?.(res.percept, this.epoch);
+      }
+    }
+  }
+
+  feedTokens(
+    tokenChunk: string,
+    sourceEpochOrOpts: number | { sourceEpoch?: number } = this.epoch
+  ): {
+    epoch: number;
+    updates: StreamActionUpdate<TAction, TPreview, any>[];
+    impulses: CoreImpulse<TAction, TPreview, any>[];
+    blocked: Array<{ id: string; reason: string }>;
+  } {
+    const sourceEpoch =
+      typeof sourceEpochOrOpts === "number"
+        ? sourceEpochOrOpts
+        : sourceEpochOrOpts.sourceEpoch ?? this.epoch;
+    if (sourceEpoch !== this.epoch) {
+      return { epoch: this.epoch, updates: [], impulses: [], blocked: [] };
+    }
+    this.kernel.beginStreaming();
+    this.ledger.appendText("assistant_dsl", tokenChunk, sourceEpoch);
+    const entries = this.parser.feed(tokenChunk, sourceEpoch);
+    return this.processParsedEntries(entries, sourceEpoch);
+  }
+
+  feed(
+    tokenChunk: string,
+    sourceEpochOrOpts: number | { sourceEpoch?: number } = this.epoch
+  ) {
+    return this.feedTokens(tokenChunk, sourceEpochOrOpts);
+  }
+
+  flushTokens(sourceEpochOrOpts: number | { sourceEpoch?: number } = this.epoch): {
+    epoch: number;
+    updates: StreamActionUpdate<TAction, TPreview, any>[];
+    impulses: CoreImpulse<TAction, TPreview, any>[];
+    blocked: Array<{ id: string; reason: string }>;
+  } {
+    const sourceEpoch =
+      typeof sourceEpochOrOpts === "number"
+        ? sourceEpochOrOpts
+        : sourceEpochOrOpts.sourceEpoch ?? this.epoch;
+    this.kernel.endStreaming();
+    this.kernel.markTurnCompleted();
+    if (sourceEpoch !== this.epoch) {
+      this.drainFollowUpsIfQuiescent();
+      return { epoch: this.epoch, updates: [], impulses: [], blocked: [] };
+    }
+    const entries = this.parser.flush(sourceEpoch);
+    const out = this.processParsedEntries(entries, sourceEpoch);
+    this.drainFollowUpsIfQuiescent();
+    return out;
+  }
+
+  flush(sourceEpochOrOpts: number | { sourceEpoch?: number } = this.epoch) {
+    return this.flushTokens(sourceEpochOrOpts);
+  }
+
+  private processParsedEntries(
+    entries: Array<ParsedStreamEntry<TAction, TPreview, any>>,
+    boundEpoch: number
+  ): {
+    epoch: number;
+    updates: StreamActionUpdate<TAction, TPreview, any>[];
+    impulses: CoreImpulse<TAction, TPreview, any>[];
+    blocked: Array<{ id: string; reason: string }>;
+  } {
+    const updates: StreamActionUpdate<TAction, TPreview, any>[] = [];
+    const impulses: CoreImpulse<TAction, TPreview, any>[] = [];
+    const blocked: Array<{ id: string; reason: string }> = [];
+    const maskedCommandIds = new Set<string>();
+
+    for (const entry of entries) {
+      if (boundEpoch !== this.epoch) break;
+
+      if (entry.spec && !this.kernel.isVerbActive(entry.spec.verb)) {
+        if (maskedCommandIds.has(entry.update.id)) continue;
+        maskedCommandIds.add(entry.update.id);
+        const maskedReason = `Verb "${entry.spec.verb}" is masked out of active verbs`;
+        const cancelled: StreamActionUpdate<TAction, TPreview, any> = {
+          id: entry.update.id,
+          op: "cancelled",
+          epoch: boundEpoch,
+          rawLine: entry.update.rawLine,
+          reason: maskedReason,
+        };
+        updates.push(cancelled);
+        blocked.push({ id: entry.update.id, reason: maskedReason });
+        continue;
+      }
+
+      const rawImpulse: CoreImpulse<TAction, TPreview, any> = {
+        seq: ++this.impulseSeq,
+        epoch: boundEpoch,
+        update: entry.update,
+        verb: entry.spec?.verb,
+        params: entry.params,
+        emittedAtMs: Date.now(),
+      };
+
+      const gated = this.kernel.runBeforeActionValves(
+        rawImpulse,
+        (imp) => imp.update.action,
+        (imp, nextCmd, origCmd, reason, nextParams) => ({
+          ...imp,
+          update: { ...imp.update, action: nextCmd },
+          params: nextParams !== undefined ? nextParams : imp.params,
+          rewrittenFrom: imp.rewrittenFrom ?? origCmd,
+          rewriteReason: reason ?? imp.rewriteReason,
+        }),
+        (m) => this.createScopedContext(m, boundEpoch)
+      );
+
+      if (!gated.allowed) {
+        const reason = gated.blockReason ?? "Blocked by before_action policy";
+        blocked.push({ id: entry.update.id, reason });
+        const cancelled: StreamActionUpdate<TAction, TPreview, any> = {
+          id: entry.update.id,
+          op: "cancelled",
+          epoch: boundEpoch,
+          rawLine: entry.update.rawLine,
+          reason,
+        };
+        updates.push(cancelled);
+        this.kernel.emitObservation(
+          "action",
+          { ...gated.impulse, update: cancelled },
+          (m) => this.createScopedContext(m, boundEpoch)
+        );
+        if (gated.preemptRequested) {
+          this.preempt(reason);
+          break;
+        }
+        continue;
+      }
+
+      const finalImpulse = gated.impulse;
+      impulses.push(finalImpulse);
+      updates.push(finalImpulse.update);
+      this.kernel.emitObservation("action", finalImpulse, (m) =>
+        this.createScopedContext(m, boundEpoch)
+      );
+
+      if (
+        finalImpulse.update.op === "ready" &&
+        entry.spec?.execute &&
+        !gated.skipExecute
+      ) {
+        this.dispatchVerbEffect(
+          entry.spec,
+          finalImpulse.update.id,
+          finalImpulse.params,
+          boundEpoch
+        );
+      }
+    }
+
+    if (updates.length > 0) {
+      this.opts.onActionUpdates?.(updates, boundEpoch);
+    }
+    return { epoch: this.epoch, updates, impulses, blocked };
+  }
+
+  private dispatchVerbEffect(
+    spec: CoreVerbSpec<TAction, TPercept, TPreview, any, any>,
+    callId: string,
+    params: unknown,
+    boundEpoch: number
+  ): void {
+    const genAtSchedule = this.generation;
+    const baseCtx = this.createScopedContext(
+      spec.verb
+        ? { name: `verb:${spec.verb}`, generation: genAtSchedule, active: true }
+        : this.runtimeMeta,
+      boundEpoch
+    );
+    const ctxSource = (m: ExtensionSourceMeta) => this.createScopedContext(m, boundEpoch);
+
+    this.kernel.executeBoundedEffect<CoreEffectContext<TPercept, TAction, TPreview>, TPercept | void>({
+      verb: spec.verb,
+      callId,
+      boundEpoch,
+      params,
+      executionMode: spec.executionMode,
+      defaultProgressFeedback: true,
+      buildExecContext: ({ signal, isStale, emitProgress }) => ({
+        ...baseCtx,
+        callId,
+        signal,
+        isStale,
+        emitProgress,
+      }),
+      execute: (effectCtx) => spec.execute!(params, effectCtx),
+      mapOutput: (raw) => ({
+        output: raw as TPercept | undefined,
+        injectFeedback: raw !== undefined,
+      }),
+      onDeliverResult: (reduced, _isPartial, injectFeedback) => {
+        if (injectFeedback && reduced.output !== undefined) {
+          return this.coSpeak(reduced.output).accepted;
+        }
+        return true;
+      },
+      onSettled: () => this.drainFollowUpsIfQuiescent(),
+      ctxSource,
+    });
+  }
+
+  preempt(
+    reason: string,
+    confirmedLines: readonly string[] = [],
+    opts?: { preserveFollowUps?: boolean }
+  ): CorePreemptEvent<TAction, TPreview, TPercept> {
+    const cancelled = this.parser.cancelInFlight(reason, this.epoch);
+    const preemptedEpoch = this.epoch;
+    this.ledger.truncateUnconfirmedAssistantTail(confirmedLines, preemptedEpoch);
+
+    const evt = this.kernel.advanceEpoch(
+      reason,
+      (nextEpoch, prevEpoch, discardedFollowUps) => ({
+        epoch: nextEpoch,
+        previousEpoch: prevEpoch,
+        reason,
+        cancelledUpdates: cancelled,
+        discardedFollowUps,
+      }),
+      (m) => this.createScopedContext(m),
+      opts
+    );
+    if (cancelled.length > 0) {
+      this.opts.onActionUpdates?.(cancelled, evt.previousEpoch);
+    }
+    this.kernel.emitObservation("preempt", evt, (m) => this.createScopedContext(m));
+    return evt;
+  }
+
+  ackMotorBatch<TMeta = Record<string, unknown>>(
+    ack: Omit<CoreMotorAck<TMeta>, "epoch">
+  ): CoreMotorAck<TMeta> {
+    this.motorAckCount += 1;
+    const full: CoreMotorAck<TMeta> = {
+      ...ack,
+      epoch: this.epoch,
+    };
+    this.kernel.emitObservation("motor_ack", full, (m) =>
+      this.createScopedContext(m)
+    );
+    return full;
+  }
+
+  ackMotor<TMeta = Record<string, unknown>>(
+    ack: Omit<CoreMotorAck<TMeta>, "epoch">
+  ): CoreMotorAck<TMeta> {
+    return this.ackMotorBatch(ack);
+  }
+
+  compactWindow(requestedNote?: string, warmupFrameSeq?: number): WindowResetSummary {
+    const extNotes = this.kernel.runCompactReducers(
+      {
+        windowId: this.ledger.windowId,
+        usedPercent: this.ledger.usedPercent,
+        tokenPosition: this.ledger.tokenPosition,
+        requestedNote,
+      },
+      (m) => this.createScopedContext(m)
+    );
+    const summaryParts = [
+      requestedNote?.trim() || "Rolling context window compacted",
+      ...extNotes,
+    ];
+    const snap = this.ledger.resetWindow(
+      summaryParts.join("\n"),
+      warmupFrameSeq,
+      this.epoch
+    );
+    this.kernel.emitObservation(
+      "window_compact",
+      {
+        previousWindowId: snap.previousWindowId,
+        newWindowId: snap.newWindowId,
+        carriedSummary: snap.carriedSummary,
+        tokenPosition: snap.tokenPosition,
+      },
+      (m) => this.createScopedContext(m)
+    );
+    return snap;
+  }
+
+  buildSystemPrompt(): string {
+    const verbLines: string[] = [];
+    for (const spec of this.verbSpecs.values()) {
+      if (!this.kernel.isVerbActive(spec.verb)) continue;
+      verbLines.push(
+        spec.guideline ? `- \`${spec.syntax}\` — ${spec.guideline}` : `- \`${spec.syntax}\``
+      );
+    }
+    const base = [
+      this.opts.basePrompt?.trim() ?? "",
+      verbLines.length > 0 ? `Active Verbs:\n${verbLines.join("\n")}` : "",
+    ]
+      .filter(Boolean)
+      .join("\n\n");
+    return this.kernel.runPromptMutators(base, (m) => this.createScopedContext(m));
+  }
+
+  buildEbnfGrammar(): string {
+    const rules: string[] = [];
+    for (const spec of this.verbSpecs.values()) {
+      if (!this.kernel.isVerbActive(spec.verb) || !spec.ebnfRule) continue;
+      rules.push(spec.ebnfRule);
+    }
+    if (!this.opts.baseEbnf && rules.length === 0) return "";
+    if (rules.length === 0) return this.opts.baseEbnf ?? "";
+    return [this.opts.baseEbnf ?? "", `ext_cmd ::= ${rules.join(" | ")}`]
+      .filter(Boolean)
+      .join("\n");
   }
 
   getCommands(): DuplexCommandInfo[] {
@@ -221,595 +884,67 @@ export class DuplexBus<TPercept, TAction, TPreview = unknown> {
   }
 
   executeCommand(rawInput: string): Promise<DuplexCommandResult> {
-    const boundGen = this.kernel.generation;
-    return this.kernel.executeCommand(rawInput, (extName) =>
-      this.createContext(this.kernel.epoch, boundGen, extName)
-    );
+    return this.kernel.executeCommand(rawInput, (m) => this.createScopedContext(m));
   }
 
-  reloadExtensions(extensions: CoreExtension<TPercept, TAction, TPreview>[]): this {
-    this.kernel.clearExtensions();
-    this.verbSpecs.clear();
-    this.parser.clearVerbs();
-    for (const ext of extensions) this.use(ext);
+  getShortcuts(): DuplexShortcutInfo[] {
+    return this.kernel.getShortcuts();
+  }
+
+  triggerShortcut(rawShortcut: string): Promise<DuplexShortcutResult> {
+    return this.kernel.triggerShortcut(rawShortcut, (m) => this.createScopedContext(m));
+  }
+
+  routeUserInput(event: DuplexUserInputEvent): {
+    handled: boolean;
+    text: string;
+    output?: string;
+    handledBy?: string;
+  } {
+    return this.kernel.runUserInputRouters(event, (m) => this.createScopedContext(m));
+  }
+
+  setModelController(controller: DuplexModelController | undefined): this {
+    this.kernel.setModelController(controller);
     return this;
   }
 
-  dispose(): void {
-    this.kernel.clearExtensions();
-    this.verbSpecs.clear();
-    this.parser.clearVerbs();
+  getModel(): DuplexModelState {
+    return this.kernel.getModelState();
   }
 
-  private createContext(
-    boundEpoch: number,
-    boundGeneration = this.kernel.generation,
-    sourceName = "runtime",
-    deliveryMode: DuplexDeliveryMode = "co-speech"
-  ): CoreBusContext<TPercept, TAction, TPreview> {
-    let activeEpoch = boundEpoch;
-    const isGenerationStale = () => boundGeneration !== this.kernel.generation;
-    const uiFacade = this.kernel.createUIFacade(sourceName, boundGeneration);
-    const self = this;
-    return {
-      get epoch() {
-        return activeEpoch;
-      },
-      generation: boundGeneration,
-      get isQuiescent() {
-        return self.isQuiescent;
-      },
-      deliveryMode,
-      state: this.state,
-      events: this.events,
-      get hasUI() {
-        return self.kernel.hasUI;
-      },
-      ui: uiFacade,
-      preempt: (reason) => {
-        if (isGenerationStale()) {
-          return {
-            epoch: this.kernel.epoch,
-            previousEpoch: this.kernel.epoch,
-            reason,
-            cancelledUpdates: [],
-          };
-        }
-        const evt = this.preempt(reason);
-        activeEpoch = this.kernel.epoch;
-        return evt;
-      },
-      injectPercept: (percept, opts) => {
-        if (isGenerationStale() || (!opts?.allowAcrossEpochs && activeEpoch !== this.kernel.epoch)) {
-          return { accepted: false, fenced: true };
-        }
-        const res = this.ingest(percept);
-        return { accepted: res.accepted, fenced: false };
-      },
-      coSpeak: (percept) => {
-        if (isGenerationStale()) {
-          return {
-            mode: "co-speech",
-            accepted: false,
-            queued: false,
-            percept: null,
-            epoch: this.kernel.epoch,
-            droppedBy: "generation_fenced",
-          };
-        }
-        return this.coSpeak(percept);
-      },
-      steer: (percept, reason) => {
-        if (isGenerationStale()) {
-          return {
-            mode: "interrupt",
-            accepted: false,
-            queued: false,
-            percept: null,
-            epoch: this.kernel.epoch,
-            droppedBy: "generation_fenced",
-          };
-        }
-        const res = this.steer(percept, reason);
-        activeEpoch = this.kernel.epoch;
-        return res;
-      },
-      followUp: (percept) => {
-        if (isGenerationStale()) {
-          return {
-            mode: "follow-up",
-            accepted: false,
-            queued: false,
-            percept: null,
-            epoch: this.kernel.epoch,
-            droppedBy: "generation_fenced",
-          };
-        }
-        return this.followUp(percept);
-      },
-      emitDsl: (dslScript) => {
-        if (isGenerationStale() || activeEpoch !== this.kernel.epoch) return [];
-        return this.emitDsl(dslScript, { sourceEpoch: activeEpoch });
-      },
-      appendEntry: (customType, data) => this.kernel.appendEntry(customType, data, sourceName),
-      getEntries: (customType) => this.kernel.getEntries(customType),
-      getFlag: (name) => this.kernel.getFlag(name),
-      setActiveVerbs: (verbs) => {
-        if (!isGenerationStale()) this.kernel.setActiveVerbs(verbs);
-      },
-      getActiveVerbs: () => this.kernel.getActiveVerbs(),
-      registerVerb: (spec) => {
-        if (!isGenerationStale()) {
-          this.mountVerbSpec(spec, { name: sourceName }, true);
-        }
-      },
-    };
+  setModel(patch: DuplexModelSwitchPatch, source = "runtime"): Promise<DuplexModelState> {
+    return this.kernel.setModel(patch, source, (m) => this.createScopedContext(m));
   }
 
-  emitDsl(
-    dslScript: string,
-    opts?: { sourceEpoch?: number }
-  ): StreamActionUpdate<TAction, TPreview>[] {
-    if (opts?.sourceEpoch !== undefined && opts.sourceEpoch < this.kernel.epoch) {
-      return [];
-    }
-    const epoch = this.kernel.epoch;
-    const macroParser = this.parser.fork(`${this.opts.idPrefix ?? "act"}_ext_${++this.macroSeq}`);
-    const normalized = dslScript.endsWith("\n") ? dslScript : `${dslScript}\n`;
-    const parsedItems = [...macroParser.feed(normalized, epoch), ...macroParser.flush(epoch)];
-    return this.routeParsed(parsedItems, epoch);
+  setReasoningEffort(effort: DuplexReasoningEffort, source = "runtime"): Promise<DuplexModelState> {
+    return this.kernel.setReasoningEffort(effort, source, (m) => this.createScopedContext(m));
   }
 
-  get isQuiescent(): boolean {
-    return this.kernel.isQuiescent(this.parser.hasPendingLine);
+  watch(): DuplexWatchHandle<
+    DuplexWildcardEvent<TPercept, TAction, TPreview, TPercept, any>
+  > {
+    return this.kernel.watch(this.parser.hasPendingLine);
   }
 
-  markTurnDispatched(): void {
-    this.kernel.awaitingTurn = true;
-  }
-
-  prepareModelPayload<TPayload>(payload: TPayload): TPayload | null {
-    const boundGen = this.kernel.generation;
-    return this.kernel.runModelPayloadMutators(payload, (extName) =>
-      this.createContext(this.kernel.epoch, boundGen, extName)
-    );
-  }
-
-  clearFollowUpQueue(): TPercept[] {
-    return this.kernel.clearFollowUps();
-  }
-
-  private drainFollowUpsIfQuiescent(): void {
-    this.kernel.drainFollowUps(
-      () => this.isQuiescent,
-      (percept, deliveryMode) => this.ingest(percept, { deliveryMode }),
-      this.opts.onFollowUpDrained
-    );
-  }
-
-  deliver(
-    percept: TPercept,
-    opts?: { mode?: DuplexDeliveryMode; reason?: string; preserveFollowUps?: boolean }
-  ): DuplexDeliverResult<TPercept> {
-    return this.kernel.deliverIntent(percept, {
-      mode: opts?.mode,
-      reason: opts?.reason,
-      preserveFollowUps: opts?.preserveFollowUps,
-      isIdleFn: () => this.isQuiescent,
-      preemptFn: (reason, preserveFollowUps) => this.preempt(reason, { preserveFollowUps }),
-      ingestFn: (p, deliveryMode) => this.ingest(p, { deliveryMode }),
-      onCoSpeak: this.opts.onCoSpeakDelivered,
-      onSteer: this.opts.onSteerDelivered,
-      onFollowUp: this.opts.onFollowUpDrained,
-    });
-  }
-
-  coSpeak(percept: TPercept): DuplexDeliverResult<TPercept> {
-    return this.deliver(percept, { mode: "co-speech" });
-  }
-
-  steer(
-    percept: TPercept,
-    reasonOrOpts: string | { reason?: string; preserveFollowUps?: boolean } = "steer"
-  ): DuplexDeliverResult<TPercept> {
-    if (typeof reasonOrOpts === "string") {
-      return this.deliver(percept, { mode: "interrupt", reason: reasonOrOpts });
-    }
-    return this.deliver(percept, {
-      mode: "interrupt",
-      reason: reasonOrOpts.reason ?? "steer",
-      preserveFollowUps: reasonOrOpts.preserveFollowUps,
-    });
-  }
-
-  followUp(percept: TPercept): DuplexDeliverResult<TPercept> {
-    return this.deliver(percept, { mode: "follow-up" });
-  }
-
-  ingest(
-    percept: TPercept,
-    opts?: { deliveryMode?: DuplexDeliveryMode }
-  ): { accepted: boolean; percept: TPercept | null; droppedBy?: string } {
-    const boundGen = this.kernel.generation;
-    const deliveryMode = opts?.deliveryMode ?? "co-speech";
-    const ctxFactory = (extName: string) =>
-      this.createContext(this.kernel.epoch, boundGen, extName, deliveryMode);
-    const filtered = this.kernel.runFilters(percept, ctxFactory);
-    if (!filtered.accepted || filtered.percept === null) {
-      return filtered;
-    }
-    this.kernel.emitTap("percept", filtered.percept, ctxFactory);
-    return filtered;
-  }
-
-  feed(
-    tokenDelta: string,
-    opts?: { sourceEpoch?: number }
-  ): StreamActionUpdate<TAction, TPreview>[] {
-    if (opts?.sourceEpoch !== undefined && opts.sourceEpoch < this.kernel.epoch) {
-      return [];
-    }
-    if (tokenDelta.length > 0) {
-      this.kernel.streamActive = true;
-      this.kernel.awaitingTurn = false;
-    }
-    const epoch = this.kernel.epoch;
-    const parsedItems = this.parser.feed(tokenDelta, epoch);
-    return this.routeParsed(parsedItems, epoch);
-  }
-
-  flush(): StreamActionUpdate<TAction, TPreview>[] {
-    this.kernel.streamActive = false;
-    this.kernel.awaitingTurn = false;
-    const epoch = this.kernel.epoch;
-    const out = this.routeParsed(this.parser.flush(epoch), epoch);
-    this.drainFollowUpsIfQuiescent();
-    return out;
-  }
-
-  ackMotor<TMeta = unknown>(
-    ack: Omit<CoreMotorAck<TMeta>, "epoch"> & { epoch?: number }
-  ): CoreMotorAck<TMeta> {
-    const epoch = ack.epoch ?? this.kernel.epoch;
-    const boundGen = this.kernel.generation;
-    const fullAck: CoreMotorAck<TMeta> = {
-      ...ack,
-      epoch,
-    };
-    this.motorAckCount += 1;
-    this.kernel.emitTap("motor_ack", fullAck, (extName) =>
-      this.createContext(epoch, boundGen, extName)
-    );
-    return fullAck;
-  }
-
-  private routeParsed(
-    items: Array<{
-      update: StreamActionUpdate<TAction, TPreview>;
-      spec?: CoreVerbSpec<TAction, any, TPreview, any>;
-      params?: unknown;
-    }>,
-    epoch: number
-  ): StreamActionUpdate<TAction, TPreview>[] {
-    if (items.length === 0) return [];
-    const accepted: StreamActionUpdate<TAction, TPreview>[] = [];
-    const boundGen = this.kernel.generation;
-    const ctxCache = new Map<string, CoreBusContext<TPercept, TAction, TPreview>>();
-    const getExtCtx = (extName: string) => {
-      let cached = ctxCache.get(extName);
-      if (!cached) {
-        cached = this.createContext(epoch, boundGen, extName);
-        ctxCache.set(extName, cached);
-      }
-      return cached;
-    };
-    const blockedIds = new Set<string>();
-
-    for (const item of items) {
-      if (blockedIds.has(item.update.id)) continue;
-
-      if (item.spec && !this.kernel.isVerbActive(item.spec.verb, item.spec.aliases)) {
-        blockedIds.add(item.update.id);
-        accepted.push({
-          id: item.update.id,
-          op: "cancelled",
-          epoch,
-          rawLine: item.update.rawLine,
-          reason: `Verb "${item.spec.verb}" is inactive in current mode`,
-        });
-        continue;
-      }
-
-      const impulse: CoreImpulse<TAction, TPreview> = {
-        epoch,
-        seq: ++this.impulseSeq,
-        update: item.update,
-      };
-      let effectiveParams = item.params;
-      let skipExecute = false;
-
-      const valveOut = this.kernel.runValves(impulse, getExtCtx, (nextCmd, reason, meta) => {
-        if (impulse.update.action !== undefined) {
-          const prevAction = impulse.update.action;
-          impulse.rewrittenFrom = impulse.rewrittenFrom ?? prevAction;
-          impulse.rewriteReason = reason;
-          impulse.update = { ...impulse.update, action: nextCmd };
-          if (meta?.params !== undefined) {
-            effectiveParams = meta.params;
-          } else if (effectiveParams === undefined || effectiveParams === prevAction) {
-            effectiveParams = nextCmd;
-          }
-          if (typeof meta?.skipExecute === "boolean") {
-            skipExecute = meta.skipExecute;
-          } else if (didActionDiscriminantChange(prevAction, nextCmd)) {
-            skipExecute = true;
-          }
-        }
-      });
-
-      if (valveOut.blockedReason !== undefined) {
-        blockedIds.add(item.update.id);
-        accepted.push({
-          id: item.update.id,
-          op: "cancelled",
-          epoch,
-          rawLine: item.update.rawLine,
-          reason: valveOut.blockedReason,
-        });
-        if (valveOut.preempt) {
-          this.preempt(valveOut.blockedReason);
-          break;
-        }
-        continue;
-      }
-
-      accepted.push(impulse.update);
-      this.kernel.emitTap("impulse", impulse, getExtCtx);
-
-      if (impulse.update.op === "ready" && item.spec?.execute && !skipExecute) {
-        const spec = item.spec;
-        const execParams = effectiveParams ?? {};
-        const boundEpoch = epoch;
-        const boundGeneration = this.kernel.generation;
-        const parentSignal = this.kernel.scopeSignal;
-        const { signal, cleanup } = createLinkedExecutionSignal(parentSignal);
-        const startMs = Date.now();
-        let settled = false;
-        const isInvocationStale = () =>
-          parentSignal.aborted ||
-          boundEpoch !== this.kernel.epoch ||
-          boundGeneration !== this.kernel.generation;
-        const ownerName = this.kernel.getVerbOwnerName(spec.verb);
-        const baseCtx = this.createContext(boundEpoch, boundGeneration, ownerName);
-        const scopedCtxFactory = (extName: string) =>
-          this.createContext(boundEpoch, boundGeneration, extName);
-        const effectCtx: CoreEffectContext<TPercept, TAction, TPreview> = Object.assign(
-          baseCtx,
-          {
-            actionId: impulse.update.id,
-            signal,
-            isStale: isInvocationStale,
-            emitProgress: (progress: TPercept, opts?: { injectPercept?: boolean }) => {
-              if (settled || isInvocationStale()) {
-                return { accepted: false, fenced: true };
-              }
-              let suppressed = false;
-              let accepted = true;
-              if (opts?.injectPercept) {
-                const patched = this.kernel.runVerbResultMutators<
-                  TPercept,
-                  CoreVerbResultEvent<TPercept>
-                >(
-                  {
-                    verb: spec.verb,
-                    actionId: impulse.update.id,
-                    epoch: boundEpoch,
-                    params: execParams,
-                    result: progress,
-                    partial: true,
-                    isError: false,
-                  },
-                  "result",
-                  scopedCtxFactory
-                );
-                suppressed = patched.suppressed;
-                if (!suppressed && patched.value !== undefined) {
-                  accepted = baseCtx.injectPercept(patched.value).accepted;
-                } else if (suppressed) {
-                  accepted = false;
-                }
-              }
-              this.kernel.emitTap(
-                "effect",
-                {
-                  verb: spec.verb,
-                  epoch: boundEpoch,
-                  fenced: false,
-                  durationMs: Math.max(0, Date.now() - startMs),
-                  partial: true,
-                  suppressed,
-                },
-                scopedCtxFactory
-              );
-              return { accepted, fenced: false };
-            },
-          }
-        );
-        const runEffect = async () => {
-          if (effectCtx.isStale()) {
-            settled = true;
-            cleanup();
-            this.kernel.endEffect();
-            this.drainFollowUpsIfQuiescent();
-            this.kernel.emitTap(
-              "effect",
-              { verb: spec.verb, epoch: boundEpoch, fenced: true, durationMs: 0 },
-              scopedCtxFactory
-            );
-            return;
-          }
-          try {
-            const feedback = await spec.execute!(execParams, effectCtx);
-            settled = true;
-            const fenced = effectCtx.isStale();
-            let suppressed = false;
-            if (!fenced && feedback !== undefined) {
-              const patched = this.kernel.runVerbResultMutators<
-                TPercept,
-                CoreVerbResultEvent<TPercept>
-              >(
-                {
-                  verb: spec.verb,
-                  actionId: impulse.update.id,
-                  epoch: boundEpoch,
-                  params: execParams,
-                  result: feedback as TPercept,
-                  partial: false,
-                  isError: false,
-                },
-                "result",
-                scopedCtxFactory
-              );
-              suppressed = patched.suppressed;
-              if (!suppressed && patched.value !== undefined) {
-                effectCtx.injectPercept(patched.value);
-              }
-            }
-            this.kernel.emitTap(
-              "effect",
-              {
-                verb: spec.verb,
-                epoch: boundEpoch,
-                fenced,
-                durationMs: Date.now() - startMs,
-                suppressed: suppressed || undefined,
-              },
-              scopedCtxFactory
-            );
-          } catch (err: any) {
-            settled = true;
-            const errMsg = String(err?.message ?? err);
-            const fenced = effectCtx.isStale();
-            if (!fenced) {
-              const recovered = this.kernel.runVerbResultMutators<
-                TPercept,
-                CoreVerbResultEvent<TPercept>
-              >(
-                {
-                  verb: spec.verb,
-                  actionId: impulse.update.id,
-                  epoch: boundEpoch,
-                  params: execParams,
-                  result: undefined,
-                  partial: false,
-                  isError: true,
-                  error: errMsg,
-                },
-                "result",
-                scopedCtxFactory
-              );
-              if (!recovered.suppressed && recovered.value !== undefined) {
-                effectCtx.injectPercept(recovered.value);
-              }
-            }
-            this.kernel.emitTap(
-              "effect",
-              {
-                verb: spec.verb,
-                epoch: boundEpoch,
-                fenced,
-                durationMs: Date.now() - startMs,
-                error: errMsg,
-              },
-              scopedCtxFactory
-            );
-          } finally {
-            settled = true;
-            cleanup();
-            this.kernel.endEffect();
-            this.drainFollowUpsIfQuiescent();
-          }
-        };
-        this.kernel.scheduleVerbEffect(spec.verb, spec.executionMode, runEffect);
-      }
-    }
-
-    if (accepted.length > 0) {
-      this.opts.onActionUpdates?.(accepted, epoch);
-    }
-    return accepted;
-  }
-
-  preempt(
-    reason: string,
-    opts?: { preserveFollowUps?: boolean }
-  ): CorePreemptEvent<TAction, TPreview, TPercept> {
-    const { previousEpoch, epoch, discardedFollowUps } = this.kernel.advanceEpoch(reason, opts);
-    const cancelledUpdates = this.parser.cancelInFlight(reason, epoch);
-    const evt: CorePreemptEvent<TAction, TPreview, TPercept> = {
-      epoch,
-      previousEpoch,
-      reason,
-      cancelledUpdates,
-      discardedFollowUps,
-    };
-    const boundGen = this.kernel.generation;
-    const ctxFactory = (extName: string) => this.createContext(epoch, boundGen, extName);
-    this.kernel.notifyPreempt(evt, ctxFactory);
-    this.kernel.emitTap("preempt", evt, ctxFactory);
-    if (cancelledUpdates.length > 0) {
-      this.opts.onActionUpdates?.(cancelledUpdates, epoch);
-    }
-    return evt;
-  }
-
-  buildSystemPrompt(baseOverride?: string): string {
-    let prompt = baseOverride ?? this.opts.basePrompt ?? "";
-    const activeSpecs = [...this.verbSpecs.values()].filter((s) =>
-      this.kernel.isVerbActive(s.verb, s.aliases)
-    );
-    if (activeSpecs.length > 0) {
-      const lines = ["DSL VERBS (1 command per line, zero JSON):"];
-      for (const s of activeSpecs) {
-        lines.push(s.guideline ? `- \`${s.syntax}\` — ${s.guideline}` : `- \`${s.syntax}\``);
-      }
-      prompt = prompt ? `${prompt}\n\n${lines.join("\n")}` : lines.join("\n");
-    }
-    const boundGen = this.kernel.generation;
-    return this.kernel.applyPromptMutators(prompt, (extName) =>
-      this.createContext(this.kernel.epoch, boundGen, extName)
-    );
-  }
-
-  buildEbnfGrammar(): string {
-    const rules: Array<{ name: string; body: string }> = [];
-    for (const s of this.verbSpecs.values()) {
-      if (s.ebnfRule?.trim() && this.kernel.isVerbActive(s.verb, s.aliases)) {
-        rules.push({
-          name: `${s.verb.replace(/[^a-zA-Z0-9_]/g, "_")}_cmd`,
-          body: s.ebnfRule.trim(),
-        });
-      }
-    }
-    if (rules.length === 0) return this.opts.baseEbnf ?? "";
-    const alt = rules.map((r) => r.name).join(" | ");
-    const defs = rules.map((r) => `${r.name} ::= ${r.body}`).join("\n");
-    if (!this.opts.baseEbnf) {
-      return `root ::= line ("\\n" line)* ("\\n")?\nline ::= ${alt}\n${defs}`;
-    }
-    return `${this.opts.baseEbnf.replace(/^(line ::= .+)$/m, `$1 | ${alt}`)}\n${defs}`;
-  }
-
-  diagnostics(): DuplexBusDiagnostics {
+  diagnostics(): DuplexHarnessDiagnostics {
     return {
       ...this.kernel.stats(),
       seq: this.impulseSeq,
       motorAcks: this.motorAckCount,
-      inFlightEffects: this.kernel.inFlightCount,
-      followUpQueued: this.kernel.followUpQueueLength,
+      inFlightEffects: this.kernel.inFlightEffects,
+      followUpQueued: this.kernel.followUpQueuedCount,
       quiescent: this.isQuiescent,
       verbs: [...this.verbSpecs.keys()],
       verbConflicts: this.kernel.getVerbConflicts(),
+      windowId: this.ledger.windowId,
+      windowUsedPercent: this.ledger.usedPercent,
     };
   }
 }
+
+export {
+  DuplexHarness as DuplexBus,
+  type DuplexHarnessOptions as DuplexBusOptions,
+  type DuplexHarnessDiagnostics as DuplexBusDiagnostics,
+};

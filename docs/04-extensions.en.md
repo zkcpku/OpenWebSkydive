@@ -2,7 +2,7 @@
 
 [简体中文](./04-extensions.md) | **English**
 
-> **Reading path**: Pick the lightest surface before writing code (4.1), wire into the unified `bus.on(event, handler)` sockets and understand why `await` is banned on the hot path (4.2), rewrite risky clicks into `confirm 4000` countdowns without pausing speech (4.3), register custom streaming verbs like `pin` (4.4), and manage zero-token replay state, `.ts` hot reload, and security boundaries (4.5 to 4.6).
+> **Reading path**: Pick the lightest surface before writing code (4.1), wire into the three-plane `pi.on` / `pi.observe` / `watch()` surfaces and understand fail-closed hot-path rules (4.2), rewrite risky clicks into `confirm 4000` countdowns without pausing speech (4.3), register custom streaming verbs like `pin` (4.4), and manage zero-token replay state, `.ts` hot reload, and security boundaries (4.5 to 4.6).
 
 ---
 
@@ -14,7 +14,8 @@ Before writing an extension, ask whether a lighter layer solves the problem:
 | :--- | :--- | :--- |
 | Reply concisely; prefer 16GB laptops | **System prompt / spoken instruction** | Soft preference; no safety harm on occasional drift |
 | Fill the same 5 reimbursement fields every Friday | **Declarative YAML workflow** ([`examples/expense-workflow.yaml`](../examples/expense-workflow.yaml)) | Fixed repeatable sequence |
-| Gate checkout clicks, shield vaults, add `pin X,Y : note`, or unmask verbs by URL | **Single-file extension (`DuplexExtension`)** | Requires host-enforced guarantees, custom parser/EBNF rules, or stateful hooks |
+| Add URL guards, custom macro verbs, or live widgets in Pure Standalone Chrome MV3 Mode (zero Node server) | **CSP-safe Declarative Extension (`.ext.json` / `/ext import`)** ([`declarative-extension.ts`](../packages/protocol/src/declarative-extension.ts)) | Zero `eval`, persists in `chrome.storage.local`, and hot-reloads under strict MV3 CSP |
+| Gate checkout clicks, shield vaults, add `pin X,Y : note`, switch models mid-session, or ship reusable capability bundles | **Single-file extension (`DuplexExtension`) or `package.json` `"openskydive"` package** | Requires host-enforced guarantees, custom parser/EBNF rules, stateful hooks, or bundled prompts/workflows |
 
 **Rule of thumb**: soft preferences belong in prompts, fixed sequences belong in YAML, and host-enforced invariants or new verbs belong in extensions. `@openskydive/duplex-core` and `@openskydive/protocol` act as the reusable **Scaffold**, while single-file extensions compose domain **Harnesses**:
 
@@ -24,45 +25,53 @@ Before writing an extension, ask whether a lighter layer solves the problem:
 
 ---
 
-## 4.2 Events are sockets on a moving stream: `bus.on(event, handler)`
+## 4.2 Three-Plane Extension API: `pi.on(...)`, `pi.observe(...)` & `watch()`
 
-Just as `pi` extensions subscribe via `pi.on(event, handler)`, OpenWebSkydive provides a unified **`bus.on(event, handler)`** socket across the stream lifecycle:
+Following `pi`'s clean separation between synchronous interception and detached telemetry, OpenWebSkydive splits extension surfaces into three planes: **inline mutators/gates (`pi.on`)**, **microtask-isolated observers (`pi.observe`)**, and **gapless snapshot + delta streams (`agent.watch()`)**:
 
 <div align="center">
-  <img src="./assets/extension-hooks-lifecycle-en.svg" width="100%" alt="Extension Discovery, .ts Virtual Loader & Unified bus.on(...) Sockets" />
+  <img src="./assets/extension-hooks-lifecycle-en.svg" width="100%" alt="Extension Discovery, .ts Virtual Loader & Three-Plane Extension Sockets" />
 </div>
 
-| Socket | When it fires | Typical use | Async `await` allowed? |
+| Surface | When it fires | Typical use | Async `await` allowed? |
 | :--- | :--- | :--- | :--- |
-| `bus.on("input", fn)` | Percept enters the bus before reaching the model | Drop forbidden frames (`null`), dedupe static frames, unmask verbs by URL | **No** (sync `< 1 ms`) |
-| `bus.on("prompt", fn)` | Building the system prompt | Append concise domain guidelines | **No** (sync string) |
-| `bus.on("payload", fn)` | Right before serializing an outbound model turn (`pi` `context` counterpart) | Ephemeral per-call hints (`/guide` banner, UI anchors) with **zero history pollution** | **No** (`Promise` throws `TypeError`) |
-| `bus.on("action", fn)` | Parser emits an action (`op: "ready"`) before actuation | Block XSS navigation (`block`) or rewrite risky clicks (`rewrite`) | **Strictly forbidden** (`Promise` throws `TypeError`) |
-| `bus.on("verb_result", fn)` | Async `verb.execute` finishes before feedback injection | Redact secrets, truncate large outputs, or return `null` to suppress | **No** (sync transform) |
-| `bus.on("compact", fn)` | Sliding context window rollover | Carry concise extension state into the new window | **No** (sync string) |
-| `bus.on("preempt", fn)` | `epoch` increments on barge-in or safety preempt | Clear transient extension state | **No** (sync notice) |
-| `bus.on("dispose", fn)` | Unmount or `/reload` (invoked in **LIFO** reverse order) | Close file handles, timers, or sockets | **No** (idempotent teardown) |
+| `pi.on("session_start", fn)` | Session start or after `/reload` mount | Initialize caches or replay state | **Yes** |
+| `pi.on("user_input", fn)` | Raw user prompt or `/command` before routing | Handle locally (`handled`) or rewrite text (`transform`) | **No** (sync router) |
+| `pi.on("percept", fn)` | Percept enters the bus before reaching the model | Suppress forbidden frames (`{ action: "suppress" }` or `null`), dedupe static frames, unmask deferred verbs via `ctx.setVerbMask({ unmaskDeferred })` | **No** (sync `< 1 ms`) |
+| `pi.on("before_prompt", fn)` (`"prompt"`) | Building the system prompt | Append concise domain guidelines | **No** (sync string) |
+| `pi.on("transform_outbound", fn)` | Right before serializing an outbound model turn | Ephemeral per-call hints (`/guide` banner, UI anchors) with **zero history or KV-cache pollution** | **No** (`Promise` throws `TypeError`) |
+| `pi.on("before_action", fn)` | Parser emits an action (`op: "ready"`) before actuation | **Fail-closed gate**: block XSS navigation (`block`) or rewrite risky clicks (`rewrite`) | **Strictly forbidden** (error or `Promise` blocks action) |
+| `pi.on("tool_result", fn)` | Async `verb.execute`, `inspect`, or `confirm` receipt settles | Field-patched `ToolResultPatch` redaction, truncation, or `{ suppress: true }` | **No** (sync reducer) |
+| `pi.on("before_compact", fn)` | Sliding context window rollover | Carry concise extension state into the new window | **No** (sync string) |
+| `pi.on("preempt", fn)` | `epoch` increments on barge-in or safety preempt | Clear transient extension state | **No** (sync notice) |
+| `pi.on("session_shutdown", fn)` | Unmount or `/reload` (invoked in **LIFO** reverse order) | Flush logs, close file handles, timers, or sockets | **Yes** (`await`-safe on `reloadExtensionsAsync` / `disposeAsync`) |
+| `pi.observe(channel, fn)` | `"percept"`, `"action"`, `"tool_result"`, `"motor_ack"`, `"preempt"`, `"model_switched"`, `"*"` | Detached telemetry, Perfetto spans, and audit sinks | **Yes** (fault-isolated microtask) |
 
-Returning a `Promise` from `bus.on("action")` or `bus.on("payload")` throws an immediate `TypeError` (isolated to that action/extension): awaiting network I/O on the main valve would stall subsequent cursor updates, live typing deltas, and abort signals. Slow I/O belongs in `registerVerb.execute` or detached `bus.tap`.
+Beyond hooks, `pi` exposes symmetric capability registration and live session controls:
+
+- **Rich non-blocking UI & keyboard shortcuts**: `ctx.ui.setWidget(key, spec)` mounts live action cards above the Side Panel composer; `ctx.ui.select / input / confirm` render `AbortSignal`-linked inline cards (auto-cancelled on `/reload` or timeout, never blocking the browser thread); `pi.registerShortcut("Cmd+Shift+M", spec)` binds normalized key chords.
+- **Mid-session model switching & isomorphic providers**: Extensions (or the built-in `/model` command) call `await ctx.setModel({ provider, model, reasoningEffort })` to hot-swap the active transport while preserving `epoch` and `VFS`; `pi.registerProvider(name, factory)` registers custom full-duplex stream ports in `@openskydive/stream` for both Gateway and Chrome Direct Mode.
+
+`pi.on("before_action")` is strictly **fail-closed**: throwing an error or returning a `Promise` blocks that action immediately without stalling subsequent cursor updates, live typing deltas, or abort signals. Slow I/O belongs in `registerVerb.execute` or detached `pi.observe`.
 
 ---
 
 ## 4.3 Human confirmation without freezing the stream (Action Rewrite)
 
-In a turn-based CLI, an extension can call `await ctx.ui.confirm("Delete file?")`. Since `bus.on("action")` forbids `await`, how do we require human confirmation on a checkout button?
+In a turn-based CLI, an extension can call `await ctx.ui.confirm("Delete file?")`. Since `pi.on("before_action")` forbids `await`, how do we require human confirmation on a checkout button?
 
 **[Built-in] + [Extension]** Use **Action Rewrite**: in `< 0.05 ms`, rewrite an instantaneous `click 820,740` into a browser-rendered `confirm 4000` countdown ring ([`examples/extensions/pin-compare-extension.mjs`](../examples/extensions/pin-compare-extension.mjs)):
 
 ```js
 // examples/extensions/pin-compare-extension.mjs
-bus.on("input", (percept, ctx) => {
+pi.on("percept", (percept, ctx) => {
   if (percept.kind === "frame" && percept.url) {
     ctx.state.set("isCheckoutPage", /checkout|pay|billing/i.test(percept.url));
   }
   return percept;
 });
 
-bus.on("action", (impulse, ctx) => {
+pi.on("before_action", (impulse, ctx) => {
   if (
     impulse.update.op === "ready" &&
     impulse.update.command?.kind === "click" &&
@@ -93,13 +102,13 @@ bus.on("action", (impulse, ctx) => {
 
 ---
 
-## 4.4 Registering streaming verbs (`bus.registerVerb`)
+## 4.4 Registering streaming verbs (`pi.registerVerb`)
 
-One call to `bus.registerVerb(spec)` wires a custom verb into the **character-code parser, system prompt, EBNF grammar, and async executor** simultaneously:
+One call to `pi.registerVerb(spec)` wires a custom verb into the **character-code parser, system prompt, EBNF grammar, and async executor** simultaneously:
 
 ```js
 // Excerpt from examples/extensions/pin-compare-extension.mjs
-bus.registerVerb({
+pi.registerVerb({
   verb: "pin",
   aliases: ["p"], // Enables spaceless short form p320,480:Air M4
   syntax: "pin X,Y : <item_note>",
@@ -134,22 +143,22 @@ bus.registerVerb({
 });
 ```
 
-Pass `ctx.signal` to any `fetch` call, set `executionMode: "sequential"` when mutations must serialize per verb, and rely on `ctx.emitDsl(...)` to run visual overlays through the same `bus.on("action")` safety guards.
+Pass `ctx.signal` to any `fetch` call, set `executionMode: "sequential"` when mutations must serialize per verb, and rely on `ctx.emitDsl(...)` to run visual overlays through the same `pi.on("before_action")` safety guards.
 
 ---
 
 ## 4.5 Zero-token replay (`appendEntry`), `.ts` loader & `/reload`
 
 - **Zero-token state replay (`appendEntry` / `getEntries`)**: `ctx.appendEntry("guide-mode", { mode: "strict" })` persists structured state to the JSONL event journal without adding a single token to model prompts; on `/reload` or session restore, `bus.getEntries("guide-mode")` replays UI badges and verb masks instantly.
-- **Discovery order & zero-temp-file `.ts` loader**: [`extension-loader.ts`](../packages/omni-gateway/src/extension-loader.ts) loads `SDK > CLI -e > .openskydive/extensions/ > ~/.openskydive/extensions/` (first-mounted wins; `--no-extensions` disables auto-discovery), stripping TypeScript types in memory while resolving `@openskydive/*` virtual modules and preserving `import.meta.url` / `import.meta.dirname`.
-- **`generation++` fencing on `/reload`**: Running `/reload` (or `POST /api/extensions/reload`) runs old `on("dispose")` hooks in LIFO order, aborts old `ctx.signal` controllers, and increments `generation` so leaked timers from unloaded extensions are dropped silently.
+- **Discovery order, `"openskydive"` Package Manifests & `.ts` loader**: [`extension-loader.ts`](../packages/omni-gateway/src/extension-loader.ts) loads `SDK > CLI -e > cwd/package.json & .openskydive/{extensions,packages} > ~/.openskydive/{extensions,packages}` (first-mounted wins; `--no-extensions` disables auto-discovery), stripping TypeScript types in memory while resolving `@openskydive/*` virtual modules. Any `package.json` with an `"openskydive"` field can bundle `extensions`, `declarative` `.ext.json` rules, `prompts` (`/prompt:<name>`), and `workflows` (`/workflow:<name>`); in Pure Chrome MV3 Mode, `/ext import <json>` loads CSP-safe declarative extensions directly into `chrome.storage.local`.
+- **`generation++` fencing & `StaleExtensionContextError` on `/reload`**: Running `/reload` awaits old `pi.on("session_shutdown")` hooks in LIFO order, aborts old `ctx.signal` controllers, and increments `generation` so leaked callbacks from unloaded extensions throw `StaleExtensionContextError`.
 
 ---
 
 ## 4.6 Honest security boundaries: action guards are not OS sandboxes
 
 1. **[Boundary] Same-process privileges**: Extensions in `.openskydive/extensions/` run inside the gateway Node.js process with full user permissions; audit project extensions like `npm postinstall` scripts and pass `--no-extensions` on untrusted repos.
-2. **[Boundary] Bus-level visibility only**: `on("action")` inspects dispatched DSL commands, not arbitrary internal JavaScript executed by a malicious web page after a benign click.
+2. **[Boundary] Bus-level visibility only**: `pi.on("before_action")` inspects dispatched DSL commands, not arbitrary internal JavaScript executed by a malicious web page after a benign click.
 3. **[Boundary] Cookie isolation requires separate browser profiles**: `./start.sh --browser` uses an isolated `.chrome-user-data` directory; loading the extension into your daily Chrome shares your active logged-in sessions.
 
 ---
@@ -157,7 +166,7 @@ Pass `ctx.signal` to any `fetch` call, set `executionMode: "sequential"` when mu
 ## Key takeaways
 
 1. Pick prompts for soft style, YAML for fixed flows, and extensions for host-enforced safety or custom verbs.
-2. All inline `bus.on(...)` sockets are strictly synchronous; rewrite risky clicks into `confirm` countdowns instead of awaiting modal dialogs.
+2. Hot-path `pi.on(...)` hooks (`percept`, `before_action`, `transform_outbound`) are strictly synchronous; rewrite risky clicks into `confirm` countdowns backed by `ToolReceipt` instead of awaiting modal dialogs.
 3. `appendEntry` replays extension state at zero prompt-token cost, while `generation++` fences unloaded `/reload` callbacks.
 4. Action guards enforce actuation rules, whereas OS and cookie isolation require process and browser-profile boundaries.
 

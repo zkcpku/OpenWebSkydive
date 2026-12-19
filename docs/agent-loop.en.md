@@ -18,10 +18,10 @@ With a live microphone and a moving browser viewport, the environment does not p
 
 Every live session runs as a continuous five-part cycle:
 
-1. **Deliver percepts (`coSpeak` / `steer` / `followUp`)**: Spoken clauses, viewport keyframes, and execution receipts enter the bus at any time. Synchronous `bus.on("input")` filters deduplicate static frames, drop password-manager pages, and prune active verbs in `< 1 ms`.
-2. **Project outbound payload (`compact` / `prompt` / `payload`)**: When history approaches the window watermark, `ContextLedger` invokes `bus.on("compact")` and rolls to a fresh window. `bus.on("prompt")` and `bus.on("payload")` then attach the system prompt, active verb grammar, and single-call metadata header against the speech-warmed `Prefix-KV` cache.
+1. **Deliver percepts (`coSpeak` / `steer` / `followUp`)**: Spoken clauses, viewport keyframes, and execution receipts enter the bus at any time. Synchronous `pi.on("percept")` filters deduplicate static frames, drop password-manager pages, and update composable verb masks in `< 1 ms`.
+2. **Project outbound payload (`before_compact` / `before_prompt` / `transform_outbound`)**: When history approaches the window watermark, `TimelineLedger` (`ContextWindowLedger`) invokes `pi.on("before_compact")` and rolls to a fresh window. `pi.on("before_prompt")` and `pi.on("transform_outbound")` then attach the system prompt, active verb grammar, and ephemeral per-call tail (`ephemeralTail`, protecting the `cleanText` `Prefix-KV` cache).
 3. **Stream and parse line actions (`feed`)**: As token chunks arrive, `bus.feed(delta, { sourceEpoch })` drops any chunk whose `sourceEpoch < bus.epoch`. `PrefixVerbStreamParser` strips `<think>` blocks, emits `begin` (pre-newline cursor flight) and `delta` (live character typing) before `\n`, and commits `ready` on `\n`.
-4. **Gate synchronously and split fast/slow execution (`on("action")`)**: Every action passes through synchronous `bus.on("action")` valves (`allow`, `rewrite`, or `block`). Fast browser actions dispatch immediately; custom async `execute(params, ctx)` handlers run in the background and feed results back only if `(epoch, generation)` still match.
+4. **Gate synchronously and split fast/slow execution (`pi.on("before_action")`)**: Every action passes through fail-closed synchronous `pi.on("before_action")` valves (`allow`, `rewrite`, or `block`). Fast browser actions dispatch immediately; custom async `execute(params, ctx)` handlers run in the background and feed results back via `pi.on("tool_result")` only if `(epoch, generation)` still match.
 5. **Hold hot standby (`idle "."` & `isQuiescent`)**: When no immediate UI action is needed, the model emits `.` (`idle`) instead of terminating the session. Once the token stream, pending first token, partial line buffer, and background async verbs all settle (`bus.isQuiescent === true`), queued `followUp` items drain automatically while the session stays warm for the next clause.
 
 ---
@@ -38,7 +38,7 @@ Consider a live shopping session (*"Scroll down for 16GB laptops, note weights, 
    - The line parser discards the uncommitted `click 82` buffer and emits `{ op: "cancelled", epoch: 2, reason: "steer" }`;
    - Late network token chunks tagged with `sourceEpoch: 1` are dropped at `bus.feed(delta, { sourceEpoch: 1 })`;
    - Any running `epoch = 1` async verb receives `ctx.signal` abort, and its late return value is fenced off.
-4. **`epoch = 2` (countdown rewrite & `isQuiescent` drain)**: On the checkout page, `on("action")` rewrites a risky `click` into a 4-second frontend `confirm 4000` countdown ring, and the model emits `.` (`idle`). Once `bus.isQuiescent` turns `true`, any queued `followUp` summary task drains automatically.
+4. **`epoch = 2` (countdown rewrite & `isQuiescent` drain)**: On the checkout page, `pi.on("before_action")` rewrites a risky `click` into a 4-second frontend `confirm 4000` countdown ring closed by `ToolReceipt`, and the model emits `.` (`idle`). Once `bus.isQuiescent` turns `true`, any queued `followUp` summary task drains automatically.
 
 ### What counts as `isQuiescent`
 
@@ -61,9 +61,9 @@ Where the Claude Agent SDK yields five `SDKMessage` types (`SystemMessage`, `Ass
 | --- | --- | --- | --- |
 | `DuplexDeliverResult<TPercept>` | Returned synchronously from `coSpeak`, `steer`, `followUp`, or `deliver` | `UserMessage` enqueue receipt | `mode`, `accepted`, `queued`, `epoch`, `droppedBy`, `discardedFollowUps` |
 | `StreamActionUpdate<TAction, TPreview>` | Returned synchronously from `bus.feed()` and `bus.flush()` | `StreamEvent` + `AssistantMessage` (`tool_use`) | `id`, `op` (`"begin"` \| `"delta"` \| `"ready"` \| `"cancelled"`), `epoch`, `preview`, `delta`, `action`, `reason` |
-| `CoreVerbResultEvent<TPercept>` | Fired when an async verb `execute()` settles under the current `(epoch, generation)` | `UserMessage` (`tool_result`) | `verb`, `actionId`, `epoch`, `result`, `partial`, `isError` |
+| `ToolResultEvent<TOutput>` | Fired when an async verb `execute()`, `inspect`, or `confirm` receipt settles under `(epoch, generation)` | `UserMessage` (`tool_result`) | `verb`, `callId`, `epoch`, `status`, `output`, `details`, `partial`, `fenced`, `isError`, `suppressed` |
 | `CoreMotorAck<TMeta>` | Emitted when the browser/actuator reports completion via `bus.ackMotor()` | Client execution receipt | `batchSeq`, `epoch`, `completedCount`, `durationMs`, `data` |
-| `DuplexSpanRecord` | Collected automatically by `createCoreSpanExtension` | `ResultMessage` usage + OTel trace | `traceId`, `spanId`, `epoch`, `name`, `durationMs`, `status`, `attributes` |
+| `DuplexSpanRecord` | Collected automatically by `createCausalSpanExtension` | `ResultMessage` usage + OTel trace | `traceId`, `spanId`, `epoch`, `name`, `durationMs`, `status`, `attributes` |
 
 Host runtimes consume the four streaming action stages with a plain `switch` or `if` branch on `update.op`:
 
@@ -78,10 +78,10 @@ const bus = new DuplexBus<{ text: string }, { kind: string; x?: number; y?: numb
       } else if (u.op === "delta" && u.delta) {
         // Streaming argument characters: type live into the focused input
       } else if (u.op === "ready" && u.action) {
-        // \n reached and passed sync on("action"): dispatch (possibly rewritten) action
+        // \n reached and passed sync pi.on("before_action"): dispatch (possibly rewritten) action
         console.log(`[epoch=${epoch}] dispatch`, u.action);
       } else if (u.op === "cancelled") {
-        // Blocked by on("action") or cleared mid-line by steer (epoch++)
+        // Blocked by pi.on("before_action") or cleared mid-line by steer (epoch++)
         console.log(`[epoch=${epoch}] cancelled (${u.reason})`);
       }
     }
@@ -106,7 +106,7 @@ On a live voice + screen bus, letting a `400 ms` lookup block subsequent cursor 
 
 | Path | Configuration | Runtime behavior |
 | --- | --- | --- |
-| **Fast inline path** | `registerVerb` without `execute` | Emits `ready` immediately on `\n` after `on("action")` in `< 0.1 ms` (`click`, `scroll`, `box`). |
+| **Fast inline path** | `registerVerb` without `execute` | Emits `ready` immediately on `\n` after `pi.on("before_action")` in `< 0.1 ms` (`click`, `scroll`, `box`). |
 | **Slow parallel path (default)** | `execute` with `executionMode: "parallel"` (default) | Starts async work immediately on `\n` without blocking subsequent lines; streams updates via `ctx.emitProgress()`. Ideal for lookups and independent side effects. |
 | **Slow per-verb sequential path** | `execute` with `executionMode: "sequential"` | Queues invocations of that verb in arrival order and automatically drops queued items on `steer` (`epoch++`) or `/reload` (`generation++`). Ideal for ordered file writes. |
 
@@ -122,11 +122,11 @@ Instead of capping discrete turns with `maxTurns`, continuous sessions bound sta
 | --- | --- | --- |
 | **Monotonic `epoch` fence** | `duplex-core` | Drops late network token chunks and background verb callbacks left over from an interrupted intent |
 | **`DisplayFrameFence`** | `protocol` | Rejects coordinate clicks computed against a screenshot that scrolled, resized, or switched tabs before arrival |
-| **`ContextLedger` watermark** | `protocol` | Rolls the sliding multimodal window before prompt growth degrades local GPU TTFT |
+| **`TimelineLedger` (`ContextWindowLedger`) watermark** | `duplex-core` / `protocol` | Rolls the sliding multimodal window before prompt growth degrades local GPU TTFT |
 
-### Vocabulary pruning (`setActiveVerbs`)
+### Vocabulary pruning (`setVerbMask` / `setActiveVerbs`)
 
-Small `4B` local models lose accuracy when every tool schema stays active at once. Extensions call `ctx.setActiveVerbs(["click", "scroll", "pin", "idle"])` inside `bus.on("input")` to narrow three surfaces at once: the prompt's verb list, the decoder's `EBNF` grammar, and the stream parser's allowed verbs. Any inactive verb emitted by the model is immediately marked `cancelled`.
+Small `4B` local models lose accuracy when every tool schema stays active at once. Extensions call composable `ctx.setVerbMask({ allowOnly, unmaskDeferred })` inside `pi.on("percept")` (or hosts call `bus.setActiveVerbs(...)`) to narrow three surfaces at once: the prompt's verb list, the decoder's `EBNF` grammar, and the stream parser's allowed verbs. Any inactive verb emitted by the model is immediately marked `cancelled`.
 
 ### Non-blocking guardrails and permission patterns (vs. `permissionMode` & `canUseTool`)
 
@@ -134,9 +134,9 @@ The Claude Agent SDK provides `default`, `acceptEdits`, `plan`, `dontAsk`, `auto
 
 | Safety goal | Claude Agent SDK mechanism | OpenWebSkydive full-duplex mechanism |
 | --- | --- | --- |
-| **Sensitive source isolation** | `disallowedTools` / path deny rules | `bus.on("input")` returns `null` on `chrome://password-manager` or incognito tabs before pixels reach the model, backed by DOM refusal on `input[type="password"]` |
-| **Read-only co-pilot mode (like `plan`)** | `permissionMode: "plan"` | `/guide` command restricts `setActiveVerbs` to visual annotations + scrolling and injects a temporary hint via `bus.on("payload")` without polluting saved history |
-| **Human confirmation on risky actions** | `await` inside `PreToolUse` / `canUseTool` | `bus.on("action")` synchronously returns `{ action: "rewrite", command: { kind: "confirm", durationMs: 4000, ... } }`, rendering a 4s countdown ring cancelable by voice or `Esc Esc` |
+| **Sensitive source isolation** | `disallowedTools` / path deny rules | `pi.on("percept")` returns `{ action: "suppress" }` on `chrome://password-manager` or incognito tabs before pixels reach the model, backed by `dom-guardian.ts` refusal on `input[type="password"]` |
+| **Read-only co-pilot mode (like `plan`)** | `permissionMode: "plan"` | `/guide` command restricts `ctx.setVerbMask({ allowOnly })` to visual annotations + scrolling and injects a temporary hint via `pi.on("transform_outbound")` without polluting saved history |
+| **Human confirmation on risky actions** | `await` inside `PreToolUse` / `canUseTool` | `pi.on("before_action")` synchronously returns `{ action: "rewrite", command: { kind: "confirm", durationMs: 4000, ... } }`, rendering a 4s countdown ring closed via `ToolReceipt` and cancelable by voice or `Esc Esc` |
 | **Preventing side effects after rewrite** | Rejected call never invokes tool handler | When `rewrite` changes the action discriminant (`run` -> `confirm_run`), `DuplexBus` **automatically skips the original verb's `execute()`** (overridable via `skipExecute`) |
 
 ---
@@ -149,87 +149,89 @@ OpenWebSkydive separates model-visible tokens from extension-internal state so b
 
 | Source | Lifecycle | Context & latency impact |
 | --- | --- | --- |
-| **System prompt & active verb syntax** | Prefix composed via `bus.on("prompt")` | Small static prefix; cached in GPU `Prefix-KV` |
+| **System prompt & active verb syntax** | Prefix composed via `pi.on("before_prompt")` | Small static prefix; cached in GPU `Prefix-KV` |
 | **Viewport keyframe** | Pre-warmed on speech onset; static frames skipped via FNV-1a hash | Encoded while the user is still speaking (`158-398 ms` warm clause TTFT) |
-| **Single-call metadata (`on("payload")`)** | Attached to one outbound model call only; **never persisted to history** | Carries frame timestamp, open tab list, UI anchors, and temporary mode tags |
-| **Rolling window history (`ContextLedger`)** | Accumulates within the current window up to watermark | Bounded automatically across long sessions |
+| **Single-call ephemeral tail (`ephemeralTail` / `transform_outbound`)** | Attached to one outbound model call only; **never persisted to history** | Carries frame timestamp, open tab list, UI anchors, and mode tags without breaking `cleanText` KV cache |
+| **Rolling window history (`TimelineLedger`)** | Accumulates within the current window up to watermark | Bounded automatically across long sessions |
 | **Session virtual filesystem (`VFS`)** | In-memory files (such as `pins.md`) surviving window rollovers | Preserves comparison tables and notes across compactions |
 | **Extension journal (`appendEntry`)** | Stored in the session JSONL tree only; **never sent to the model** | **Zero token cost**; replays extension state across `/reload` and restarts |
 
 ### Non-stalling rolling compaction (vs. `AutoCompact`)
 
-When `ContextLedger` crosses its token/turn watermark (or `/compact` runs), `bus.on("compact")` collects concise state summaries from mounted extensions and opens a fresh window without pausing live percept ingestion.
+When `TimelineLedger` (`ContextWindowLedger`) crosses its token/turn watermark (or `/compact` runs), `pi.on("before_compact")` collects concise state summaries from mounted extensions and opens a fresh window without pausing live percept ingestion.
 
 ---
 
 ## 7. Sessions, in-place reconfigure, and hot reload (vs. `Sessions and continuity`)
 
 1. **In-place reconfiguration (`agent.reconfigure`)**: Updating viewport dimensions, coordinate space, or extension options mutates the running session context in place instead of tearing down `DuplexAgent` and losing `VFS` files or dynamic verbs.
-2. **Zero-temp-file hot reload (`/reload` & `generation++`)**: Reloading `.ts` or `.mjs` extensions runs old `bus.on("dispose")` hooks in LIFO order, aborts old `ctx.signal` handles, and increments `generation++` so late callbacks from unloaded extensions are silently ignored.
+2. **Zero-temp-file hot reload (`/reload` & `generation++`)**: Reloading `.ts` or `.mjs` extensions awaits old `pi.on("session_shutdown")` hooks in LIFO order, aborts old `ctx.signal` handles, and increments `generation++` so late callbacks from unloaded extensions are ignored (or throw `StaleExtensionContextError` if invoked directly).
 3. **Zero-token state replay (`appendEntry` / `getEntries`)**: Extensions persist state transitions with `ctx.appendEntry("pin:item", data)` and replay them via `bus.getEntries("pin:item")` (or `initialEntriesJsonl`) on reload or reconnect.
 
 ---
 
-## 8. Synchronous hooks and detached taps (vs. `Hooks`)
+## 8. Three-Plane hooks, observers & watch (vs. `Hooks`)
 
-The full 10-step architecture below shows `DuplexBus`'s dual entrypoints, every synchronous `bus.on(...)` valve and microtask `bus.tap(...)` channel, and their exact positions around `Session Live Scope`:
+The full 10-step architecture below shows `DuplexBus`'s dual entrypoints, every synchronous `pi.on(...)` valve and microtask `pi.observe(...)` channel, and their exact positions around `Session Live Scope`:
 
 <div align="center">
   <img src="./assets/duplex-agent-loop-en.svg" width="100%" alt="OpenWebSkydive 10-Step Full-Duplex Agent Loop and Hook Sockets" />
 </div>
 
-### Hook & tap reference table
+### Three-Plane hook, observer & watch reference table
 
-All `bus.on(...)` hooks run synchronously in the caller's tick (returning a `Promise` from `"action"` or `"payload"` throws a `TypeError` and blocks that item). Slow telemetry, logging, and span exporters attach via `bus.tap(...)`, which schedules each observer in a fault-isolated microtask:
+All runtime `pi.on(...)` hooks run synchronously in the caller's tick (`before_action` is **fail-closed**: throwing or returning a `Promise` throws a `TypeError` and blocks that action). Slow telemetry, logging, and span exporters attach via `pi.observe(...)` or `watch()`:
 
 | Surface | Event / Channel | When it fires | Return contract |
 | --- | --- | --- | --- |
-| `bus.on` | `"input"` | Percept enters the bus (`① -> ②`) | Modified percept, or `null` to drop before model |
-| `bus.on` | `"compact"` | Window watermark rollover or `/compact` (`③`) | Optional summary string carried into the new window |
-| `bus.on` | `"prompt"` | System prompt prefix composition (`④`) | Updated system prompt string |
-| `bus.on` | `"payload"` | Outbound single-call wire projection (`④`) | Updated payload object, or `null` to cancel call (no `Promise`) |
-| `bus.on` | `"action"` | Line parser emits `begin`, `delta`, or `ready` (`⑦`) | Sync `allow`, `{ action: "block", reason, preempt? }`, or `{ action: "rewrite", command, skipExecute? }` (no `Promise`) |
-| `bus.on` | `"verb_result"` | Async verb `execute` settles in current `(epoch, generation)` (`⑧ -> ⑨`) | Patched feedback percept, or `null` to suppress |
-| `bus.on` | `"preempt"` | `steer` or blocking valve advances `epoch++` (`①` / `⑦`) | Sync cleanup of extension transient buffers |
-| `bus.on` | `"dispose"` | `/reload` or `bus.dispose()` | LIFO teardown of timers, listeners, and handles |
-| `bus.tap` | `"percept"`, `"impulse"`, `"preempt"`, `"effect"`, `"motor_ack"`, `"*"` | Detached microtask after the corresponding step | Read-only observer; thrown errors route to `onTapError` |
+| `pi.on` | `"session_start"` | Session startup or after `/reload` mount | Optional `Promise` for async initialization |
+| `pi.on` | `"user_input"` | Raw user prompt or `/command` before routing | Sync `{ action: "continue" }`, `{ action: "transform", text }`, or `{ action: "handled", output? }` |
+| `pi.on` | `"percept"` | Percept enters the bus (`① -> ②`) | Modified percept, or `{ action: "suppress" }` / `null` to drop |
+| `pi.on` | `"before_compact"` | Window watermark rollover or `/compact` (`③`) | Optional summary string carried into the new window |
+| `pi.on` | `"before_prompt"` (`"prompt"`) | System prompt prefix composition (`④`) | Updated system prompt string |
+| `pi.on` | `"transform_outbound"` | Outbound single-call wire projection (`④`) | Updated payload object, or `null` to cancel call (no `Promise`) |
+| `pi.on` | `"before_action"` | Line parser emits `begin`, `delta`, or `ready` (`⑦`) | **Fail-closed**: sync `allow`, `{ action: "block", reason, preempt? }`, or `{ action: "rewrite", command, skipExecute? }` |
+| `pi.on` | `"tool_result"` | Async verb, `inspect`, or `confirm` receipt settles (`⑧ -> ⑨`) | Field-by-field `ToolResultPatch` (`output`, `{ suppress: true }` / `{ suppressFeedback: true }`) |
+| `pi.on` | `"preempt"` | `steer`, `review_cancelled`, or valve advances `epoch++` | Sync cleanup of extension transient buffers |
+| `pi.on` | `"session_shutdown"` | `/reload` or session disposal | `await`-safe LIFO teardown of writers, timers, and handles |
+| `pi.observe` | `"percept"`, `"action"`, `"tool_result"`, `"preempt"`, `"motor_ack"`, `"model_switched"`, `"*"` | Detached microtask after the corresponding step | Read-only observer; thrown errors isolated to `observerErrors` |
 
 ---
 
 ## 9. Put it all together
 
-This zero-dependency TypeScript script combines the core loop concepts into one runnable `@openskydive/duplex-core` session: registering an async `run <cmd>` verb, dropping password-manager pages in `on("input")`, rewriting `rm -rf` into `confirm_run` in `on("action")` (automatically skipping `execute`), preempting a half-typed command with `steer` (`epoch++`), ignoring late chunks from the old `epoch`, and draining a queued `followUp` once `isQuiescent` settles:
+This zero-dependency TypeScript script combines the core loop concepts into one runnable `@openskydive/duplex-core` session: registering an async `run <cmd>` verb, dropping password-manager pages in `on("percept")`, rewriting `rm -rf` into `confirm_run` in `on("before_action")` (automatically skipping `execute`), preempting a half-typed command with `steer` (`epoch++`), ignoring late chunks from the old `epoch`, and draining a queued `followUp` once `isQuiescent` settles:
 
 ```ts
-import { DuplexBus, createCoreSpanExtension, defineCoreExtension } from "@openskydive/duplex-core";
+import { DuplexBus, createCausalSpanExtension, defineCoreExtension } from "@openskydive/duplex-core";
 
 type Percept = { text: string; url?: string };
 type Action = { kind: string; cmd?: string; durationMs?: number };
 
-const shellGuard = defineCoreExtension<Percept, Action>((bus) => {
-  bus.name("demo:shell-guard");
+const shellGuard = defineCoreExtension<Percept, Action>((pi) => {
+  pi.name("demo:shell-guard");
 
   // 1. Input filter: drop password-manager frames before they reach the model
-  bus.on("input", (percept) => {
-    if (percept.url?.startsWith("chrome://password-manager")) return null;
+  pi.on("percept", (percept) => {
+    if (percept.url?.startsWith("chrome://password-manager")) return { action: "suppress" };
     return percept;
   });
 
   // 2. Register a streaming verb with background async execution: run <cmd>
-  bus.registerVerb<{ cmd: string }>({
+  pi.registerVerb<{ cmd: string }>({
     verb: "run",
     syntax: "run <cmd>",
     parse: (raw) => (raw.trim() ? { action: { kind: "run", cmd: raw.trim() }, params: { cmd: raw.trim() } } : null),
     execute: async ({ cmd }, ctx) => {
       await new Promise((r) => setTimeout(r, 15));
       if (ctx.signal.aborted) return; // Exit immediately on steer (epoch++) or /reload
-      bus.appendEntry("shell:ran", { cmd, epoch: ctx.epoch }); // Zero-token replay ledger
+      ctx.appendEntry("shell:ran", { cmd, epoch: ctx.epoch }); // Zero-token replay ledger
       return { text: `exit=0:${cmd}` };
     },
   });
 
   // 3. Sync action valve: never await; rewrite destructive commands into countdown confirmation
-  bus.on("action", (imp) => {
+  pi.on("before_action", (imp) => {
     if (imp.update.op === "ready" && imp.update.action?.cmd?.includes("rm -rf")) {
       return {
         action: "rewrite",
@@ -242,7 +244,7 @@ const shellGuard = defineCoreExtension<Percept, Action>((bus) => {
 
 const spans: string[] = [];
 const bus = new DuplexBus<Percept, Action>({
-  extensions: [shellGuard, createCoreSpanExtension({ onSpan: (s) => spans.push(s.name) })],
+  extensions: [shellGuard, createCausalSpanExtension({ onSpan: (s) => spans.push(s.name) })],
   onFollowUpDrained: (p, epoch) => console.log(`[followUp drained @ epoch=${epoch}]`, p.text),
 });
 
@@ -273,17 +275,17 @@ Zooming out from the inner loop to a complete production agent system (compactio
 
 | System dimension | Turn-based Code Agent pattern | Full-duplex `OpenWebSkydive` counterpart |
 | --- | --- | --- |
-| **1. Multi-stage compaction & sidecar calls** | **Four-stage funnel**: spill oversized tool outputs to disk (`persistToolResult`) -> `Snip/Collapse` -> `Microcompact` (evict stale tool outputs, keep recent N) -> `AutoCompact` (9-section summary + re-attach recent files, active plan, and skills); run session titles and batch summaries on sidecar models. | **Frame dedupe + ephemeral projection + watermark rollover**: FNV-1a drops duplicate frames on ingress; per-frame UI anchors and timestamps ride `on("payload")` (**single-call only, zero history cleanup needed**); `ContextLedger` + `on("compact")` roll windows while `VFS` preserves notes; fast local ASR + pinyin alignment run off the main loop. |
-| **2. Scaffold vs. Harness & 6 extension surfaces** | Scaffold exposes declarative `Skill / SlashCommand / Hook / Agent / Tool / Mode / Plugin` surfaces; domain harnesses (such as autonomous experiment loops) combine custom tools with `Stop` hooks to keep iterating. | **`@openskydive/duplex-core` + `protocol` act as the Scaffold**: exposing `registerVerb`, `registerCommand`, `registerFlag`, `setActiveVerbs`, sync `bus.on`, and `bus.tap`; single-file `.ts`/`.mjs` extensions (`/reload`) and YAML workflows build domain Harnesses (comparison pinning, read-only co-pilot, form automation). |
+| **1. Multi-stage compaction & sidecar calls** | **Four-stage funnel**: spill oversized tool outputs to disk (`persistToolResult`) -> `Snip/Collapse` -> `Microcompact` (evict stale tool outputs, keep recent N) -> `AutoCompact` (9-section summary + re-attach recent files, active plan, and skills); run session titles and batch summaries on sidecar models. | **Frame dedupe + ephemeral projection + watermark rollover**: FNV-1a drops duplicate frames on ingress; per-frame UI anchors and timestamps ride `ephemeralTail` / `pi.on("transform_outbound")` (**single-call only, protecting `cleanText` Prefix-KV**); `TimelineLedger` + `pi.on("before_compact")` roll windows while `VFS` preserves notes; fast local ASR + pinyin alignment run off the main loop. |
+| **2. Scaffold vs. Harness & 6 extension surfaces** | Scaffold exposes declarative `Skill / SlashCommand / Hook / Agent / Tool / Mode / Plugin` surfaces; domain harnesses (such as autonomous experiment loops) combine custom tools with `Stop` hooks to keep iterating. | **`@openskydive/stream` + `duplex-core` + `protocol` act as the Scaffold**: exposing `registerVerb`, `registerCommand`, `registerFlag`, `setVerbMask`, and three-plane `pi.on` / `pi.observe` / `watch()`; single-file `.ts`/`.mjs` extensions (`/reload`) and YAML workflows build domain Harnesses (comparison pinning, read-only co-pilot, form automation). |
 | **3. File-centric memory (`files as truth`)** | Keep a concise root [`AGENTS.md`](../AGENTS.md) table-of-contents pointing into `docs/`; persist cross-session `MEMORY.md` indices + typed topic files, extracting memories via background end-of-turn subagents or offline consolidation. | Root [`AGENTS.md`](../AGENTS.md) map + in-session **`VFS`** (`pins.md`) for cross-window working truth + zero-token **`appendEntry`** JSONL journal for extension state replay, scheduling heavy consolidation only when `isQuiescent` is `true`. |
-| **4. Observability (OTel, Langfuse & Perfetto)** | OTel traces/metrics/logs (`llm_request`, `tool.blocked_on_user`, `ttft_ms`) exported to Langfuse/LangSmith plus Perfetto timeline JSON (`ui.perfetto.dev`). | `createCoreSpanExtension` records `epoch`-grouped `DuplexSpanRecord` items (`preNewlineHeadStartMs`, `sleepCreditSavedMs`, `fenced`), and built-in **`formatPerfettoTraceJson(spans)`** exports 4-track Chrome / [Perfetto](https://ui.perfetto.dev) timelines with vertical `epoch++` preempt markers. |
+| **4. Observability (OTel, Langfuse & Perfetto)** | OTel traces/metrics/logs (`llm_request`, `tool.blocked_on_user`, `ttft_ms`) exported to Langfuse/LangSmith plus Perfetto timeline JSON (`ui.perfetto.dev`). | `createCausalSpanExtension` records `epoch`-grouped `DuplexSpanRecord` items (`preNewlineHeadStartMs`, `sleepCreditSavedMs`, `fenced`), and built-in **`formatPerfettoTraceJson(spans)`** exports 4-track Chrome / [Perfetto](https://ui.perfetto.dev) timelines with vertical `epoch++` preempt markers. |
 | **5. Background workers & always-on assistant mode** | Subagents reuse `query()` with isolated context tables; once switched into **always-on assistant mode**, subagents must be forced asynchronous so they never block the main input queue, reporting back via `<task-notification>`. | **Starts where always-on mode converges**: non-blocking input is the baseline contract. Slow verbs default to `executionMode: "parallel"` in the background, stream updates via `ctx.emitProgress` / `injectPercept`, and drop stale completions automatically via `(epoch, generation)`. |
 | **6. Model & Agent co-design** | Aim for the structural sweet spot between unstructured prose and rigid late schemas; delete early RAG crutches in favor of lightweight `grep` as models improve. | **Action sweet spot at `4-6` token line DSL + scoped `EBNF`**, paired with [`design.md`](../design.md) Rule 6 separating **compensating parts** (portal anchor quotas, pinyin repair, removable as small models improve) from **boundary parts** (`vaultShield`, `DisplayFrameFence`, `confirm` ring). |
-| **7. `CLI + Server + SDK` topology & Computer Use** | Central `App Server / Harness` serves CLI, desktop, web, and IDEs over a unified protocol; desktop `Computer Use` relies on click-through overlays and global `Esc` abort hotkeys. | Four-layer isomorphic stack: `duplex-core` (L0) + `protocol` `HostSessionCoordinator` (L1) drive both **`omni-gateway`** (WS server / CLI / SDK / MCP, L2) and the **Chrome MV3 extension** (click-through Shadow DOM overlays + voice / `Esc Esc` `0 ms` `epoch++` abort, L3). |
+| **7. `CLI + Server + SDK` topology & Computer Use** | Central `App Server / Harness` serves CLI, desktop, web, and IDEs over a unified protocol; desktop `Computer Use` relies on click-through overlays and global `Esc` abort hotkeys. | Four-layer five-package isomorphic stack: `stream` (L0) -> `duplex-core` (L1) -> `protocol` `HostSessionCoordinator` (L2) drive both **`omni-gateway`** (WS server / CLI / SDK / MCP, L3) and the **Chrome MV3 extension** (`BrowserOmniRuntime` + click-through Shadow DOM overlays + voice / `Esc Esc` `0 ms` `epoch++` abort, L3). |
 
 ### 10.1 Compaction funnel vs. ingress split & ephemeral payload
 
-Occasional verbose CLI tool outputs can enter `messages[]` first and get pruned in four stages later; continuous browser frames and dozens of per-frame UI anchors would flood a small model's context within seconds. Splitting static-frame dedupe, single-call `on("payload")` headers, and clean clause history at ingress avoids history bloat upfront:
+Occasional verbose CLI tool outputs can enter `messages[]` first and get pruned in four stages later; continuous browser frames and dozens of per-frame UI anchors would flood a small model's context within seconds. Splitting static-frame dedupe, single-call `ephemeralTail` (`pi.on("transform_outbound")`) headers, and clean `cleanText` clause history at ingress avoids history bloat upfront:
 
 <div align="center">
   <img src="./assets/ch1-compaction-en.svg" width="100%" alt="Chapter 1: Post-Hoc 4-Stage Compaction vs. Ingress Split & Ephemeral Payload" />
@@ -299,7 +301,7 @@ Both paradigms separate the reusable base engine (Scaffold) from domain workflow
 
 ### 10.3 File-centric memory vs. three-tier stream state
 
-A concise root [`AGENTS.md`](../AGENTS.md) acts as the repository map, while runtime state splits cleanly into single-call `on("payload")` hints, cross-window `VFS` files (`pins.md`), and zero-token `appendEntry` JSONL replay journals consolidated only when `bus.isQuiescent === true`:
+A concise root [`AGENTS.md`](../AGENTS.md) acts as the repository map, while runtime state splits cleanly into single-call `ephemeralTail` (`pi.on("transform_outbound")`) hints, cross-window `VFS` files (`pins.md`), and zero-token `appendEntry` JSONL replay journals consolidated only when `bus.isQuiescent === true`:
 
 <div align="center">
   <img src="./assets/ch3-file-memory-en.svg" width="100%" alt="Chapter 3: File-Centric Memory vs. Three-Tier Stream State" />
@@ -307,7 +309,7 @@ A concise root [`AGENTS.md`](../AGENTS.md) acts as the repository map, while run
 
 ### 10.4 Serial turn waterfall vs. 4-track Perfetto timeline
 
-Without discrete `turn_id` boundaries, `createCoreSpanExtension` and `formatPerfettoTraceJson` (also served live at `GET /api/traces/perfetto` on the gateway) place percepts, pre-newline impulses, async verbs, and browser motor receipts onto four concurrent [Perfetto](https://ui.perfetto.dev) tracks sliced by vertical `epoch++` preempt markers:
+Without discrete `turn_id` boundaries, `createCausalSpanExtension` and `formatPerfettoTraceJson` (also served live at `GET /api/traces/perfetto` on the gateway) place percepts, pre-newline impulses, async verbs, and browser motor receipts onto four concurrent [Perfetto](https://ui.perfetto.dev) tracks sliced by vertical `epoch++` preempt markers:
 
 <div align="center">
   <img src="./assets/ch4-observability-en.svg" width="100%" alt="Chapter 4: Serial Turn Waterfall vs. 4-Track Concurrent Perfetto Timeline" />

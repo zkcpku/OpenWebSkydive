@@ -1,11 +1,10 @@
-import { defineCoreExtension, type CoreExtension } from "./types.js";
+import type { DuplexObserveFn, SessionLifecycleEvent } from "./types.js";
 
 export type DuplexSpanStatus = "ok" | "error" | "fenced" | "cancelled";
 
 /**
- * Vendor-neutral Epoch Span record (`pi` `observability.md` `SpanRecord` counterpart).
- * Tracks `epoch`-scoped traces without discrete `turn_id` assumptions, including
- * `preNewlineHeadStartMs` measuring pre-`\n` actuator head-start.
+ * Vendor-neutral Causal Epoch Span record (`pi` `observability.md` counterpart).
+ * Shared identically by generic `DuplexHarness` and browser `DuplexAgent` — zero duplicated span collectors.
  */
 export interface DuplexSpanRecord {
   traceId: string;
@@ -26,39 +25,62 @@ export interface DuplexSpanRecord {
   attributes: Record<string, unknown>;
 }
 
-export interface CoreSpanExtensionOptions {
+export interface CausalSpanExtensionOptions {
   name?: string;
   tracePrefix?: string;
   includePercepts?: boolean;
+  /** Optional filter skipping high-rate ambient chunks (e.g. raw 10ms audio or deduped frames). */
+  shouldSkipPercept?: (percept: any) => boolean;
   onSpan: (span: DuplexSpanRecord) => unknown;
 }
 
+interface MinimalSpanHostAPI {
+  name: (extensionName: string) => void;
+  observe: DuplexObserveFn<any, any, any, any, any, any>;
+  on: (
+    event: "session_shutdown",
+    handler: (evt: SessionLifecycleEvent, ctx: any) => void
+  ) => void;
+}
+
 /**
- * Zero-backpressure Epoch Span collector implemented over `bus.tap("*")` + `bus.on("dispose", ...)`.
- * Emits vendor-neutral `DuplexSpanRecord` items ready for OpenTelemetry, Langfuse, or JSONL traces.
+ * Single Unified Zero-Backpressure Causal Span Collector (`createCausalSpanExtension`).
+ *
+ * Works identically on `DuplexHarness` (`@openskydive/duplex-core`) and `DuplexAgent`
+ * (`@openskydive/protocol`), recording:
+ *   - `duplex.percept`
+ *   - `duplex.impulse` (with `preNewlineHeadStartMs` & `rewrittenFrom`)
+ *   - `duplex.verb.execute` (including `confirmed`, `review_cancelled`, `inspection_timeout`, `fenced`)
+ *   - `duplex.motor.ack` (marking `truncatedReason` batches as `"cancelled"`)
+ *   - `duplex.epoch.preempt`
  */
-export function createCoreSpanExtension<TPercept = unknown, TAction = unknown, TPreview = unknown>(
-  opts: CoreSpanExtensionOptions
-): CoreExtension<TPercept, TAction, TPreview> {
+export function createCausalSpanExtension<TExtensionFn = (pi: any) => void>(
+  opts: CausalSpanExtensionOptions
+): TExtensionFn {
   const extName = opts.name ?? "core:causal-spans";
-  const prefix = opts.tracePrefix ?? "duplex";
+  const prefix = opts.tracePrefix ?? "skydive";
   const includePercepts = opts.includePercepts !== false;
 
-  return defineCoreExtension<TPercept, TAction, TPreview>((bus) => {
-    bus.name(extName);
+  const extension = (pi: MinimalSpanHostAPI) => {
+    pi.name(extName);
     let spanSeq = 0;
-    const inFlightImpulses = new Map<string, { startTime: number; deltaChunks: number; epoch: number }>();
+    const inFlightActions = new Map<
+      string,
+      { startTime: number; deltaChunks: number; epoch: number }
+    >();
     const makeTraceId = (epoch: number) => `${prefix}:epoch:${epoch}`;
 
-    bus.tap("*", async (evt, ctx) => {
+    pi.observe("*", async (evt, ctx) => {
       const now = Date.now();
       switch (evt.channel) {
         case "percept": {
           if (!includePercepts) break;
+          const p = evt.payload.percept;
+          if (opts.shouldSkipPercept?.(p)) break;
           await opts.onSpan({
-            traceId: makeTraceId(ctx.epoch),
+            traceId: makeTraceId(evt.payload.epoch),
             spanId: `sp_${++spanSeq}`,
-            epoch: ctx.epoch,
+            epoch: evt.payload.epoch,
             generation: ctx.generation,
             name: "duplex.percept",
             startTime: now,
@@ -66,33 +88,39 @@ export function createCoreSpanExtension<TPercept = unknown, TAction = unknown, T
             durationMs: 0,
             status: "ok",
             attributes: {
-              deliveryMode: ctx.deliveryMode,
+              kind: (p as { kind?: string })?.kind,
+              deliveryMode: evt.payload.deliveryMode,
               quiescent: ctx.isQuiescent,
             },
           });
           break;
         }
-        case "impulse": {
+        case "action": {
           const imp = evt.payload;
           const upd = imp.update;
           if (upd.op === "begin") {
-            inFlightImpulses.set(upd.id, {
-              startTime: now,
+            inFlightActions.set(upd.id, {
+              startTime: imp.emittedAtMs || now,
               deltaChunks: 0,
               epoch: imp.epoch,
             });
             break;
           }
           if (upd.op === "delta") {
-            const cur = inFlightImpulses.get(upd.id);
+            const cur = inFlightActions.get(upd.id);
             if (cur) cur.deltaChunks += 1;
             break;
           }
-          const started = inFlightImpulses.get(upd.id);
-          inFlightImpulses.delete(upd.id);
-          const endTime = now;
+          const started = inFlightActions.get(upd.id);
+          inFlightActions.delete(upd.id);
+          const endTime = imp.emittedAtMs || now;
           const startTime = started ? started.startTime : endTime;
           const headStartMs = started ? Math.max(0, endTime - startTime) : 0;
+          const cmdObj = (upd.action ?? (upd as { command?: { kind?: string } }).command) as
+            | { kind?: string }
+            | undefined;
+          const rewrittenObj = imp.rewrittenFrom as { kind?: string } | undefined;
+
           await opts.onSpan({
             traceId: makeTraceId(imp.epoch),
             spanId: upd.id,
@@ -105,34 +133,45 @@ export function createCoreSpanExtension<TPercept = unknown, TAction = unknown, T
             status: upd.op === "cancelled" ? "cancelled" : "ok",
             attributes: {
               op: upd.op,
+              verb: imp.verb ?? cmdObj?.kind,
+              kind: cmdObj?.kind,
+              rewrittenFrom: rewrittenObj?.kind,
+              rewriteReason: imp.rewriteReason,
               preNewlineHeadStartMs: headStartMs,
               deltaChunks: started?.deltaChunks ?? 0,
-              rewritten: imp.rewrittenFrom !== undefined,
-              rewriteReason: imp.rewriteReason,
               reason: upd.reason,
             },
           });
           break;
         }
-        case "effect": {
-          const eff = evt.payload;
-          if (eff.partial) break;
-          const dur = Math.max(0, eff.durationMs);
+        case "tool_result": {
+          const r = evt.payload;
+          if (r.partial) break;
+          const dur = Math.max(0, r.durationMs);
+          const spanStatus: DuplexSpanStatus = r.isError
+            ? "error"
+            : r.fenced
+              ? "fenced"
+              : r.status === "review_cancelled" || r.status === "blocked"
+                ? "cancelled"
+                : "ok";
           await opts.onSpan({
-            traceId: makeTraceId(eff.epoch),
+            traceId: makeTraceId(r.epoch),
             spanId: `sp_${++spanSeq}`,
-            epoch: eff.epoch,
+            epoch: r.epoch,
             generation: ctx.generation,
             name: "duplex.verb.execute",
             startTime: now - dur,
             endTime: now,
             durationMs: dur,
-            status: eff.error ? "error" : eff.fenced ? "fenced" : "ok",
+            status: spanStatus,
             attributes: {
-              verb: eff.verb,
-              fenced: eff.fenced,
-              suppressed: eff.suppressed ?? false,
-              error: eff.error,
+              verb: r.verb,
+              callId: r.callId,
+              receiptStatus: r.status,
+              fenced: r.fenced,
+              suppressed: r.suppressed ?? false,
+              error: r.error,
             },
           });
           break;
@@ -140,6 +179,9 @@ export function createCoreSpanExtension<TPercept = unknown, TAction = unknown, T
         case "motor_ack": {
           const ack = evt.payload;
           const dur = Math.max(0, ack.durationMs);
+          const ackStatus: DuplexSpanStatus = ack.truncatedReason
+            ? "cancelled"
+            : "ok";
           await opts.onSpan({
             traceId: makeTraceId(ack.epoch),
             spanId: `sp_${++spanSeq}`,
@@ -149,18 +191,21 @@ export function createCoreSpanExtension<TPercept = unknown, TAction = unknown, T
             startTime: now - dur,
             endTime: now,
             durationMs: dur,
-            status: "ok",
+            status: ackStatus,
             attributes: {
               batchSeq: ack.batchSeq,
               completedCount: ack.completedCount,
-              ...(ack.data !== undefined ? { data: ack.data } : {}),
+              sleepCreditSavedMs: ack.sleepCreditSavedMs,
+              skippedStaleCount: ack.skippedStaleCount,
+              truncatedReason: ack.truncatedReason,
+              droppedCount: ack.droppedCount,
             },
           });
           break;
         }
         case "preempt": {
           const p = evt.payload;
-          inFlightImpulses.clear();
+          inFlightActions.clear();
           await opts.onSpan({
             traceId: makeTraceId(p.previousEpoch),
             spanId: `sp_${++spanSeq}`,
@@ -180,14 +225,20 @@ export function createCoreSpanExtension<TPercept = unknown, TAction = unknown, T
           });
           break;
         }
+        default:
+          break;
       }
     });
 
-    bus.on("dispose", () => {
-      inFlightImpulses.clear();
+    pi.on("session_shutdown", () => {
+      inFlightActions.clear();
     });
-  });
+  };
+
+  return extension as unknown as TExtensionFn;
 }
+
+export { createCausalSpanExtension as createCoreSpanExtension };
 
 export interface ChromeTraceEvent {
   name: string;
@@ -204,14 +255,10 @@ export interface ChromeTraceEvent {
 const PERFETTO_TRACKS: ReadonlyArray<{ tid: number; label: string }> = [
   { tid: 1, label: "1. Percept Ingress" },
   { tid: 2, label: "2. Line Impulse (begin -> ready)" },
-  { tid: 3, label: "3. Async Verb Execute" },
+  { tid: 3, label: "3. Tool & Gate Receipts (inspect / confirm / verbs)" },
   { tid: 4, label: "4. Motor Ack (Actuator)" },
 ];
 
-/**
- * Converts `DuplexSpanRecord` items into Chrome Trace Event / Perfetto (`https://ui.perfetto.dev`) events,
- * placing concurrent streams onto dedicated tracks and rendering `epoch++` preempts as vertical markers.
- */
 export function spansToChromeTraceEvents(
   spans: readonly DuplexSpanRecord[],
   opts?: { pid?: number; processName?: string }
@@ -223,7 +270,7 @@ export function spansToChromeTraceEvents(
       ph: "M",
       pid,
       tid: 0,
-      args: { name: opts?.processName ?? "openskydive-duplex-bus" },
+      args: { name: opts?.processName ?? "openskydive-duplex-harness" },
     },
     ...PERFETTO_TRACKS.map((t) => ({
       name: "thread_name",
@@ -295,7 +342,6 @@ export function spansToChromeTraceEvents(
   return events;
 }
 
-/** Serializes `DuplexSpanRecord` items as a Perfetto-ready JSON string (`{ "traceEvents": [...] }`). */
 export function formatPerfettoTraceJson(
   spans: readonly DuplexSpanRecord[],
   opts?: { pid?: number; processName?: string }

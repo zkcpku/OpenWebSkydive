@@ -52,7 +52,7 @@
 
   <rect width="980" height="346" rx="12" class="bg" />
   <text x="22" y="28" class="title">第 1 章对比：事后四级压缩漏斗 vs 入口分流与单次投影</text>
-  <text x="22" y="47" class="sub">半双工先把长输出塞进历史再逐级清理；全双工用 on(&quot;payload&quot;) 单次投影当帧元数据，用完即弃不占窗口</text>
+  <text x="22" y="47" class="sub">半双工先把长输出塞进历史再逐级清理；全双工用 ephemeralTail 单次投影当帧元数据，保护 cleanText 缓存</text>
 
   <rect x="18" y="60" width="462" height="270" rx="9" class="p-hd" />
   <text x="34" y="82" class="h-hd">半双工编码 Agent：先入历史，再走四级压缩漏斗</text>
@@ -85,13 +85,13 @@
   <text x="586" y="195" class="bt">FNV-1a 帧去重</text>
   <text x="586" y="210.5" class="bmg">静止画面直接跳过</text>
   <rect x="665" y="164" width="132" height="68" rx="6" class="c-amb" />
-  <text x="731" y="195" class="bt">on(&quot;payload&quot;)</text>
-  <text x="731" y="210.5" class="bmy">当帧锚点用完即弃</text>
+  <text x="731" y="195" class="bt">ephemeralTail</text>
+  <text x="731" y="210.5" class="bmy">transform_outbound</text>
   <rect x="810" y="164" width="132" height="68" rx="6" class="c-blue" />
-  <text x="876" y="195" class="bt">ContextLedger</text>
-  <text x="876" y="210.5" class="bm">仅存有效交互子句</text>
+  <text x="876" y="195" class="bt">TimelineLedger</text>
+  <text x="876" y="210.5" class="bm">cleanText 干净子句</text>
   <line x1="731" y1="232" x2="731" y2="258" stroke="#58a6ff" stroke-width="1.5" marker-end="url(#ab)" />
   <rect x="520" y="260" width="422" height="52" rx="6" class="c-sky" />
-  <text x="731" y="283" class="bt">超水位切新窗：on(&quot;compact&quot;) + VFS (pins.md)</text>
+  <text x="731" y="283" class="bt">超水位切新窗：before_compact + VFS (pins.md)</text>
   <text x="731" y="298.5" class="bs">不暂停语音流切窗；跨窗事实存内存文件 VFS</text>
 </svg>

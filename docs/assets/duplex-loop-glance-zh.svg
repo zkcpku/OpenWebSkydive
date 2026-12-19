@@ -113,9 +113,9 @@
   <text x="311" y="280" class="b-title">流式解码行指令</text>
   <text x="311" y="297" class="b-sub-c">begin → delta → ready</text>
 
-  <!-- \n + sync on("action") -->
+  <!-- \n + sync on("before_action") -->
   <line x1="396" y1="284" x2="510" y2="284" stroke="#d29922" stroke-width="1.7" marker-end="url(#m-amb)" />
-  <text x="453" y="275" class="edge-amb">\n 同步 on("action")</text>
+  <text x="453" y="275" class="edge-amb">\n 同步 before_action</text>
 
   <!-- Box 3: Fast action + Slow verb -->
   <rect x="514" y="258" width="202" height="52" rx="6" class="box-act" />
@@ -124,7 +124,7 @@
 
   <!-- Continuous feedback arc (fenced by epoch == k) -->
   <path d="M 615 310 L 615 344 Q 615 350 607 350 L 319 350 Q 311 350 311 344 L 311 314" fill="none" stroke="#58a6ff" stroke-width="1.6" marker-end="url(#m-blue)" />
-  <text x="463" y="343" class="edge-lbl">motor_ack + verb_result（仅接收 epoch == k）</text>
+  <text x="463" y="343" class="edge-lbl">motor_ack + tool_result（仅接收 epoch == k）</text>
 
   <!-- Bidirectional Hot Standby (contrasting Final answer) -->
   <line x1="732" y1="276" x2="764" y2="276" stroke="#3fb950" stroke-width="1.6" marker-end="url(#m-grn)" />

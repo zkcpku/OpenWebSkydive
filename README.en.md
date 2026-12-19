@@ -69,28 +69,28 @@ cd OpenWebSkydive
 
 ## Full-Duplex Architecture & Extensions (Compared with `Claude Code` & `pi`)
 
-Half-duplex coding agents such as the [Claude Agent SDK phase loop](https://code.claude.com/docs/en/agent-sdk/agent-loop) and [`pi` (`badlogic/pi-mono`)](https://github.com/badlogic/pi-mono) / [`pi-agent-book`](https://github.com/Dante-dan/pi-agent-book) assume the world pauses between turns: memory runs pre-turn, attachments inject between turns, and permission hooks (`PreToolUse` / `tool_call`) can `await` a prompt. Live audio and a moving browser viewport remove that between-turn gap, so OpenWebSkydive drops the outer `while` turn lock in favor of **concurrent percept and action streams, synchronous inline hooks (`bus.on`), and monotonic `epoch` fencing**:
+Half-duplex coding agents such as the [Claude Agent SDK phase loop](https://code.claude.com/docs/en/agent-sdk/agent-loop) and [`pi` (`badlogic/pi-mono`)](https://github.com/badlogic/pi-mono) / [`pi-agent-book`](https://github.com/Dante-dan/pi-agent-book) assume the world pauses between turns: memory runs pre-turn, attachments inject between turns, and permission hooks (`PreToolUse` / `tool_call`) can `await` a prompt. Live audio and a moving browser viewport remove that between-turn gap, so OpenWebSkydive drops the outer `while` turn lock in favor of **concurrent percept and action streams, three-plane extension hooks (`pi.on` / `pi.observe` / `watch()`), and monotonic `epoch` fencing**:
 
 <div align="center">
   <img src="./docs/assets/duplex-agent-loop-en.svg" width="100%" alt="OpenWebSkydive Full-Duplex Agent Loop and Hook Sockets" />
 </div>
 
-Mirroring `pi-mono`'s split between `@mariozechner/pi-agent-core` and `@mariozechner/pi-coding-agent`, OpenWebSkydive builds **`DuplexAgent`** onto a standalone zero-dependency **`@openskydive/duplex-core`** microkernel (`packages/duplex-core/src/{types,stream-parser,kernel,bus,spans}.ts`). Read **[How the Full-Duplex Agent Loop Works (`docs/agent-loop.en.md`)](./docs/agent-loop.en.md)** ([中文](./docs/agent-loop.md)), **[`design.md`](./design.md)** for core architectural invariants, and the **[Full-Duplex Agent Handbook](./docs/README.en.md)** ([中文目录](./docs/README.md)):
+Mirroring `pi-mono`'s split between `@mariozechner/pi-ai`, `@mariozechner/pi-agent-core`, and `@mariozechner/pi-coding-agent`, OpenWebSkydive layers **`DuplexAgent`** onto an isomorphic stream foundation **`@openskydive/stream`** and a standalone zero-dependency **`@openskydive/duplex-core`** microkernel (`packages/duplex-core/src/{types,timeline,stream-parser,kernel,bus,spans}.ts`). Read **[How the Full-Duplex Agent Loop Works (`docs/agent-loop.en.md`)](./docs/agent-loop.en.md)** ([中文](./docs/agent-loop.md)), **[`design.md`](./design.md)** for core architectural invariants, and the **[Full-Duplex Agent Handbook](./docs/README.en.md)** ([中文目录](./docs/README.md)):
 
 - **[01. From Turns to Streams: Loop & Five Primitives](./docs/01-from-turns-to-streams.en.md)**: Wakeup, Safe Point, Cancel, Preempt, and Fast/Slow Split; `coSpeak` (concurrent), `steer` (`0 ms` `epoch++` preempt), and `followUp` (`isQuiescent` drain).
 - **[02. Observation & Context: Watching Changes, Coordinates & Windows](./docs/02-observation-and-context.en.md)**: FNV-1a static-frame dedupe, `norm1000` coordinate mapping in code, `DisplayFrameFence` against stale-frame clicks, `vaultShield`, `VFS` notes, and non-stalling `/compact`.
-- **[03. Action Space: From JSON Tool Calls to Streaming Line DSL](./docs/03-streaming-actions.en.md)**: `-75.2%` BPE tokens (`28 tok` vs `113 tok`), pre-newline `begin` cursor flight & `delta` LiveTyping, `<think>` / `CRLF` / UTF-16 chunk boundaries, and `setActiveVerbs` EBNF pruning.
-- **[04. Extension System: Putting Rules & Verbs into the Stream](./docs/04-extensions.en.md)**: Unified **`bus.on(event, handler)`** socket (`"input"`, `"payload"`, `"action"`, `"verb_result"`, `"compact"`, `"preempt"`, `"dispose"`), non-blocking action rewrite (`click` -> `confirm 4000`), `registerVerb`, `appendEntry` state replay, and zero-temp-file `.ts` / `.mjs` `/reload`.
-- **[05. Observability & Evaluation: Inspect the World, Not Self-Reports](./docs/05-observability-and-eval.en.md)**: Epoch-rooted `DuplexSpanRecord` traces, Chrome `motor_ack` receipts, detached `bus.tap` fault isolation, multi-domain reuse, and real Chromium DOM verification.
+- **[03. Action Space: From JSON Tool Calls to Streaming Line DSL](./docs/03-streaming-actions.en.md)**: `-75.2%` BPE tokens (`28 tok` vs `113 tok`), pre-newline `begin` cursor flight & `delta` LiveTyping, `<think>` / `CRLF` / UTF-16 chunk boundaries, and composable `VerbMask` EBNF pruning.
+- **[04. Extension System: Putting Rules & Verbs into the Stream](./docs/04-extensions.en.md)**: Three-plane **`pi.on` / `pi.observe` / `watch()`** API (`"percept"`, `"before_prompt"`, `"transform_outbound"`, `"before_action"`, `"tool_result"`, `"before_compact"`, `"preempt"`, `"session_start"`, `"session_shutdown"`), fail-closed action rewrite (`click` -> `confirm 4000` + `ToolReceipt`), `registerVerb`, `appendEntry` state replay, and zero-temp-file `.ts` / `.mjs` `/reload`.
+- **[05. Observability & Evaluation: Inspect the World, Not Self-Reports](./docs/05-observability-and-eval.en.md)**: Epoch-rooted `DuplexSpanRecord` traces, Chrome `motor_ack` receipts, detached `pi.observe` fault isolation, multi-domain reuse, and real Chromium DOM verification.
 - Reference: **[Agent Loop Reference](./docs/agent-loop.en.md)** · **[Repository Map (`AGENTS.md`)](./AGENTS.md)** · **[Glossary](./docs/GLOSSARY.en.md)** · **[Source Guide](./docs/SOURCES.en.md)**
 
 | Dimension | Phase Turn Loop (Claude Agent SDK) | Linear Event Flow (`pi-mono`) | Full-Duplex Stream Bus (`OpenWebSkydive`) |
 | :--- | :--- | :--- | :--- |
 | **Live Ingress & Progress** | Outer `while (true)` turn loop; between-turn attachments | `turn_start -> toolcall_end -> turn_end` sequence | Concurrent percept stream + 3 modes (`coSpeak` parallel, `steer` `epoch++`, `followUp` on `isQuiescent`) |
 | **Action Wire & Parsing** | JSON `tool_use` blocks (waits for closing `}` before dispatch) | Waits for `toolcall_end` (`113 tok` for 5 actions) | Streaming line DSL (**`28 tok` · `-75.2%`**) + per-char `begin / delta / ready` (pre-`\n` cursor flight) |
-| **Guardrails & Hooks** | `PreToolUse` / `canUseTool` can `await` human approval | `pi.on("tool_call")` can `await` a prompt | Sync **`bus.on(...)` forbids `await`**: `on("action")` rewrites `click` into `confirm 4000` and skips `execute` |
-| **Context, Memory & State** | Prompt cache + `<system-reminder>` + `CLAUDE.md` + `AutoCompact` | `SOUL.md` + session JSONL + `MEMORY.md` | Speech-warmed `KV` + single-call `on("payload")` + `VFS` files + zero-token `appendEntry` journal |
-| **Cancel, Reload & Taps** | `maxTurns` / `AbortController` + OTel traces | Turn `AbortSignal` + `Agent.subscribe()` | **`epoch++` stale drop** + `DisplayFrameFence` + `generation++` `/reload` + fault-isolated `tap` |
+| **Guardrails & Hooks** | `PreToolUse` / `canUseTool` can `await` human approval | `pi.on("tool_call")` can `await` a prompt | Fail-closed **`pi.on("before_action")`**: rewrites `click` into `confirm 4000`, skips `execute`, and closes loop via `ToolReceipt` |
+| **Context, Memory & State** | Prompt cache + `<system-reminder>` + `CLAUDE.md` + `AutoCompact` | `SOUL.md` + session JSONL + `MEMORY.md` | KV-invariant `cleanText` + zero-history `ephemeralTail` + `VFS` files + zero-token `appendEntry` journal |
+| **Cancel, Reload & Observers** | `maxTurns` / `AbortController` + OTel traces | Turn `AbortSignal` + `Agent.subscribe()` | **`epoch++` stale drop** + `DisplayFrameFence` + `generation++` `/reload` + `pi.observe` / `watch()` |
 
 ### 30-Line `DuplexBus` Example
 
@@ -107,10 +107,10 @@ A runnable [`@openskydive/duplex-core`](./packages/duplex-core/README.md) extens
 import { DuplexBus, defineCoreExtension } from "@openskydive/duplex-core";
 type Action = { kind: string; cmd?: string };
 
-const guard = defineCoreExtension<{ text: string }, Action>((bus) => {
-  bus.name("demo:guard");
+const guard = defineCoreExtension<{ text: string }, Action>((pi) => {
+  pi.name("demo:guard");
 
-  bus.registerVerb<{ cmd: string }>({
+  pi.registerVerb<{ cmd: string }>({
     verb: "run",
     syntax: "run <cmd>",
     parse: (raw) => (raw.trim()
@@ -123,7 +123,7 @@ const guard = defineCoreExtension<{ text: string }, Action>((bus) => {
   });
 
   // Don't await a prompt on the stream: rewrite risky commands to confirm_run
-  bus.on("action", (imp) => {
+  pi.on("before_action", (imp) => {
     if (imp.update.op === "ready" && imp.update.action?.cmd?.includes("rm -rf")) {
       return {
         action: "rewrite",

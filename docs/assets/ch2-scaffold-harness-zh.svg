@@ -105,17 +105,17 @@
   <line x1="731" y1="206" x2="731" y2="184" stroke="#58a6ff" stroke-width="1.5" marker-end="url(#ab)" />
 <text x="731" y="199" class="noteg">单文件 .ts/.mjs 热重载 (/reload · generation++)</text>
 <rect x="520" y="208" width="422" height="108" rx="7" class="c-blue" />
-<text x="731" y="227" class="bt">Full-Duplex Scaffold（duplex-core + protocol 微内核）</text>
+<text x="731" y="227" class="bt">Full-Duplex Scaffold（stream + duplex-core + protocol）</text>
   <rect x="532" y="236" width="126" height="30" rx="6" class="c-purp" />
   <text x="595" y="255" class="bt">registerVerb</text>
   <rect x="668" y="236" width="126" height="30" rx="6" class="c-amb" />
-  <text x="731" y="255" class="bt">sync bus.on(...)</text>
+  <text x="731" y="255" class="bt">sync pi.on(...)</text>
   <rect x="804" y="236" width="126" height="30" rx="6" class="c-sky" />
-  <text x="867" y="255" class="bt">async bus.tap(...)</text>
+  <text x="867" y="255" class="bt">pi.observe / watch</text>
   <rect x="532" y="274" width="126" height="30" rx="6" class="c-grn" />
-  <text x="595" y="293" class="bt">setActiveVerbs</text>
+  <text x="595" y="293" class="bt">setVerbMask</text>
   <rect x="668" y="274" width="126" height="30" rx="6" class="c-slate" />
-  <text x="731" y="293" class="bt">/command &amp; flag</text>
+  <text x="731" y="293" class="bt">/cmd · 热键 · UI</text>
   <rect x="804" y="274" width="126" height="30" rx="6" class="c-slate" />
-  <text x="867" y="293" class="bt">YAML Workflow</text>
+  <text x="867" y="293" class="bt">Pkg 清单 &amp; YAML</text>
 </svg>

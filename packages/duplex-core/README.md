@@ -10,11 +10,12 @@ Zero-dependency, domain-agnostic **Full-Duplex Agent Microkernel**, built as the
 
 | File | Responsibility |
 | :--- | :--- |
-| [`src/types.ts`](./src/types.ts) | Core interfaces, delivery modes (`co-speech` / `interrupt` / `follow-up`), and unified `bus.on(event, handler)` socket types |
-| [`src/stream-parser.ts`](./src/stream-parser.ts) | `PrefixVerbStreamParser`: zero-regex character-code line parser (`begin` → `delta` → `ready` → `cancelled`), `<think>` lookahead stripping, `CRLF` folding, and UTF-16 surrogate guard |
-| [`src/kernel.ts`](./src/kernel.ts) | `DuplexKernelEngine`: monotonic `epoch` & `/reload` `generation` fences, `isQuiescent` follow-up scheduler, verb ownership & `sequential` queues, `appendEntry` journal, and fault-isolated `tap` dispatch |
+| [`src/types.ts`](./src/types.ts) | Core interfaces, delivery modes (`co-speech` / `interrupt` / `follow-up`), Composable `VerbMask`, `StaleExtensionContextError`, and Three-Plane `pi.on` + `pi.observe` + `watch()` types |
+| [`src/timeline.ts`](./src/timeline.ts) | `TimelineLedger` (`ContextWindowLedger`): sliding token/media window accounting, `truncateUnconfirmedAssistantTail`, `appendEntry` / `getEntries` JSONL journal |
+| [`src/stream-parser.ts`](./src/stream-parser.ts) | `PrefixVerbStreamParser`: zero-regex character-code line parser (`begin` → `delta` → `ready` → `cancelled`), `<think>` lookahead & unclosed recovery, `CRLF` folding, and UTF-16 surrogate guard |
+| [`src/kernel.ts`](./src/kernel.ts) | `DuplexKernelEngine`: monotonic `epoch` & `/reload` `generation` fences, fail-closed `before_action`, `isQuiescent` follow-up scheduler, Composable `VerbMask`, `await`-safe LIFO `session_shutdown`, and fault-isolated `observe` + `watch()` |
 | [`src/bus.ts`](./src/bus.ts) | `DuplexBus<TPercept, TAction, TPreview>`: domain-agnostic full-duplex event bus combining the kernel, stream parser, prompt builder, and EBNF composer |
-| [`src/spans.ts`](./src/spans.ts) | `createCoreSpanExtension` & `formatPerfettoTraceJson`: vendor-neutral `DuplexSpanRecord` collector rooted at `epoch` plus Chrome Trace / Perfetto JSON export |
+| [`src/spans.ts`](./src/spans.ts) | `createCausalSpanExtension` & `formatPerfettoTraceJson`: vendor-neutral `DuplexSpanRecord` collector rooted at `epoch` plus Chrome Trace / Perfetto JSON export |
 
 ## Minimal Example
 
@@ -29,10 +30,10 @@ Zero-dependency, domain-agnostic **Full-Duplex Agent Microkernel**, built as the
 import { DuplexBus, defineCoreExtension } from "@openskydive/duplex-core";
 type Action = { kind: string; cmd?: string };
 
-const guard = defineCoreExtension<{ text: string }, Action>((bus) => {
-  bus.name("demo:guard");
+const guard = defineCoreExtension<{ text: string }, Action>((pi) => {
+  pi.name("demo:guard");
 
-  bus.registerVerb<{ cmd: string }>({
+  pi.registerVerb<{ cmd: string }>({
     verb: "run",
     syntax: "run <cmd>",
     parse: (raw) => (raw.trim()
@@ -45,7 +46,7 @@ const guard = defineCoreExtension<{ text: string }, Action>((bus) => {
   });
 
   // Don't await a prompt on the stream: rewrite risky commands to confirm_run
-  bus.on("action", (imp) => {
+  pi.on("before_action", (imp) => {
     if (imp.update.op === "ready" && imp.update.action?.cmd?.includes("rm -rf")) {
       return {
         action: "rewrite",

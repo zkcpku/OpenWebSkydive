@@ -1,8 +1,15 @@
 import {
+  compileDeclarativeExtension,
   defineDuplexExtension,
+  parseDeclarativeExtensionManifest,
   type AVASTimingSnapshot,
+  type DeclarativeExtensionManifest,
   type DuplexExtension,
   type DuplexFlagValue,
+  type DuplexModelSwitchPatch,
+  type DuplexPromptOptions,
+  type DuplexReasoningEffort,
+  type DuplexWidgetSpec,
   type GatewayToClientEvent,
 } from "@openskydive/protocol";
 import {
@@ -58,6 +65,8 @@ const paneDsl = document.getElementById("pane-dsl")!;
 const paneChat = document.getElementById("pane-chat")!;
 const paneVfs = document.getElementById("pane-vfs")!;
 const paneTiming = document.getElementById("pane-timing")!;
+const extWidgetsEl = document.getElementById("extWidgets");
+const extPromptsEl = document.getElementById("extPrompts");
 
 const pickElementBtn = document.getElementById("pickElementBtn") as HTMLButtonElement;
 const steeringInput = document.getElementById("steeringInput") as HTMLInputElement;
@@ -612,13 +621,131 @@ async function loadSettings(): Promise<void> {
     }
   }
 
+  const storedDecl = await chrome.storage.local
+    .get("openskydiveDeclarativeExtensions")
+    .catch(() => ({} as Record<string, any>));
+  if (Array.isArray(storedDecl?.openskydiveDeclarativeExtensions)) {
+    declarativeManifests = [];
+    for (const raw of storedDecl.openskydiveDeclarativeExtensions) {
+      try {
+        declarativeManifests.push(parseDeclarativeExtensionManifest(raw));
+      } catch {
+        // Ignore corrupted stored manifest
+      }
+    }
+  }
+
   // Zero-cold-start tab metadata prewarm on SidePanel open
   ensureBgPort();
   void sendBg({ type: "bg.prewarmTab", visionScale: readOptions().visionScale }).catch(() => {});
 }
 
 let mountedUserExtensions: DuplexExtension[] = [];
+let declarativeManifests: DeclarativeExtensionManifest[] = [];
 let mountedFlags: Record<string, DuplexFlagValue> = {};
+const activeWidgets = new Map<string, DuplexWidgetSpec>();
+
+function buildEffectiveExtensions(): DuplexExtension[] {
+  return [
+    ...mountedUserExtensions,
+    ...declarativeManifests.map((m) => compileDeclarativeExtension(m)),
+  ];
+}
+
+function saveDeclarativeManifests(): void {
+  chrome.storage.local
+    .set({ openskydiveDeclarativeExtensions: declarativeManifests })
+    .catch(() => {});
+}
+
+function renderWidgetsPane(): void {
+  if (!extWidgetsEl) return;
+  extWidgetsEl.replaceChildren();
+  const diagWidgets = runtime?.getDuplexDiagnostics().widgets;
+  const entries = diagWidgets
+    ? Object.entries(diagWidgets)
+    : Array.from(activeWidgets.entries());
+  if (entries.length === 0) {
+    extWidgetsEl.classList.add("hidden");
+    return;
+  }
+  extWidgetsEl.classList.remove("hidden");
+  for (const [key, spec] of entries) {
+    const card = document.createElement("div");
+    card.className = `ext-widget-card${spec.tone ? ` tone-${spec.tone}` : ""}`;
+    card.dataset.widgetKey = key;
+    if (spec.title) {
+      const titleEl = document.createElement("div");
+      titleEl.className = "ext-card-title";
+      titleEl.textContent = spec.title;
+      card.appendChild(titleEl);
+    }
+    const displayLines =
+      spec.lines && spec.lines.length > 0
+        ? spec.lines.join("\n")
+        : spec.markdown ?? "";
+    if (displayLines) {
+      const bodyEl = document.createElement("div");
+      bodyEl.className = "ext-card-lines";
+      bodyEl.textContent = displayLines;
+      card.appendChild(bodyEl);
+    }
+    if (spec.actions && spec.actions.length > 0) {
+      const actRow = document.createElement("div");
+      actRow.className = "ext-card-actions";
+      for (const act of spec.actions) {
+        const btn = document.createElement("button");
+        btn.className = "ext-card-btn";
+        btn.textContent = act.label;
+        btn.addEventListener("click", () => {
+          void submitPromptText(act.command);
+        });
+        actRow.appendChild(btn);
+      }
+      card.appendChild(actRow);
+    }
+    extWidgetsEl.appendChild(card);
+  }
+}
+
+function syncPromptsVisibility(): void {
+  if (!extPromptsEl) return;
+  extPromptsEl.classList.toggle("hidden", extPromptsEl.childElementCount === 0);
+}
+
+function mountInlinePromptCard<T>(
+  title: string,
+  buildBody: (card: HTMLDivElement, finish: (value: T) => void) => void,
+  fallbackValue: T,
+  opts?: DuplexPromptOptions
+): Promise<T> {
+  if (!extPromptsEl) return Promise.resolve(fallbackValue);
+  if (opts?.signal?.aborted) return Promise.resolve(fallbackValue);
+  return new Promise<T>((resolve) => {
+    let settled = false;
+    const card = document.createElement("div");
+    card.className = "ext-prompt-card";
+    const titleEl = document.createElement("div");
+    titleEl.className = "ext-card-title";
+    titleEl.textContent = title;
+    card.appendChild(titleEl);
+
+    const finish = (val: T) => {
+      if (settled) return;
+      settled = true;
+      opts?.signal?.removeEventListener("abort", onAbort);
+      card.remove();
+      syncPromptsVisibility();
+      resolve(val);
+    };
+    const onAbort = () => finish(fallbackValue);
+    opts?.signal?.addEventListener("abort", onAbort, { once: true });
+
+    buildBody(card, finish);
+    extPromptsEl.appendChild(card);
+    syncPromptsVisibility();
+  });
+}
 
 function renderTimingPane(t?: AVASTimingSnapshot | null): void {
   const snap = t ?? latestTiming ?? runtime?.getTimingSnapshot() ?? null;
@@ -766,6 +893,11 @@ function handleBgEvent(evt: BgToPanelEvent): void {
       }
       break;
     }
+    case "panel.toolReceipt": {
+      recordTrace("tool.receipt", evt.receipt);
+      runtime?.onToolReceipt(evt.receipt);
+      break;
+    }
     case "panel.status": {
       statusDot.classList.toggle("online", evt.attached);
       statusText.textContent = evt.message || (evt.attached ? "Attached" : "Detached");
@@ -887,6 +1019,9 @@ function handleRuntimeEvent(evt: GatewayToClientEvent): void {
       }
       break;
     }
+    case "session.command.result":
+    case "session.diagnostics":
+      break;
     case "error": {
       appendDslLog(`⚠ [${evt.code}] ${evt.message}`, "cancelled");
       break;
@@ -899,11 +1034,13 @@ async function connectSession(): Promise<void> {
   ensureBgPort();
   const opts = readOptions();
 
+  activeWidgets.clear();
+  renderWidgetsPane();
   runtime?.stop();
   runtime = new BrowserOmniRuntime(
     {
       ...opts,
-      extensions: [...mountedUserExtensions],
+      extensions: buildEffectiveExtensions(),
       flags: { ...mountedFlags },
       ui: {
         hasUI: true,
@@ -912,9 +1049,105 @@ async function connectSession(): Promise<void> {
           appendChatLog("system", `${prefix}[${extensionName}] ${message}`);
           appendDslLog(`${prefix}[${extensionName}] ${message}`, level === "error" ? "cancelled" : "ready");
         },
-        onStatusChange: () => {
+        setStatus: () => {
           renderTimingPane();
         },
+        setWidget: (key, widget) => {
+          if (widget) activeWidgets.set(key, widget);
+          else activeWidgets.delete(key);
+          renderWidgetsPane();
+          renderTimingPane();
+        },
+        select: (title, options, promptOpts) =>
+          mountInlinePromptCard<string | undefined>(
+            title,
+            (card, finish) => {
+              const row = document.createElement("div");
+              row.className = "ext-card-actions";
+              for (const opt of options) {
+                const btn = document.createElement("button");
+                btn.className = "ext-card-btn";
+                btn.dataset.promptOption = opt;
+                btn.textContent = opt;
+                btn.addEventListener("click", () => finish(opt));
+                row.appendChild(btn);
+              }
+              const cancelBtn = document.createElement("button");
+              cancelBtn.className = "ext-card-btn secondary";
+              cancelBtn.textContent = "Cancel";
+              cancelBtn.addEventListener("click", () => finish(undefined));
+              row.appendChild(cancelBtn);
+              card.appendChild(row);
+            },
+            undefined,
+            promptOpts
+          ),
+        input: (title, promptOpts) =>
+          mountInlinePromptCard<string | undefined>(
+            title,
+            (card, finish) => {
+              const inp = document.createElement("input");
+              inp.type = "text";
+              inp.className = "ext-prompt-input";
+              inp.placeholder = promptOpts?.placeholder ?? "";
+              if (promptOpts?.defaultValue) inp.value = promptOpts.defaultValue;
+              card.appendChild(inp);
+              const row = document.createElement("div");
+              row.className = "ext-card-actions";
+              const okBtn = document.createElement("button");
+              okBtn.className = "ext-card-btn";
+              okBtn.textContent = "OK";
+              okBtn.addEventListener("click", () => finish(inp.value));
+              const cancelBtn = document.createElement("button");
+              cancelBtn.className = "ext-card-btn secondary";
+              cancelBtn.textContent = "Cancel";
+              cancelBtn.addEventListener("click", () => finish(undefined));
+              inp.addEventListener("keydown", (ev) => {
+                if (ev.key === "Enter") {
+                  ev.preventDefault();
+                  finish(inp.value);
+                } else if (ev.key === "Escape") {
+                  ev.preventDefault();
+                  finish(undefined);
+                }
+              });
+              row.appendChild(okBtn);
+              row.appendChild(cancelBtn);
+              card.appendChild(row);
+              queueMicrotask(() => inp.focus());
+            },
+            undefined,
+            promptOpts
+          ),
+        confirm: (title, promptOpts) =>
+          mountInlinePromptCard<boolean>(
+            title,
+            (card, finish) => {
+              if (promptOpts?.message) {
+                const body = document.createElement("div");
+                body.className = "ext-card-lines";
+                body.textContent = promptOpts.message;
+                card.appendChild(body);
+              }
+              const row = document.createElement("div");
+              row.className = "ext-card-actions";
+              const yesBtn = document.createElement("button");
+              yesBtn.className = "ext-card-btn";
+              yesBtn.dataset.promptConfirm = "yes";
+              yesBtn.textContent = "Approve";
+              yesBtn.addEventListener("click", () => finish(true));
+              const noBtn = document.createElement("button");
+              noBtn.className = "ext-card-btn secondary";
+              noBtn.dataset.promptConfirm = "no";
+              noBtn.textContent = "Cancel";
+              noBtn.addEventListener("click", () => finish(false));
+              row.appendChild(yesBtn);
+              row.appendChild(noBtn);
+              card.appendChild(row);
+            },
+            false,
+            promptOpts
+          ),
       },
     },
     handleRuntimeEvent
@@ -939,6 +1172,8 @@ async function connectSession(): Promise<void> {
     preemptCount = 0;
     preemptVal.textContent = "0";
     await runtime.start(latestViewport.width, latestViewport.height);
+    renderWidgetsPane();
+    renderTimingPane();
     connected = true;
     connectBtn.textContent = "Disconnect";
   } catch (err: any) {
@@ -1041,19 +1276,6 @@ micBtn.addEventListener("click", () => {
   }
 });
 
-function deriveGatewayHttpBase(wsOrHttpUrl: string): string | null {
-  try {
-    const u = new URL(wsOrHttpUrl.trim());
-    u.protocol = u.protocol === "wss:" ? "https:" : "http:";
-    u.pathname = "";
-    u.search = "";
-    u.hash = "";
-    return u.toString().replace(/\/$/, "");
-  } catch {
-    return null;
-  }
-}
-
 async function handleSlashCommand(cmdLine: string): Promise<boolean> {
   const [cmdRaw] = cmdLine.trim().split(/\s+/, 1);
   const cmd = cmdRaw.toLowerCase();
@@ -1062,10 +1284,10 @@ async function handleSlashCommand(cmdLine: string): Promise<boolean> {
     const extCmds =
       runtime
         ?.getCommands()
-        .map((c) => `/${c.name}${c.description ? ` (${c.description})` : ""}`)
+        .map((c) => `${c.name.startsWith("/") ? c.name : `/${c.name}`}${c.description ? ` (${c.description})` : ""}`)
         .join(", ") || "—";
     const helpMsg =
-      `[DuplexBus Commands] Built-in: /help, /extensions (/ext), /verbs [all|v1,v2,...], /reload, /preempt (/stop) | Extension commands: ${extCmds}`;
+      `[DuplexBus Commands] Built-in: /help, /extensions (/ext), /ext import <json>, /model [provider] [model], /verbs [all|v1,v2,...], /reload, /preempt (/stop) | Extension commands: ${extCmds}`;
     appendChatLog("system", helpMsg);
     appendDslLog(helpMsg, "ready");
     return true;
@@ -1073,49 +1295,38 @@ async function handleSlashCommand(cmdLine: string): Promise<boolean> {
 
   if (cmd === "/verbs") {
     const arg = cmdLine.trim().slice(cmdRaw.length).trim();
-    if (modeSelect.value === "gateway-bridge") {
-      const httpBase = deriveGatewayHttpBase(gatewayInput.value);
-      if (httpBase) {
-        try {
-          if (!arg) {
-            const resp = await fetch(`${httpBase}/api/extensions`);
-            if (resp.ok) {
-              const gw = (await resp.json()) as {
-                activeVerbs?: string[] | null;
-                customVerbs?: string[];
-              };
-              const activeDesc = gw.activeVerbs ? gw.activeVerbs.join(", ") : "all (unmasked)";
-              const msg = `[DuplexBus /verbs] gateway activeVerbs=[${activeDesc}] | customVerbs=[${(gw.customVerbs ?? []).join(", ") || "none"}]`;
-              appendChatLog("system", msg);
-              appendDslLog(msg, "ready");
-              return true;
-            }
-          } else {
-            const lowerGwArg = arg.toLowerCase();
-            const gwNextVerbs =
-              lowerGwArg === "all" || lowerGwArg === "*" || lowerGwArg === "reset"
-                ? null
-                : arg
-                    .split(/[\s,]+/)
-                    .map((v) => v.trim())
-                    .filter(Boolean);
-            const resp = await fetch(`${httpBase}/api/verbs`, {
-              method: "POST",
-              headers: { "content-type": "application/json" },
-              body: JSON.stringify({ verbs: gwNextVerbs }),
-            });
-            if (resp.ok) {
-              const gw = (await resp.json()) as { activeVerbs?: string[] | null };
-              runtime?.setActiveVerbs(gwNextVerbs);
-              renderTimingPane();
-              const msg = `[DuplexBus /verbs] Updated gateway activeVerbs=[${gw.activeVerbs ? gw.activeVerbs.join(", ") : "all"}]`;
-              appendChatLog("system", msg);
-              appendDslLog(msg, "ready");
-              return true;
-            }
-          }
-        } catch {
-          // Fall back to local runtime if bridge lacks /api/verbs
+    if (runtime?.isGatewayConnected()) {
+      if (!arg) {
+        const gwDiag = (await runtime.requestGatewayDiagnostics()) as {
+          activeVerbs?: string[] | null;
+          customVerbs?: string[];
+        } | null;
+        if (gwDiag) {
+          const activeDesc = gwDiag.activeVerbs ? gwDiag.activeVerbs.join(", ") : "all (unmasked)";
+          const msg = `[DuplexBus /verbs] gateway activeVerbs=[${activeDesc}] | customVerbs=[${(gwDiag.customVerbs ?? []).join(", ") || "none"}]`;
+          appendChatLog("system", msg);
+          appendDslLog(msg, "ready");
+          return true;
+        }
+      } else {
+        const lowerGwArg = arg.toLowerCase();
+        const gwNextVerbs =
+          lowerGwArg === "all" || lowerGwArg === "*" || lowerGwArg === "reset"
+            ? null
+            : arg
+                .split(/[\s,]+/)
+                .map((v) => v.trim())
+                .filter(Boolean);
+        const gwDiag = (await runtime.setGatewayVerbMask(gwNextVerbs)) as {
+          activeVerbs?: string[] | null;
+        } | null;
+        if (gwDiag) {
+          runtime.setActiveVerbs(gwNextVerbs);
+          renderTimingPane();
+          const msg = `[DuplexBus /verbs] Updated gateway activeVerbs=[${gwDiag.activeVerbs ? gwDiag.activeVerbs.join(", ") : "all"}]`;
+          appendChatLog("system", msg);
+          appendDslLog(msg, "ready");
+          return true;
         }
       }
     }
@@ -1150,9 +1361,47 @@ async function handleSlashCommand(cmdLine: string): Promise<boolean> {
   }
 
   if (cmd === "/extensions" || cmd === "/ext") {
+    const extRest = cmdLine.trim().slice(cmdRaw.length).trim();
+    if (extRest.toLowerCase().startsWith("import ")) {
+      const jsonText = extRest.slice(7).trim();
+      try {
+        const manifest = parseDeclarativeExtensionManifest(jsonText);
+        declarativeManifests = [
+          ...declarativeManifests.filter((m) => m.name !== manifest.name),
+          manifest,
+        ];
+        saveDeclarativeManifests();
+        if (runtime) {
+          await runtime.reloadExtensionsAsync(buildEffectiveExtensions());
+          renderWidgetsPane();
+          renderTimingPane();
+        }
+        const okMsg = `[DuplexBus /ext import] Mounted declarative extension "${manifest.name}" (${declarativeManifests.length} persisted)`;
+        appendChatLog("system", okMsg);
+        appendDslLog(okMsg, "ready");
+      } catch (err: any) {
+        const errMsg = `[DuplexBus /ext import] Failed: ${err?.message ?? err}`;
+        appendChatLog("system", errMsg);
+        appendDslLog(errMsg, "cancelled");
+      }
+      return true;
+    }
+    if (extRest.toLowerCase() === "clear-declarative") {
+      declarativeManifests = [];
+      saveDeclarativeManifests();
+      if (runtime) {
+        await runtime.reloadExtensionsAsync(buildEffectiveExtensions());
+        renderWidgetsPane();
+        renderTimingPane();
+      }
+      const clrMsg = "[DuplexBus /ext] Cleared persisted declarative extensions.";
+      appendChatLog("system", clrMsg);
+      appendDslLog(clrMsg, "ready");
+      return true;
+    }
     const localDiag = runtime?.getDuplexDiagnostics();
     const cmdList = localDiag?.commands?.length
-      ? localDiag.commands.map((c) => `/${c}`).join(", ")
+      ? localDiag.commands.map((c) => (c.startsWith("/") ? c : `/${c}`)).join(", ")
       : "—";
     const activeVerbsDesc = localDiag?.activeVerbs ? localDiag.activeVerbs.join(",") : "all";
     const statusSummary = localDiag
@@ -1169,18 +1418,12 @@ async function handleSlashCommand(cmdLine: string): Promise<boolean> {
     let msg = localDiag
       ? `[DuplexBus epoch=#${localDiag.epoch} gen=#${localDiag.generation}] extensions=[${localDiag.extensions.join(", ")}] verbs=[${localDiag.customVerbs.join(", ") || "core-33"}] activeVerbs=[${activeVerbsDesc}] commands=[${cmdList}]${flagSummary ? ` flags=[${flagSummary}]` : ""} entries=${localDiag.entryCount} motorAcks=${localDiag.motorBatchesAcked}${statusSummary ? ` statuses=[${statusSummary}]` : ""} valves=${localDiag.valveCalls} (mean=${localDiag.meanValveUs}µs, max=${localDiag.maxValveUs}µs) tapErrors=${localDiag.tapErrors} extErrors=${localDiag.extensionErrors}`
       : "[DuplexBus] Session not connected yet.";
-    if (modeSelect.value === "gateway-bridge") {
-      const httpBase = deriveGatewayHttpBase(gatewayInput.value);
-      if (httpBase) {
-        try {
-          const resp = await fetch(`${httpBase}/api/extensions`);
-          if (resp.ok) {
-            const gw = (await resp.json()) as { loadedExtensions?: string[]; activeSessions?: number };
-            msg += ` | gateway=[${(gw.loadedExtensions ?? []).join(", ")}] (${gw.activeSessions ?? 0} sessions)`;
-          }
-        } catch {
-          // Gateway HTTP endpoint optional in custom bridge setups
-        }
+    if (runtime?.isGatewayConnected()) {
+      const gw = (await runtime.requestGatewayDiagnostics()) as {
+        extensions?: string[];
+      } | null;
+      if (gw) {
+        msg += ` | gateway=[${(gw.extensions ?? []).join(", ")}]`;
       }
     }
     appendChatLog("system", msg);
@@ -1189,21 +1432,17 @@ async function handleSlashCommand(cmdLine: string): Promise<boolean> {
   }
 
   if (cmd === "/reload") {
-    const localDiag = runtime?.reloadExtensions(mountedUserExtensions) ?? null;
+    const localDiag =
+      (await runtime?.reloadExtensionsAsync(buildEffectiveExtensions())) ?? null;
+    renderWidgetsPane();
     renderTimingPane();
     let gwNote = "";
-    if (modeSelect.value === "gateway-bridge") {
-      const httpBase = deriveGatewayHttpBase(gatewayInput.value);
-      if (httpBase) {
-        try {
-          const resp = await fetch(`${httpBase}/api/extensions/reload`, { method: "POST" });
-          if (resp.ok) {
-            const gw = (await resp.json()) as { loadedExtensions?: string[]; reloadedSessions?: number };
-            gwNote = ` + gateway reloaded [${(gw.loadedExtensions ?? []).join(", ")}] (${gw.reloadedSessions ?? 0} sessions)`;
-          }
-        } catch {
-          // Ignore if bridge lacks HTTP endpoint
-        }
+    if (runtime?.isGatewayConnected()) {
+      const gw = (await runtime.reloadGatewayExtensions()) as {
+        extensions?: string[];
+      } | null;
+      if (gw) {
+        gwNote = ` + gateway reloaded [${(gw.extensions ?? []).join(", ")}]`;
       }
     }
     const summary = localDiag
@@ -1226,59 +1465,26 @@ async function handleSlashCommand(cmdLine: string): Promise<boolean> {
       return true;
     }
     if (!connected) await connectSession();
-    if (modeSelect.value === "gateway-bridge") {
-      const httpBase = deriveGatewayHttpBase(gatewayInput.value);
-      if (httpBase) {
-        try {
-          const resp = await fetch(`${httpBase}/api/cospeak`, {
-            method: "POST",
-            headers: { "content-type": "application/json" },
-            body: JSON.stringify({ text: coBody }),
-          });
-          if (resp.ok) {
-            const gwOut = (await resp.json()) as { epoch?: number };
-            appendChatLog("system", `[coSpeak epoch=#${gwOut.epoch ?? "?"}] "${coBody}"`);
-            return true;
-          }
-        } catch {
-          // Fall through to local runtime
-        }
-      }
-    }
     const localOut = runtime?.coSpeakText(coBody);
     appendChatLog("system", `[coSpeak epoch=#${localOut?.epoch ?? "?"}] "${coBody}"`);
     return true;
   }
 
-  // Dispatch extension-registered `/command` (`bus.registerCommand`):
-  // In Gateway Bridge mode, execute against the live Gateway session kernel FIRST so commands like
-  // `/guide` and `/compact` mutate the active Gateway `OmniSession` rather than an idle local runtime.
-  if (modeSelect.value === "gateway-bridge") {
-    const httpBase = deriveGatewayHttpBase(gatewayInput.value);
-    if (httpBase) {
-      try {
-        const resp = await fetch(`${httpBase}/api/commands`, {
-          method: "POST",
-          headers: { "content-type": "application/json" },
-          body: JSON.stringify({ command: cmdLine }),
-        });
-        if (resp.ok) {
-          const gwRes = (await resp.json()) as { handled?: boolean; name?: string; output?: string };
-          if (gwRes.handled) {
-            const text = `[/${gwRes.name}] ${gwRes.output ?? "OK"}`;
-            appendChatLog("system", text);
-            appendDslLog(text, "ready");
-            return true;
-          }
-        }
-      } catch {
-        // Fall through to local runtime if bridge lacks /api/commands
-      }
+  // Dispatch extension-registered `/command` (`pi.registerCommand`):
+  // In Gateway Bridge mode, execute over the authenticated Gateway WebSocket (`session.command`) FIRST.
+  if (runtime?.isGatewayConnected()) {
+    const gwRes = await runtime.executeGatewayCommand(cmdLine);
+    if (gwRes?.handled) {
+      const text = `[/${gwRes.name}] ${gwRes.output ?? "OK"}`;
+      appendChatLog("system", text);
+      appendDslLog(text, "ready");
+      return true;
     }
   }
   if (runtime) {
     const localRes = await runtime.executeCommand(cmdLine);
     if (localRes.handled) {
+      renderWidgetsPane();
       renderTimingPane();
       const text = `[/${localRes.name}] ${localRes.output ?? "OK"}`;
       appendChatLog("system", text);
@@ -1323,6 +1529,58 @@ steeringInput.addEventListener("keydown", (e) => {
   }
 });
 
+function formatKeyboardChord(e: KeyboardEvent): string | null {
+  const keyLower = e.key.toLowerCase();
+  if (
+    keyLower === "control" ||
+    keyLower === "shift" ||
+    keyLower === "alt" ||
+    keyLower === "meta"
+  ) {
+    return null;
+  }
+  const mods: string[] = [];
+  if (e.ctrlKey) mods.push("ctrl");
+  if (e.altKey) mods.push("alt");
+  if (e.shiftKey) mods.push("shift");
+  if (e.metaKey) mods.push("meta");
+  const normalizedKey =
+    keyLower === " " ? "space" : keyLower === "esc" ? "escape" : keyLower;
+  const target = e.target as HTMLElement | null;
+  const inEditable =
+    target?.tagName === "INPUT" ||
+    target?.tagName === "TEXTAREA" ||
+    Boolean(target?.isContentEditable);
+  if (
+    inEditable &&
+    !e.ctrlKey &&
+    !e.metaKey &&
+    !e.altKey &&
+    !/^f\d{1,2}$/.test(normalizedKey)
+  ) {
+    return null;
+  }
+  return [...mods, normalizedKey].join("+");
+}
+
+window.addEventListener("keydown", (e) => {
+  if (!runtime) return;
+  const chord = formatKeyboardChord(e);
+  if (!chord) return;
+  const registered = runtime.getShortcuts();
+  if (!registered.some((s) => s.shortcut === chord)) return;
+  e.preventDefault();
+  void runtime.triggerShortcut(chord).then((res) => {
+    renderWidgetsPane();
+    renderTimingPane();
+    if (res.output) {
+      const msg = `[shortcut ${res.shortcut}] ${res.output}`;
+      appendChatLog("system", msg);
+      appendDslLog(msg, "ready");
+    }
+  });
+});
+
 document.querySelectorAll<HTMLButtonElement>(".chip").forEach((chip) => {
   chip.addEventListener("click", () => {
     const p = chip.dataset.prompt;
@@ -1355,17 +1613,65 @@ chrome.runtime.onMessage.addListener((msg) => {
   },
   commitAudio: () => runtime?.commitAudio(),
   defineDuplexExtension,
+  compileDeclarativeExtension,
+  importDeclarativeExtension: async (
+    input: string | DeclarativeExtensionManifest
+  ) => {
+    const manifest = parseDeclarativeExtensionManifest(input as any);
+    declarativeManifests = [
+      ...declarativeManifests.filter((m) => m.name !== manifest.name),
+      manifest,
+    ];
+    saveDeclarativeManifests();
+    const diag = runtime
+      ? await runtime.reloadExtensionsAsync(buildEffectiveExtensions())
+      : null;
+    renderWidgetsPane();
+    renderTimingPane();
+    return { manifest, diagnostics: diag };
+  },
+  listDeclarativeExtensions: () => [...declarativeManifests],
+  clearDeclarativeExtensions: async () => {
+    declarativeManifests = [];
+    saveDeclarativeManifests();
+    const diag = runtime
+      ? await runtime.reloadExtensionsAsync(buildEffectiveExtensions())
+      : null;
+    renderWidgetsPane();
+    renderTimingPane();
+    return diag;
+  },
   useExtension: (ext: DuplexExtension) => {
     mountedUserExtensions.push(ext);
     const diag = runtime?.useExtension(ext) ?? null;
+    renderWidgetsPane();
     renderTimingPane();
     return diag;
   },
   reloadExtensions: (exts: DuplexExtension[]) => {
     mountedUserExtensions = [...exts];
-    const diag = runtime?.reloadExtensions(exts) ?? null;
+    const diag = runtime?.reloadExtensions(buildEffectiveExtensions()) ?? null;
+    renderWidgetsPane();
     renderTimingPane();
     return diag;
+  },
+  triggerShortcut: async (shortcut: string) => {
+    const res = (await runtime?.triggerShortcut(shortcut)) ?? null;
+    renderWidgetsPane();
+    renderTimingPane();
+    return res;
+  },
+  getShortcuts: () => runtime?.getShortcuts() ?? [],
+  getModel: () => runtime?.getModel() ?? null,
+  setModel: async (patch: DuplexModelSwitchPatch) => {
+    const res = (await runtime?.setModel(patch)) ?? null;
+    renderTimingPane();
+    return res;
+  },
+  setReasoningEffort: async (effort: DuplexReasoningEffort) => {
+    const res = (await runtime?.setReasoningEffort(effort)) ?? null;
+    renderTimingPane();
+    return res;
   },
   setActiveVerbs: (verbs: readonly string[] | null) => runtime?.setActiveVerbs(verbs) ?? null,
   getActiveVerbs: () => runtime?.getActiveVerbs() ?? null,

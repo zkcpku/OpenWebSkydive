@@ -124,22 +124,22 @@ vllm serve Qwen/Qwen3-VL-4B-Instruct --port 8099
   <img src="./docs/assets/duplex-agent-loop-zh.svg" width="100%" alt="OpenWebSkydive 全双工 Agent 循环与插座点位" />
 </div>
 
-参照 `pi-mono` 将通用内核与具体产品分离的做法，本项目将浏览器 **`DuplexAgent`** 构建在零第三方依赖的通用微内核 **`@openskydive/duplex-core`**（`packages/duplex-core/src/{types,stream-parser,kernel,bus,spans}.ts`）之上。单页循环机制与 API 对照见 **[《全双工 Agent 循环工作原理》](./docs/agent-loop.md)**（[English](./docs/agent-loop.en.md)），架构红线与反模式清单见 **[`design.md`](./design.md)**，五章渐进式教学拆解见 **[《全双工 Agent 设计手册》](./docs/README.md)**（[English](./docs/README.en.md)）：
+参照 `pi-mono` 将通用流底座、微内核与具体产品分离的做法，本项目在同构模型流底座 **`@openskydive/stream`** 与零第三方依赖全双工微内核 **`@openskydive/duplex-core`**（`packages/duplex-core/src/{types,timeline,stream-parser,kernel,bus,spans}.ts`）之上构建浏览器 **`DuplexAgent`**。单页循环机制与 API 对照见 **[《全双工 Agent 循环工作原理》](./docs/agent-loop.md)**（[English](./docs/agent-loop.en.md)），架构红线与反模式清单见 **[`design.md`](./design.md)**，五章渐进式教学拆解见 **[《全双工 Agent 设计手册》](./docs/README.md)**（[English](./docs/README.en.md)）：
 
 - **[第一章 · 从回合制到全双工：循环与五个原语](./docs/01-from-turns-to-streams.md)**（唤醒、安全点、取消、抢占、快慢分离；`coSpeak` / `steer` / `followUp` 三种运行期输入）
 - **[第二章 · 观察空间与上下文：盯屏、坐标与窗口](./docs/02-observation-and-context.md)**（静态帧去重、`norm1000` 坐标换算、画面过期围栏 `DisplayFrameFence`、密码页遮蔽与不堵流压缩 `/compact`）
-- **[第三章 · 动作空间：从 JSON 工具调用到流式行指令](./docs/03-streaming-actions.md)**（单行指令省 `75%` Token、换行前 `begin` 光标预移与 `delta` 逐字上屏、按需激活 `setActiveVerbs`）
-- **[第四章 · 扩展系统：把规则与新动词装进流里](./docs/04-extensions.md)**（统一插座 `bus.on(event, handler)`、结账点击改写为 `confirm 4000` 倒计时环、`registerVerb`、`.ts` 热重载）
-- **[第五章 · 可观测性与评估：查世界，不听汇报](./docs/05-observability-and-eval.md)**（按 `epoch` 串联 `DuplexSpanRecord`、浏览器物理回执 `motor_ack`、跨领域复用与真实 DOM 验收）
+- **[第三章 · 动作空间：从 JSON 工具调用到流式行指令](./docs/03-streaming-actions.md)**（单行指令省 `75%` Token、换行前 `begin` 光标预移与 `delta` 逐字上屏、可组合 `VerbMask` 按需激活）
+- **[第四章 · 扩展系统：把规则与新动词装进流里](./docs/04-extensions.md)**（三平面 `pi.on` / `pi.observe` / `watch()`、结账点击 Fail-Closed 改写为 `confirm 4000` 倒计时环 + `ToolReceipt` 闭环、`registerVerb`、`.ts` 热重载）
+- **[第五章 · 可观测性与评估：查世界，不听汇报](./docs/05-observability-and-eval.md)**（按 `epoch` 串联 `DuplexSpanRecord`、浏览器物理回执 `motor_ack`、旁路 `pi.observe` 故障隔离与真实 DOM 验收）
 - 随手查阅：**[循环工作原理速查](./docs/agent-loop.md)** · **[术语表](./docs/GLOSSARY.md)** · **[源码导读](./docs/SOURCES.md)**
 
 | 工程维度 | 阶段切面循环（如 Claude Agent SDK） | 单向事件流（如 `pi-mono`） | 全双工双流总线（`OpenWebSkydive`） |
 | :--- | :--- | :--- | :--- |
 | **运行期输入与推进** | 外层 `while (true)` 切回合，回合间隙注入附件 | `turn_start → toolcall_end → turn_end` 单向推进 | 并发输入流 + 三路投递（`coSpeak` 并行 / `steer` 抢占 `epoch++` / `followUp` 空闲续接） |
 | **动作格式与解析** | JSON `tool_use` 块（等右括号闭合再调工具） | 等 `toolcall_end` 收齐参数（5 动作 `113 tok`） | 流式行指令（**`28 tok` · 省 `75.2%`**）+ 逐字符产出 `begin / delta / ready`（`\n` 前预移光标） |
-| **高危拦截与插座** | `PreToolUse` / `canUseTool` 可 `await` 挂起等审批 | `pi.on("tool_call")` 可在回合间隙 `await` 弹窗 | 主干 **`bus.on(...)` 禁 `await`**：`on("action")` 同步把 `click` 改写成 `confirm 4000` 倒计时并跳过原 `execute` |
-| **上下文、记忆与状态** | 前缀缓存 + `<system-reminder>` + `CLAUDE.md` + `AutoCompact` | `SOUL.md` + 会话 JSONL + `MEMORY.md` | 开口预热 `KV` + `on("payload")` 单次投影（不写历史）+ `VFS` 跨窗笔记 + `appendEntry` 零 Token 账本 |
-| **取消、重载与旁路观测** | `maxTurns` / `AbortController` + OTel Trace | 轮次 `AbortSignal` + `Agent.subscribe()` | **`epoch++` 丢弃旧回包** + `DisplayFrameFence` 拦旧帧点击 + `generation++` `/reload` + 故障隔离 `tap` |
+| **高危拦截与插座** | `PreToolUse` / `canUseTool` 可 `await` 挂起等审批 | `pi.on("tool_call")` 可在回合间隙 `await` 弹窗 | Fail-Closed **`pi.on("before_action")`**：同步把 `click` 改写成 `confirm 4000` 跳过原 `execute`，靠 `ToolReceipt` 闭环 |
+| **上下文、记忆与状态** | 前缀缓存 + `<system-reminder>` + `CLAUDE.md` + `AutoCompact` | `SOUL.md` + 会话 JSONL + `MEMORY.md` | `cleanText` 稳态前缀 `KV` + `ephemeralTail` 瞬时尾部（不写历史）+ `VFS` 跨窗笔记 + `appendEntry` 零 Token 账本 |
+| **取消、重载与旁路观测** | `maxTurns` / `AbortController` + OTel Trace | 轮次 `AbortSignal` + `Agent.subscribe()` | **`epoch++` 丢弃旧回包** + `DisplayFrameFence` 拦旧帧点击 + `generation++` `/reload` + 故障隔离 `pi.observe` / `watch()` |
 
 ### 30 行代码示例：注册新动词与拦截高危命令
 
@@ -156,10 +156,10 @@ vllm serve Qwen/Qwen3-VL-4B-Instruct --port 8099
 import { DuplexBus, defineCoreExtension } from "@openskydive/duplex-core";
 type Action = { kind: string; cmd?: string };
 
-const guard = defineCoreExtension<{ text: string }, Action>((bus) => {
-  bus.name("demo:guard");
+const guard = defineCoreExtension<{ text: string }, Action>((pi) => {
+  pi.name("demo:guard");
 
-  bus.registerVerb<{ cmd: string }>({
+  pi.registerVerb<{ cmd: string }>({
     verb: "run",
     syntax: "run <cmd>",
     parse: (raw) => (raw.trim()
@@ -172,7 +172,7 @@ const guard = defineCoreExtension<{ text: string }, Action>((bus) => {
   });
 
   // 别在动作流里 await 等确认，直接把高危命令改成 confirm_run
-  bus.on("action", (imp) => {
+  pi.on("before_action", (imp) => {
     if (imp.update.op === "ready" && imp.update.action?.cmd?.includes("rm -rf")) {
       return {
         action: "rewrite",
@@ -270,7 +270,7 @@ OpenWebSkydive/
 │   ├── 01-from-turns-to-streams.md      # 第一章：双工循环、三种输入与五个控制原语
 │   ├── 02-observation-and-context.md    # 第二章：盯屏去重、归一化坐标、过期围栏与窗口压缩
 │   ├── 03-streaming-actions.md          # 第三章：流式行指令、换行前四步状态与按需激活
-│   ├── 04-extensions.md                 # 第四章：统一 bus.on 插座、动作改写与 .ts 热重载
+│   ├── 04-extensions.md                 # 第四章：三平面 pi.on / pi.observe 扩展、动作改写与 .ts 热重载
 │   ├── 05-observability-and-eval.md     # 第五章：按 epoch 追踪、物理回执与真实 DOM 独立验收
 │   ├── GLOSSARY.md                      # 随手查术语表
 │   └── SOURCES.md                       # 按机制定位源码与测试导读
@@ -278,9 +278,10 @@ OpenWebSkydive/
 │   ├── duplex-paradigm-demo.mjs         # 全双工内核与插件机制可运行演示 (pnpm demo:duplex)
 │   └── extensions/                      # 单文件 .ts/.mjs DuplexExtension 示例（渐进激活、比价锚点、共览领航、黑匣子）
 ├── packages/
-│   ├── duplex-core/         # @openskydive/duplex-core：零依赖通用全双工微内核（kernel / bus / stream-parser / spans）
-│   ├── protocol/            # @openskydive/protocol：浏览器 DuplexAgent、34 个行指令、提示词、EBNF、VFS
-│   ├── omni-gateway/        # @openskydive/omni-gateway：双工网关、扩展热加载器、SDK、YAML、MCP
+│   ├── stream/              # @openskydive/stream：同构全双工模型流底座（EventStream / CascadedDuplex / vLLM-Omni / Gemini / DashScope）
+│   ├── duplex-core/         # @openskydive/duplex-core：零依赖通用全双工微内核（kernel / timeline / bus / stream-parser / spans）
+│   ├── protocol/            # @openskydive/protocol：浏览器 DuplexAgent、单表 34 指令、HostSessionCoordinator、EBNF、VFS
+│   ├── omni-gateway/        # @openskydive/omni-gateway：双工网关、鉴权 WS 控制面、扩展热加载器、SDK、YAML、MCP
 │   └── chrome-extension/    # @openskydive/chrome-extension：Chrome MV3 插件、共览标注层、CDP 控制器
 ├── scripts/
 │   ├── mlx-omni-realtime-server.py      # Apple Silicon 本地 Qwen 4B + SenseVoice 双工推理服务

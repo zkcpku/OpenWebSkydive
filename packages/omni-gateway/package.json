@@ -32,7 +32,9 @@
     }
   },
   "dependencies": {
+    "@openskydive/duplex-core": "workspace:*",
     "@openskydive/protocol": "workspace:*",
+    "@openskydive/stream": "workspace:*",
     "ws": "^8.18.0"
   },
   "scripts": {

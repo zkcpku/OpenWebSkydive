@@ -2,15 +2,16 @@
  * `deferred-verbs-extension.ts` — Single-File TypeScript DuplexExtension
  *
  * Full-Duplex counterpart to `pi`'s `kimi-deferred-tools.ts` + `custom-compaction.ts`:
- *   1. Mount-time Lean EBNF Mask (`bus.setActiveVerbs`): keeps specialized `cite` & `tag`
- *      verbs masked out of the 4B model's grammar on general pages (zero logit dilution).
- *   2. Zero-Turn Percept Unmasking (`bus.on("input")`): automatically unmasks `cite` & `tag`
- *      in `< 0.05 ms` the instant `frame.url` enters a scholarly/research domain (`arxiv.org`,
- *      `scholar.google`, `pubmed`, `/paper`), with zero extra `tool_search` LLM round-trips.
+ *   1. Declarative `tier: "deferred"`: keeps specialized `cite` & `tag` verbs hidden from
+ *      the 4B model's system prompt & EBNF grammar on general pages with ZERO logit dilution
+ *      and ZERO clobbering of other extensions' verbs!
+ *   2. Composable Scoped `VerbMask` (`ctx.setVerbMask({ unmaskDeferred: ["cite", "tag"] })`):
+ *      automatically unmasks `cite` & `tag` in `< 0.05 ms` the instant `frame.url` enters a
+ *      scholarly/research domain (`arxiv.org`, `scholar.google`, `pubmed`, `/paper`).
  *   3. On-Demand Discovery Verb (`use <domain>` / `/research on|off`): lets the model or
  *      user unmask research verbs on any page.
- *   4. Zero-Blocking Window Compaction (`bus.on("compact")`): carries structured citation notes
- *      across rolling `ContextWindowLedger` resets in `< 0.1 ms` without pausing the stream.
+ *   4. Zero-Blocking Window Compaction (`pi.on("before_compact")`): carries structured citation
+ *      notes across rolling `TimelineLedger` resets in `< 0.1 ms` without pausing the stream.
  *
  * Usage:
  *   npx openskydive-gateway --port 8787 -e ./examples/extensions/deferred-verbs-extension.ts
@@ -27,30 +28,16 @@ interface UseVerbParams {
   domain: string;
 }
 
-const LEAN_DEFAULT_VERBS = [
-  "move",
-  "click",
-  "scroll",
-  "text",
-  "press",
-  "hotkey",
-  "goto",
-  "back",
-  "draw",
-  "say",
-  "idle",
-  "use",
-] as const;
-
-const RESEARCH_EXTRA_VERBS = ["cite", "tag"] as const;
+const RESEARCH_DEFERRED_VERBS = ["cite", "tag"] as const;
 const RESEARCH_URL_RE = /(arxiv\.org|scholar\.google|pubmed|semanticscholar\.org|\/papers?\/|\/research)/i;
 
-export default defineDuplexExtension((bus: DuplexExtensionAPI) => {
-  bus.name("example:deferred-verbs");
+export default defineDuplexExtension((pi: DuplexExtensionAPI) => {
+  pi.name("example:deferred-verbs");
 
-  // 1. Register specialized research verb `cite X,Y : <claim>` (initially masked out of EBNF!)
-  bus.registerVerb<CiteVerbParams>({
+  // 1. Register specialized research verb `cite X,Y : <claim>` with `tier: "deferred"`!
+  pi.registerVerb<CiteVerbParams>({
     verb: "cite",
+    tier: "deferred",
     syntax: "cite X,Y : <claim>",
     guideline: "Highlight a claim at X,Y and append a numbered citation to citations.md.",
     ebnfRule: '"cite " coord " : " [^\\n]+',
@@ -88,9 +75,10 @@ export default defineDuplexExtension((bus: DuplexExtensionAPI) => {
     },
   });
 
-  // 2. Register 1-token `tag <topic>` verb (also initially masked)
-  bus.registerVerb<{ topic: string }>({
+  // 2. Register 1-token `tag <topic>` verb (`tier: "deferred"`)
+  pi.registerVerb<{ topic: string }>({
     verb: "tag",
+    tier: "deferred",
     syntax: "tag <topic>",
     ebnfRule: '"tag " [^\\n]+',
     parse: (rawArgs) => (rawArgs.trim() ? { params: { topic: rawArgs.trim() } } : null),
@@ -101,7 +89,7 @@ export default defineDuplexExtension((bus: DuplexExtensionAPI) => {
   });
 
   // 3. Always-active 1-line capability unmounter `use <domain>` (`pi` `tool_search` counterpart)
-  bus.registerVerb<UseVerbParams>({
+  pi.registerVerb<UseVerbParams>({
     verb: "use",
     syntax: "use <capability>",
     guideline: 'Unmask specialized verbs when needed (e.g. `use research` unlocks `cite` and `tag`).',
@@ -110,18 +98,16 @@ export default defineDuplexExtension((bus: DuplexExtensionAPI) => {
     execute: ({ domain }, ctx) => {
       if (domain.includes("research") || domain.includes("cite") || domain.includes("paper")) {
         ctx.state.set("manualResearchPinned", true);
-        ctx.setActiveVerbs([...LEAN_DEFAULT_VERBS, ...RESEARCH_EXTRA_VERBS]);
+        ctx.state.set("researchVerbsActive", true);
+        ctx.setVerbMask({ unmaskDeferred: RESEARCH_DEFERRED_VERBS });
         return "Activated research verbs: cite, tag";
       }
       return `No deferred verbs matched "${domain}"`;
     },
   });
 
-  // Boot with lean EBNF logit mask on general pages
-  bus.setActiveVerbs(LEAN_DEFAULT_VERBS);
-
-  // 4. Zero-Turn Input Unmasking: unmask in <0.05 ms on scholarly URLs!
-  bus.on("input", (percept, ctx) => {
+  // 4. Zero-Turn Input Unmasking: unmask in <0.05 ms on scholarly URLs without clobbering other extensions!
+  pi.on("percept", (percept, ctx) => {
     if (percept.kind === "frame" && percept.url) {
       const isResearchUrl = RESEARCH_URL_RE.test(percept.url);
       const pinned = ctx.state.get("manualResearchPinned") === true;
@@ -129,8 +115,8 @@ export default defineDuplexExtension((bus: DuplexExtensionAPI) => {
       const prevActive = ctx.state.get("researchVerbsActive") === true;
       if (shouldActivate !== prevActive) {
         ctx.state.set("researchVerbsActive", shouldActivate);
-        ctx.setActiveVerbs(
-          shouldActivate ? [...LEAN_DEFAULT_VERBS, ...RESEARCH_EXTRA_VERBS] : LEAN_DEFAULT_VERBS
+        ctx.setVerbMask(
+          shouldActivate ? { unmaskDeferred: RESEARCH_DEFERRED_VERBS } : null
         );
       }
     }
@@ -138,20 +124,20 @@ export default defineDuplexExtension((bus: DuplexExtensionAPI) => {
   });
 
   // 5. Slash command `/research [on|off|status]`
-  bus.registerCommand("research", {
+  pi.registerCommand("research", {
     description: "Inspect or toggle deferred research verbs (/research [on|off|status])",
     handler: (args, ctx) => {
       const mode = args.trim().toLowerCase();
       if (mode === "on") {
         ctx.state.set("manualResearchPinned", true);
         ctx.state.set("researchVerbsActive", true);
-        ctx.setActiveVerbs([...LEAN_DEFAULT_VERBS, ...RESEARCH_EXTRA_VERBS]);
+        ctx.setVerbMask({ unmaskDeferred: RESEARCH_DEFERRED_VERBS });
         return "Research verbs ON (cite, tag unmasked in EBNF)";
       }
       if (mode === "off") {
         ctx.state.set("manualResearchPinned", false);
         ctx.state.set("researchVerbsActive", false);
-        ctx.setActiveVerbs(LEAN_DEFAULT_VERBS);
+        ctx.setVerbMask(null);
         return "Research verbs OFF (lean default EBNF mask)";
       }
       const citations = (ctx.state.get("citations") as string[] | undefined) ?? [];
@@ -160,7 +146,7 @@ export default defineDuplexExtension((bus: DuplexExtensionAPI) => {
   });
 
   // 6. Non-Blocking Sliding-Window Compaction (`pi` `session_before_compact` counterpart)
-  bus.on("compact", (_evt, ctx) => {
+  pi.on("before_compact", (_evt, ctx) => {
     const topic = ctx.state.get("researchTopic") as string | undefined;
     const citations = (ctx.state.get("citations") as string[] | undefined) ?? [];
     if (!topic && citations.length === 0) return;
