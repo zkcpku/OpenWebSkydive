@@ -86,6 +86,8 @@ SVG_CONTENT = r"""<!DOCTYPE html>
       .f-fast    { fill: #1e7e48; stroke: #111111; stroke-width: 0.9; }
       .f-slow    { fill: #d97706; stroke: #111111; stroke-width: 0.9; }
       .f-block   { fill: #fae6de; stroke: #9a3412; stroke-width: 0.95; stroke-dasharray: 3.5 2.5; }
+
+      .b-num     { font: 700 9.5px Arial, Helvetica, sans-serif; fill: #ffffff; text-anchor: middle; }
     </style>
 
     <marker id="arr-blk" viewBox="0 0 10 10" refX="8.2" refY="5" markerWidth="5.6" markerHeight="5.6" orient="auto-start-reverse">
@@ -100,18 +102,24 @@ SVG_CONTENT = r"""<!DOCTYPE html>
   <!-- TOP ROW: AGENT LOOP ARCHITECTURE ((a) Turn-Based vs. (b) Full-Duplex)     -->
   <!-- ========================================================================= -->
 
-  <!-- (a) LEFT: TURN-BASED AGENT LOOP (x: 24..434, center=229) -->
-  <rect x="24" y="54" width="98" height="46" rx="5" class="box-env" />
-  <text x="73" y="81" class="txt-main">Environment</text>
+  <!-- (a) LEFT: TURN-BASED AGENT LOOP (x: 18..436, center=229) -->
+  <rect x="18" y="54" width="108" height="46" rx="5" class="box-env" />
+  <circle cx="33" cy="77" r="7.2" fill="#475569" />
+  <text x="33" y="80.4" class="b-num">1</text>
+  <text x="81" y="81.5" class="txt-main">Environment</text>
 
-  <line x1="122" y1="77" x2="166" y2="77" stroke="#111111" stroke-width="1.25" marker-end="url(#arr-blk)" />
-  <text x="144" y="68" class="txt-edge">turn</text>
+  <line x1="126" y1="77" x2="168" y2="77" stroke="#111111" stroke-width="1.25" marker-end="url(#arr-blk)" />
+  <text x="147" y="68" class="txt-edge">turn</text>
 
-  <rect x="170" y="54" width="98" height="46" rx="5" class="box-model" />
-  <text x="219" y="81" class="txt-main">Model</text>
+  <rect x="172" y="54" width="96" height="46" rx="5" class="box-model" />
+  <circle cx="195" cy="77" r="7.2" fill="#483e8c" />
+  <text x="195" y="80.4" class="b-num">2</text>
+  <text x="228" y="81.5" class="txt-main">Model</text>
 
-  <rect x="326" y="54" width="108" height="46" rx="5" class="box-block" />
-  <text x="380" y="75" class="txt-main">Tool</text>
+  <rect x="324" y="54" width="112" height="46" rx="5" class="box-block" />
+  <circle cx="355" cy="69" r="7.2" fill="#9a3412" />
+  <text x="355" y="72.4" class="b-num">3</text>
+  <text x="384" y="73.5" class="txt-main">Tool</text>
   <text x="380" y="90" class="txt-warn">blocking</text>
 
   <path d="M 254 54 Q 298 24 342 52" fill="none" stroke="#111111" stroke-width="1.25" marker-end="url(#arr-blk)" />
@@ -123,34 +131,42 @@ SVG_CONTENT = r"""<!DOCTYPE html>
   <text x="229" y="176" class="txt-cap">(a) Turn-based loop: slow tools stall the model</text>
 
 
-  <!-- (b) RIGHT: FULL-DUPLEX AGENT LOOP (x: 496..916, center=706) -->
-  <rect x="496" y="16" width="98" height="46" rx="5" class="box-env" />
-  <text x="545" y="37" class="txt-main">Live Stream</text>
-  <text x="545" y="52" class="txt-sub">video + speech</text>
+  <!-- (b) RIGHT: FULL-DUPLEX AGENT LOOP (x: 490..920, center=706) -->
+  <rect x="490" y="16" width="108" height="46" rx="5" class="box-env" />
+  <circle cx="505" cy="31.5" r="7.2" fill="#475569" />
+  <text x="505" y="34.9" class="b-num">1</text>
+  <text x="552" y="36" class="txt-main">Live Stream</text>
+  <text x="544" y="52" class="txt-sub">video + speech</text>
 
-  <line x1="594" y1="33" x2="638" y2="33" stroke="#111111" stroke-width="1.25" marker-end="url(#arr-blk)" />
-  <line x1="640" y1="46" x2="596" y2="46" stroke="#111111" stroke-width="1.25" marker-end="url(#arr-blk)" />
+  <line x1="598" y1="33" x2="634" y2="33" stroke="#111111" stroke-width="1.25" marker-end="url(#arr-blk)" />
+  <line x1="636" y1="46" x2="600" y2="46" stroke="#111111" stroke-width="1.25" marker-end="url(#arr-blk)" />
 
-  <rect x="642" y="16" width="126" height="46" rx="5" class="box-model" />
-  <text x="705" y="37" class="txt-main">Full-Duplex Model</text>
-  <text x="705" y="52" class="txt-sub">never stalls</text>
+  <rect x="638" y="16" width="138" height="46" rx="5" class="box-model" />
+  <circle cx="653" cy="31.5" r="7.2" fill="#483e8c" />
+  <text x="653" y="34.9" class="b-num">2</text>
+  <text x="716" y="36" class="txt-main">Full-Duplex Model</text>
+  <text x="707" y="52" class="txt-sub">never stalls</text>
 
-  <line x1="768" y1="33" x2="810" y2="33" stroke="#111111" stroke-width="1.25" marker-end="url(#arr-blk)" />
-  <line x1="812" y1="46" x2="770" y2="46" stroke="#111111" stroke-width="1.25" marker-end="url(#arr-blk)" />
+  <line x1="776" y1="33" x2="810" y2="33" stroke="#111111" stroke-width="1.25" marker-end="url(#arr-blk)" />
+  <line x1="812" y1="46" x2="778" y2="46" stroke="#111111" stroke-width="1.25" marker-end="url(#arr-blk)" />
 
-  <rect x="814" y="16" width="102" height="46" rx="5" class="box-fast" />
-  <text x="865" y="37" class="txt-main">Fast Tool</text>
-  <text x="865" y="52" class="txt-sub">&lt; 1 ms inline</text>
+  <rect x="814" y="16" width="106" height="46" rx="5" class="box-fast" />
+  <circle cx="831" cy="31.5" r="7.2" fill="#1e7e48" />
+  <text x="831" y="34.9" class="b-num">3</text>
+  <text x="874" y="36" class="txt-main">Fast Tool</text>
+  <text x="867" y="52" class="txt-sub">&lt; 1 ms inline</text>
 
-  <rect x="648" y="102" width="114" height="44" rx="5" class="box-slow" />
-  <text x="705" y="122" class="txt-main">Slow Tool</text>
-  <text x="705" y="137" class="txt-sub">async detached</text>
+  <rect x="649" y="102" width="116" height="44" rx="5" class="box-slow" />
+  <circle cx="668" cy="116.5" r="7.2" fill="#b45309" />
+  <text x="668" y="119.9" class="b-num">4</text>
+  <text x="714" y="121" class="txt-main">Slow Tool</text>
+  <text x="707" y="137" class="txt-sub">async detached</text>
 
-  <path d="M 682 62 L 682 98" fill="none" stroke="#111111" stroke-width="1.2" stroke-dasharray="4 2.5" marker-end="url(#arr-blk)" />
-  <text x="658" y="86" class="txt-edge">fork</text>
+  <path d="M 684 62 L 684 98" fill="none" stroke="#111111" stroke-width="1.2" stroke-dasharray="4 2.5" marker-end="url(#arr-blk)" />
+  <text x="660" y="86" class="txt-edge">fork</text>
 
-  <path d="M 728 102 L 728 66" fill="none" stroke="#111111" stroke-width="1.2" stroke-dasharray="4 2.5" marker-end="url(#arr-blk)" />
-  <text x="756" y="86" class="txt-edge">receipt</text>
+  <path d="M 730 102 L 730 66" fill="none" stroke="#111111" stroke-width="1.2" stroke-dasharray="4 2.5" marker-end="url(#arr-blk)" />
+  <text x="758" y="86" class="txt-edge">receipt</text>
 
   <text x="706" y="176" class="txt-cap">(b) Full-duplex loop: slow tools detach off-loop</text>
 
@@ -185,27 +201,33 @@ SVG_CONTENT = r"""<!DOCTYPE html>
   <line x1="249" y1="204" x2="249" y2="352" stroke="#b91c1c" stroke-width="1.1" stroke-dasharray="3.5 2.5" />
   <text x="254" y="213" class="ev-lbl">"Stop!" blocked mid-turn</text>
 
-  <!-- Sensory bars: Prompt at 0..110ms; User says "Stop!" at 1400ms (queued/ignored) -->
+  <!-- Stage 1: Sensory bars (Prompt at 0..110ms; User says "Stop!" at 1400ms) -->
   <rect x="84" y="223" width="18" height="22" class="f-sens" />
+  <circle cx="114" cy="234" r="7.0" fill="#475569" />
+  <text x="114" y="237.4" class="b-num">1</text>
   <rect x="249" y="223" width="16" height="22" fill="#fee2e2" stroke="#b91c1c" stroke-width="0.9" />
 
-  <!-- Model bars: Cold Prefill + 71-tok JSON (0..920ms -> 108px), Stalled (920..2250ms), Re-prefill (2250..3000ms) -->
-  <rect x="84" y="263" width="70" height="22" class="f-cold" />
-  <text x="119" y="278" class="bar-lbl-d">Cold prefill</text>
-  <rect x="154" y="263" width="38" height="22" class="f-dec" />
-  <text x="173" y="278" class="bar-lbl-w">JSON</text>
+  <!-- Stage 2: Model bars (Cold Prefill + JSON, Stalled, Re-prefill) -->
+  <rect x="84" y="263" width="76" height="22" class="f-cold" />
+  <circle cx="95" cy="274" r="6.8" fill="#483e8c" stroke="#ffffff" stroke-width="1.1" />
+  <text x="95" y="277.3" class="b-num">2</text>
+  <text x="131" y="278" class="bar-lbl-d">Cold prefill</text>
+  <rect x="160" y="263" width="34" height="22" class="f-dec" />
+  <text x="177" y="278" class="bar-lbl-w">JSON</text>
 
   <!-- Stalled gap box -->
-  <rect x="192" y="263" width="157" height="22" class="f-block" />
-  <text x="270" y="278" class="stall-lbl">Model stalled (idle)</text>
+  <rect x="194" y="263" width="157" height="22" class="f-block" />
+  <text x="272" y="278" class="stall-lbl">Model stalled (idle)</text>
 
   <!-- Second cold prefill after screenshot append -->
-  <rect x="349" y="263" width="89" height="22" class="f-cold" />
-  <text x="393" y="278" class="bar-lbl-d">Re-prefill</text>
+  <rect x="351" y="263" width="87" height="22" class="f-cold" />
+  <text x="394" y="278" class="bar-lbl-d">Re-prefill</text>
 
-  <!-- Blocking Tool bar (920..2250ms) -->
-  <rect x="192" y="303" width="157" height="22" class="f-slow" />
-  <text x="270" y="318" class="bar-lbl-w">Blocking tool (1.3 s wait)</text>
+  <!-- Stage 3: Blocking Tool bar (920..2250ms) -->
+  <rect x="194" y="303" width="157" height="22" class="f-slow" />
+  <circle cx="207" cy="314" r="6.8" fill="#9a3412" stroke="#ffffff" stroke-width="1.1" />
+  <text x="207" y="317.3" class="b-num">3</text>
+  <text x="281" y="318" class="bar-lbl-w">Blocking tool (1.3 s wait)</text>
 
   <!-- X-axis ticks (0, 1000, 2000, 3000 ms) -->
   <line x1="84" y1="352" x2="84" y2="356" stroke="#111111" stroke-width="1.0" />
@@ -242,16 +264,20 @@ SVG_CONTENT = r"""<!DOCTYPE html>
   <text x="556" y="299" class="lane-lbl">Fast Tool</text>
   <text x="556" y="333" class="lane-lbl">Slow Tool</text>
 
-  <!-- Sensory: Clause 1 at 0ms, Barge-in "Stop!" at 1400ms (x=727), Clause 2 at 1650ms (x=757) -->
+  <!-- Stage 1: Sensory (Clause 1 at 0ms, Barge-in "Stop!" at 1400ms, Clause 2 at 1650ms) -->
   <rect x="562" y="217" width="16" height="19" class="f-sens" />
+  <circle cx="589" cy="226.5" r="6.8" fill="#475569" />
+  <text x="589" y="229.8" class="b-num">1</text>
   <rect x="727" y="217" width="12" height="19" fill="#dc2626" stroke="#111111" stroke-width="0.9" />
   <rect x="757" y="217" width="16" height="19" class="f-sens" />
 
-  <!-- Model: Warm KV hit (550ms -> 65px) + compact Line DSL (24px), ZERO stall; then Epoch 2 turn at 1680..2280ms -->
-  <rect x="570" y="251" width="62" height="19" class="f-warm" />
-  <text x="601" y="264" class="bar-lbl-w">Warm KV</text>
-  <rect x="632" y="251" width="32" height="19" class="f-dec" />
-  <text x="648" y="264" class="bar-lbl-w">DSL</text>
+  <!-- Stage 2: Model (Warm KV hit + compact Line DSL, ZERO stall; then Epoch 2 turn) -->
+  <rect x="570" y="251" width="72" height="19" class="f-warm" />
+  <circle cx="581" cy="260.5" r="6.6" fill="#312e81" stroke="#ffffff" stroke-width="1.1" />
+  <text x="581" y="263.8" class="b-num">2</text>
+  <text x="615" y="264" class="bar-lbl-w">Warm KV</text>
+  <rect x="642" y="251" width="30" height="19" class="f-dec" />
+  <text x="657" y="264" class="bar-lbl-w">DSL</text>
 
   <!-- Epoch 2 warm response after barge-in -->
   <rect x="765" y="251" width="56" height="19" class="f-warm" />
@@ -259,17 +285,21 @@ SVG_CONTENT = r"""<!DOCTYPE html>
   <rect x="821" y="251" width="28" height="19" class="f-dec" />
   <text x="835" y="264" class="bar-lbl-w">DSL</text>
 
-  <!-- Fast Tool (<1 ms inline ticks: box at 642, label at 658, clear at 844) -->
-  <rect x="640" y="285" width="10" height="19" class="f-fast" />
-  <rect x="656" y="285" width="10" height="19" class="f-fast" />
-  <text x="692" y="298" class="bar-lbl-d">box / move</text>
+  <!-- Stage 3: Fast Tool (<1 ms inline ticks: box/move at 643..665, clear at 843) -->
+  <circle cx="631" cy="294.5" r="6.8" fill="#1e7e48" />
+  <text x="631" y="297.8" class="b-num">3</text>
+  <rect x="643" y="285" width="9" height="19" class="f-fast" />
+  <rect x="656" y="285" width="9" height="19" class="f-fast" />
+  <text x="695" y="298" class="bar-lbl-d">box / move</text>
 
   <rect x="843" y="285" width="12" height="19" class="f-fast" />
   <text x="875" y="298" class="bar-lbl-d">clear</text>
 
-  <!-- Slow Tool (Detached async VFS / confirm running off-loop 664..727, fenced cleanly on epoch++!) -->
+  <!-- Stage 4: Slow Tool (Detached async running off-loop 664..727, fenced cleanly on epoch++) -->
+  <circle cx="652" cy="328.5" r="6.8" fill="#b45309" />
+  <text x="652" y="331.8" class="b-num">4</text>
   <rect x="664" y="319" width="63" height="19" class="f-slow" />
-  <text x="695" y="332" class="bar-lbl-w">Async</text>
+  <text x="695.5" y="332" class="bar-lbl-w">Async</text>
   <rect x="727" y="319" width="58" height="19" class="f-block" />
   <text x="756" y="332" class="stall-lbl">stale drop</text>
 
