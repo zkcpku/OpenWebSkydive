@@ -101,7 +101,7 @@ def build_fig1_paradigm():
         facecolor="#f5f3ff", edgecolor=C_VIOLET, linewidth=1.3
     )
     ax.add_patch(panel_b)
-    ax.text(68.2, 37.3, "(b) Spatiotemporal Full-Duplex Stream Harness  (S_in(t) || S_out(t))",
+    ax.text(68.2, 37.3, "(b) Full-Duplex Agent Paradigm  (S_in(t) || S_out(t))",
             ha="center", va="center", fontsize=10.0, fontweight="bold", color=C_VIOLET)
 
     # Top stream: Sensory & Context Projection
@@ -112,7 +112,7 @@ def build_fig1_paradigm():
 
     # Middle: Causal Epoch & Three-Plane Microkernel
     draw_box(39.8, 15.8, 56.9, 8.6,
-             "Causal-Epoch Stream Kernel  (Epoch e_k, Generation g_m, Scoped VerbMask)",
+             "Full-Duplex Stream Kernel  (Epoch e_k, Generation g_m, Scoped VerbMask)",
              "Plane A (<1 ms Fail-Closed Valve & Rewrite)  |  Plane B (LIFO Revertible ∂Γ)  |  Plane C (Perfetto Taps)",
              "#3b3178", "#1e1b4b")
 
