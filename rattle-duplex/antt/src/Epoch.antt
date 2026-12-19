@@ -1,0 +1,107 @@
+-- Causal Epochs, DisplayFrameFence, and Timeline Rollback Laws
+from Prim.Native.Nat use suc, ℕ, ◌<◌, ◌≤◌
+from native.Bool use eqb, ltb
+from std.Bool use Bool, cond
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Path use refl, ◌≡◌
+
+pub data Action : Type 0 where
+  Click : ℕ → ℕ → Action
+  Move : ℕ → ℕ → Action
+  Scroll : ℕ → Action
+  Confirm : ℕ → ℕ → ℕ → Action
+  Annotate : ℕ → ℕ → ℕ → ℕ → Action
+  Idle : Action
+
+pub data MotorDecision : Type 0 where
+  Accepted : Action → MotorDecision
+  DroppedStale : MotorDecision
+  DroppedFuture : MotorDecision
+
+pub record KernelEpochState : Type 0 where
+  pub epoch : ℕ
+  pub frame_seq : ℕ
+  pub committed : List Action
+  pub speculative : List Action
+
+abbrev pub boot_epoch_state : KernelEpochState
+boot_epoch_state = record {
+  epoch = 1;
+  frame_seq = 0;
+  committed = [];
+  speculative = [];
+}
+
+abbrev pub is_stale : ℕ → KernelEpochState → Bool
+is_stale ev_epoch st = ltb ev_epoch st.epoch
+
+abbrev pub advance_epoch : KernelEpochState → KernelEpochState
+advance_epoch st = record st {
+  epoch = suc st.epoch;
+  speculative = [];
+}
+
+abbrev pub stage_speculative : KernelEpochState → ℕ → Action → KernelEpochState
+stage_speculative st ev_epoch act =
+    cond (eqb ev_epoch st.epoch)
+      (record st { speculative = st.speculative ++ [ act ] })
+      st
+
+abbrev pub step_motor : KernelEpochState → ℕ → Action → MotorDecision × KernelEpochState
+step_motor st ev_epoch act =
+    cond (ltb ev_epoch st.epoch)
+      (DroppedStale, st)
+      (cond (eqb ev_epoch st.epoch)
+        (Accepted act, record st { committed = st.committed ++ [ act ]; speculative = [] })
+        (DroppedFuture, st))
+
+abbrev pub preempt_steer : KernelEpochState → KernelEpochState
+preempt_steer st = advance_epoch st
+
+-- Theorem 1 (Epoch Strict Monotonicity): Every preemption or turn boundary strictly increases epoch.
+pub advance_epoch_strict : (st : KernelEpochState) → st.epoch < (advance_epoch st).epoch
+advance_epoch_strict st = omega
+
+-- Theorem 2 (Stale-Action Non-Interference): Any motor action tagged with an older epoch is dropped
+-- and leaves the kernel state bit-for-bit identical.
+pub stale_motor_non_interference :
+    (st : KernelEpochState) (ev_epoch : ℕ) (act : Action)
+    → ev_epoch < st.epoch
+    → step_motor st ev_epoch act ≡ (DroppedStale, st)
+stale_motor_non_interference st ev_epoch act h = grind_qf
+
+-- Theorem 3 (Stale Speculative Non-Interference): Late speculative tokens from a preempted epoch
+-- cannot enter the speculative buffer.
+pub stale_speculative_ignored :
+    (st : KernelEpochState) (ev_epoch : ℕ) (act : Action)
+    → ev_epoch < st.epoch
+    → stage_speculative st ev_epoch act ≡ st
+stale_speculative_ignored st ev_epoch act h = grind_qf
+
+-- Theorem 4 (Current-Epoch Commit Exactness): Matching-epoch motor actions append to committed ledger
+-- and clear pending speculative fragments.
+pub current_epoch_commits :
+    (st : KernelEpochState) (act : Action)
+    → step_motor st st.epoch act
+      ≡ (Accepted act, record st { committed = st.committed ++ [ act ]; speculative = [] })
+current_epoch_commits st act = grind_qf
+
+-- Theorem 5 (Preemption Tail-Truncation Exactness): User `steer` barge-in preserves the entire
+-- committed action prefix, truncates uncommitted speculative output to `[]`, and advances epoch.
+pub preempt_rollback_exact :
+    (st : KernelEpochState) (pending : List Action)
+    → (preempt_steer (record st { speculative = pending })).committed ≡ st.committed
+      × (preempt_steer (record st { speculative = pending })).speculative ≡ []
+      × (st.epoch < (preempt_steer (record st { speculative = pending })).epoch)
+preempt_rollback_exact st pending = (refl, refl, omega)
+
+-- Frame fence monotonicity: accepting a newer viewport frame strictly advances or preserves frame_seq.
+abbrev pub accept_frame : KernelEpochState → ℕ → KernelEpochState
+accept_frame st seq =
+    cond (ltb st.frame_seq seq)
+      (record st { frame_seq = seq })
+      st
+
+pub frame_fence_monotonic :
+    (st : KernelEpochState) (seq : ℕ) → st.frame_seq ≤ (accept_frame st seq).frame_seq
+frame_fence_monotonic st seq = grind_qf

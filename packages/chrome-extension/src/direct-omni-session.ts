@@ -95,7 +95,9 @@ export class BrowserOmniRuntime {
 
   constructor(opts: ExtensionSessionOptions, onEvent: (evt: GatewayToClientEvent) => void) {
     const forceNorm1000 =
-      opts.omniEndpoint?.includes(":8099") || opts.mode === "direct-gemini-live";
+      opts.omniEndpoint?.includes(":8099") ||
+      opts.omniEndpoint?.includes(":8199") ||
+      opts.mode === "direct-gemini-live";
     this.opts = forceNorm1000 ? { ...opts, coordSpace: "norm1000" } : opts;
     this.onEvent = onEvent;
     this.host = new HostSessionCoordinator({

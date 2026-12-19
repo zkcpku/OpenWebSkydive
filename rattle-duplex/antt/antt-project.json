@@ -1,0 +1,8 @@
+{
+  "name": "duplex_theory",
+  "mounts": {
+    "std": "/tmp/rattle-repo/antt/lib",
+    "native": "/tmp/rattle-repo/antt/lib/native"
+  },
+  "native-extensions": ["nat"]
+}

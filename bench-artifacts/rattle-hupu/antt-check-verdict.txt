@@ -1,0 +1,10 @@
+antt: cache: antt cannot tell which build it is: it cannot open its own executable to read the build id (/proc/self/exe: No such file or directory (os error 2)). antt finds its executable through /proc, as on Linux: on a system without it there is no cache. So it runs without the cache: nothing is read from it or written to it, and nothing is taken on trust. Verdicts are unaffected.
+src/ContextProjection.antt: 4 declaration(s) admitted, 0 rejected, 0 with holes
+src/Coords.antt: 5 declaration(s) admitted, 0 rejected, 0 with holes
+src/Epoch.antt: 16 declaration(s) admitted, 0 rejected, 0 with holes
+src/Lib.antt: 0 declaration(s) admitted, 0 rejected, 0 with holes
+src/Revertible.antt: 11 declaration(s) admitted, 0 rejected, 0 with holes
+src/Valve.antt: 9 declaration(s) admitted, 0 rejected, 0 with holes
+src/VerbLattice.antt: 15 declaration(s) admitted, 0 rejected, 0 with holes
+antt-project.json: library `duplex_theory`: 7 module(s), 60 declaration(s) admitted, 0 not, with 47 module(s) of its dependencies (47 elaborated); native code enabled (nat: "native-extensions" in the project file): it answered in the checks of 602 kernel item(s) of this library or of what it reaches
+antt-project.json: 1 library checked together: 7 module(s), 60 declaration(s) admitted, 0 not, in 3.32 s

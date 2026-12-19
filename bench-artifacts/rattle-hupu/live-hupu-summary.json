@@ -1,0 +1,178 @@
+{
+  "timestamp": "2026-12-19T07:06:48.220Z",
+  "model": "mlx-community/Qwen3-VL-4B-Instruct-4bit",
+  "gatewayPort": 61207,
+  "mlxPort": 8099,
+  "microbench": {
+    "ok": true,
+    "plane_a_valve_ns_per_action": 102240.51,
+    "rust_parser_lines_per_sec": 651995,
+    "rust_parser_ns_per_line": 1533.75
+  },
+  "hotReloadCheck": {
+    "reload1": {
+      "generation": 1,
+      "loaded_plugins": 4,
+      "mounted_plugins": [
+        "hupu-portal-copilot",
+        "danger-confirm-guard",
+        "hupu-topic-radar-worker",
+        "readonly-audit-scope"
+      ],
+      "ok": true
+    },
+    "reload2": {
+      "generation": 2,
+      "loaded_plugins": 4,
+      "mounted_plugins": [
+        "hupu-portal-copilot",
+        "danger-confirm-guard",
+        "hupu-topic-radar-worker",
+        "readonly-audit-scope"
+      ],
+      "ok": true
+    }
+  },
+  "pluginWireChecks": [],
+  "liveHupuChecks": [
+    {
+      "id": "LIVE_H1_plugin_digest_headline",
+      "desc": "Custom plugin verb `digest` on real Hupu headline -> Liquid Glass box + VFS archive",
+      "pass": true,
+      "ms": 4908,
+      "detail": "Overlay boxes=1 labels=[\"\\\"仙剑奇侠传：新的开始\\\"×\"] gatewayVfs={\"hupu/digest.md\":\"- [0,180,1000,300] \\\"仙剑奇侠传：新的开始\\\"\\n\\\"仙剑奇侠传：新的开始\\\"\"}"
+    },
+    {
+      "id": "LIVE_H2_worker_plugin_radar",
+      "desc": "External Node.js worker plugin `radar` verb -> emerald ring + `hupu/radar.md`",
+      "pass": true,
+      "ms": 4569,
+      "detail": "circles=1 boxes=1 vfsKeys=hupu/digest.md,hupu/radar.md dslTail=[\"[ready] label 1000,180 #f97316 : \\\"仙剑奇侠传：新的开始\\\"\",\"[ready] confirm.cancel\",\"🎙 语音识别: \\\"在第一条NBA或体育新闻上标记球星雷达\\\"\",\"[ready] circle 12,240,32 #10b981\",\"[ready] label 40,222 #10b981 : [Radar] NBA\"]"
+    },
+    {
+      "id": "LIVE_H3_scroll_real_hupu",
+      "desc": "Vertical feed scroll down on real https://www.hupu.com",
+      "pass": true,
+      "ms": 770,
+      "detail": "Scrolled real hupu.com from 0px to 1040px"
+    },
+    {
+      "id": "LIVE_H4_summarize_real_hupu",
+      "desc": "Summarize real Hupu visible posts (`say` + `vfs.write`)",
+      "pass": true,
+      "ms": 5067,
+      "detail": "dslTail=[\"[ready] confirm.cancel\",\"🎙 语音识别: \\\"往下滑看看下面的虎扑热帖\\\"\",\"[ready] scroll down 520\",\"[ready] confirm.cancel\",\"🎙 语音识别: \\\"总结一下当前看到的虎扑新闻标题并记到笔记里\\\"\"] vfs=📄 hupu/digest.md (rev 1) \"仙剑奇侠传：新的开始\"📄 hupu/radar.md (rev 1) [epoch=3] NBA @(12,240)📄 memory.md (rev 0) # Account Memory 📄 preferences.md (rev 0) # User Preferences 📄 v1/notes"
+    },
+    {
+      "id": "LIVE_H5_steer_preemption_epoch",
+      "desc": "Mid-flight `steer` preemption ('停一下') increments causal epoch in Rust kernel",
+      "pass": true,
+      "ms": 867,
+      "detail": "Causal epoch incremented 5 -> 7 (steer_preemptions=6)"
+    }
+  ],
+  "telemetryAfter": {
+    "active_url": "http://127.0.0.1/",
+    "active_verbs": [
+      "confirm",
+      "stop",
+      "idle",
+      "release",
+      "click",
+      "double_click",
+      "move",
+      "drag",
+      "scroll",
+      "text",
+      "press",
+      "hotkey",
+      "select",
+      "back",
+      "goto",
+      "box",
+      "platter",
+      "bg",
+      "circle",
+      "line",
+      "label",
+      "clear",
+      "say",
+      "task",
+      "vfs.write",
+      "vfs.append",
+      "wait",
+      "hover",
+      "digest",
+      "spotlight",
+      "radar"
+    ],
+    "avg_ttft_ms": 1211.17,
+    "avg_valve_us": 98.951,
+    "clean_prefix_hash": "e4dd4bfdcf99b1e9",
+    "committed_count": 9,
+    "committed_tail": [
+      "vfs.write v1/notes.md : 虎扑新闻标题总结：仙剑奇侠传：新的开始、美职篮奇迹之队、CBA未开始赛事（天津vs南京、四川vs山东、青岛）。",
+      "say : 当前虎扑新闻标题包括“仙剑奇侠传：新的开始”和“美职篮奇迹之队”，同时显示了CBA赛事未开始的几场比赛信息。",
+      "scroll down 520",
+      "vfs.write hupu/radar.md : [epoch=3] NBA @(12,240)",
+      "label 40,222 #10b981 : [Radar] NBA",
+      "circle 12,240,32 #10b981",
+      "vfs.write hupu/digest.md : \"仙剑奇侠传：新的开始\"",
+      "label 1000,180 #f97316 : \"仙剑奇侠传：新的开始\"",
+      "box 0,180,1000,300 #f97316"
+    ],
+    "engine": "rattle-duplex-gateway",
+    "epoch": 7,
+    "frame_seq": 5,
+    "frames_deduped": 0,
+    "frames_received": 5,
+    "generation": 2,
+    "mounted_plugins": [
+      "hupu-portal-copilot",
+      "danger-confirm-guard",
+      "hupu-topic-radar-worker",
+      "readonly-audit-scope"
+    ],
+    "ok": true,
+    "stale_drops": 0,
+    "steer_preemptions": 6,
+    "ttft_samples_ms": [
+      3325.92,
+      332.03,
+      657.07,
+      529.64
+    ],
+    "turn_e2e_samples_ms": [
+      3882.71,
+      586.06,
+      659.59,
+      2378.74
+    ],
+    "upstream": "ws://127.0.0.1:8099/v1/realtime?duplex=1",
+    "valve_blocks": 0,
+    "valve_invocations": 50005,
+    "valve_rewrites": 2,
+    "vfs": {
+      "hupu/digest.md": "- [0,180,1000,300] \"仙剑奇侠传：新的开始\"\n\"仙剑奇侠传：新的开始\"",
+      "hupu/radar.md": "- [epoch=3] NBA @(12,240)\n[epoch=3] NBA @(12,240)",
+      "v1/notes.md": "虎扑新闻标题总结：仙剑奇侠传：新的开始、美职篮奇迹之队、CBA未开始赛事（天津vs南京、四川vs山东、青岛）。"
+    }
+  },
+  "realHupuPageMeta": {
+    "title": "虎扑体育-虎扑网",
+    "url": "https://www.hupu.com/",
+    "linksCount": 291,
+    "headingsSample": [
+      "[流言板]博伊尔斯采访全文：复出后我就是想倾尽全力，这是我的目标",
+      "[流言板]詹金斯采访全文：拼劲值得肯定，但防守、篮板和失误得改进",
+      "[流言板]山西男篮发布官方公告：祝福陈彭宇迪一切顺利",
+      "WBG发布人员变动公告：新生试炼场的AD选手Later正式加入",
+      "[流言板]IG发布人员变动公告：赛训监督孙大永正式完成续约",
+      "[流言板]奥特采访全文：布克做了超巨该做的事，马卢阿奇防守很棒",
+      "[流言板]GALA：很高兴加入WBG，接下来和大家一起加油，冲冲冲",
+      "[流言板]奎克利采访全文：只要你付出努力，一切终究会回到正轨",
+      "[流言板]投资人：王博豪希望提前半年回归陕西，帮助球队冲超",
+      "[流言板]WNBL：韩旭首发出战34分钟，得到26分10篮板4助攻"
+    ]
+  }
+}

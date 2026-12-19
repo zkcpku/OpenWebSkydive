@@ -1,0 +1,25 @@
+{
+  "id": "danger-confirm-guard",
+  "description": "Plane A synchronous safety valve that rewrites raw clicks near high-risk destructive controls into 5s confirm countdown rings",
+  "url_glob": "*",
+  "verb_mask": {
+    "restrict_core": false,
+    "allow_only": [],
+    "unmask_deferred": []
+  },
+  "custom_verbs": [],
+  "prompt_rules": [],
+  "action_guards": [
+    {
+      "id": "rewrite-destructive-click",
+      "match_verb": "click",
+      "when_grounding_contains": "清空",
+      "effect": "rewrite_confirm",
+      "confirm_timeout_ms": 5000,
+      "reason": "高危清空操作已由 Plane A 安全阀拦截确认"
+    }
+  ],
+  "commands": {
+    "/safety-status": "Inspect Plane A fail-closed safety guard counters"
+  }
+}

@@ -1,0 +1,35 @@
+-- Three-Tier Context Projection & Prefix KV-Cache Invariance
+from Prim.Native.Nat use ℕ
+from native.List use length, take
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+-- Outbound prompt projection concatenates immutable `clean_history` tokens (Tier 1)
+-- with transient per-frame `ephemeral_tail` tokens (latest 616px ViT frame + DOM grounding).
+-- Tier 2 (`VFS`) and Tier 3 (`appendEntry` extension journal) stay out-of-band unless queried.
+abbrev pub project_outbound : List ℕ → List ℕ → List ℕ
+project_outbound clean_history ephemeral_tail = clean_history ++ ephemeral_tail
+
+-- Structural lemma: taking `length xs` tokens from `xs ++ ys` recovers `xs` identically,
+-- completely independent of `ys`!
+pub take_clean_prefix : (xs ys : List ℕ) → take (length xs) (xs ++ ys) ≡ xs
+take_clean_prefix [] ys = refl
+take_clean_prefix (x ∷ xs) ys = ap (λ r. x ∷ r) (take_clean_prefix xs ys)
+
+-- Theorem 16 (Exact Prefix Recovery): The prefix of `project_outbound` of length `|clean_history|`
+-- is definitionally equal to `clean_history`.
+pub outbound_prefix_exact :
+    (clean_history ephemeral_tail : List ℕ)
+    → take (length clean_history) (project_outbound clean_history ephemeral_tail) ≡ clean_history
+outbound_prefix_exact clean_history ephemeral_tail = take_clean_prefix clean_history ephemeral_tail
+
+-- Theorem 17 (60fps KV-Cache Prefix Invariance): Updating the viewport frame from `frame₁` to
+-- `frame₂` leaves the entire `|clean_history|` token prefix invariant, guaranteeing zero prefix
+-- KV-cache invalidation across continuous visual frame updates.
+pub kv_prefix_frame_invariant :
+    (clean_history frame₁ frame₂ : List ℕ)
+    → take (length clean_history) (project_outbound clean_history frame₁)
+      ≡ take (length clean_history) (project_outbound clean_history frame₂)
+kv_prefix_frame_invariant clean_history frame₁ frame₂ =
+    take_clean_prefix clean_history frame₁
+    ∙ sym (take_clean_prefix clean_history frame₂)

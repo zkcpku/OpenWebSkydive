@@ -1,0 +1,511 @@
+\PassOptionsToPackage{hyphens}{url}
+\documentclass[10pt,letterpaper]{article}
+
+\usepackage[margin=1.0in]{geometry}
+\usepackage{amsmath,amssymb,amsthm,mathtools}
+\usepackage{booktabs}
+\usepackage{graphicx}
+\usepackage{xcolor}
+\usepackage{hyperref}
+\usepackage{natbib}
+\usepackage{caption}
+\usepackage{enumitem}
+\usepackage{listings}
+\usepackage{microtype}
+\emergencystretch=1.5em
+
+\definecolor{violetaccent}{HTML}{483E8C}
+\definecolor{blueaccent}{HTML}{1B76D2}
+\definecolor{coralaccent}{HTML}{DC8969}
+\definecolor{codebg}{HTML}{F8FAFC}
+\definecolor{codeframe}{HTML}{CBD5E1}
+
+\hypersetup{
+  colorlinks=true,
+  linkcolor=violetaccent,
+  citecolor=blueaccent,
+  urlcolor=blueaccent
+}
+
+\captionsetup{font=footnotesize,labelfont=bf}
+\bibliographystyle{plainnat}
+
+\theoremstyle{definition}
+\newtheorem{definition}{Definition}[section]
+\newtheorem{invariant}[definition]{Invariant}
+
+\theoremstyle{plain}
+\newtheorem{theorem}[definition]{Theorem}
+\newtheorem{lemma}[definition]{Lemma}
+\newtheorem{proposition}[definition]{Proposition}
+\newtheorem{corollary}[definition]{Corollary}
+
+\lstdefinelanguage{RattleLang}{
+  keywords={pub,fn,struct,enum,impl,let,mut,if,else,match,while,return,const,use,true,false,requires,ensures,ghost,Model,Value},
+  sensitive=true,
+  comment=[l]{//},
+  morecomment=[s]{/*}{*/},
+  morestring=[b]"
+}
+
+\lstset{
+  basicstyle=\ttfamily\footnotesize,
+  backgroundcolor=\color{codebg},
+  frame=single,
+  rulecolor=\color{codeframe},
+  framesep=4pt,
+  columns=fullflexible,
+  keepspaces=true,
+  breaklines=true,
+  showstringspaces=false
+}
+
+\title{\textbf{Causal-Epoch Stream Harnesses: Formalizing Spatiotemporal Composability for Full-Duplex Multimodal Agents}}
+
+\author{
+  OpenWebSkydive Research \\
+  \texttt{feat/rattle-duplex} Technical Monograph
+}
+
+\date{December 2026}
+
+\begin{document}
+\maketitle
+
+\begin{abstract}
+Autonomous multimodal agents are shifting from discrete turn-taking loops toward continuous full-duplex interaction, where high-frequency visual perception ($S_{\mathrm{in}}(t)$ at up to $60\text{ fps}$) and prosodic spoken clauses ($200\text{ ms}$ slices) overlap concurrently with streaming motor actuation ($S_{\mathrm{out}}(t)$). Existing agent harnesses and dynamic component frameworks assume quiescent step boundaries: mutating visual context mid-turn invalidates transformer prefix key-value caches, asynchronous safety hooks stall token decoding, and user barge-in cannot recall stale actions already in flight. We formalize the \emph{Causal-Epoch Stream Harness}, a programming model and verified microkernel that extends spatiotemporal composability from discrete component lifecycles to concurrent multimodal streams. Our calculus couples dual sensory-motor streams through monotonic causal epochs ($e_k$), a scoped verb-mask lattice that preserves safety-pinned verbs under arbitrary untrusted plugin composition, a three-plane non-blocking interception bus with fail-closed action rewriting, and a three-tier prefix-invariant context projection. To discharge runtime-unchecked witness obligations in dynamic harnesses, we formalize and machine-check all seventeen safety, non-interference, and LIFO hot-reload recovery theorems in Anthropic's cubical proof assistant AnTT paired with Rattle contracts, and execute an isomorphic native Rust runtime gateway. Across real-hardware evaluations with \texttt{Qwen3-VL-4B} on live \texttt{hupu.com} and a 12-task portal benchmark, our architecture achieves $12/12$ task completion, cuts median time-to-first-token by $9.9\times$ ($261\text{ ms}$ vs.\ $2{,}597\text{ ms}$), reduces action output tokens by $79.4\%$ over JSON tool calls, parses $5.14\text{M}$ lines/s, and bounds in-process safety interception to $10.7\ \mu\text{s}$ per action.
+\end{abstract}
+
+\section{Introduction}
+
+Multimodal foundation models increasingly process continuous audio, video, and graphical user interface streams rather than isolated text prompts~\citep{defossez2024moshi,xu2025qwen25omni,qin2025uitars}. When a human co-browses a dense web portal alongside a visual agent, spoken intent arrives in $200\text{ ms}$ prosodic clauses while the browser viewport animates at $60\text{ fps}$ and the agent simultaneously moves its cursor, highlights headlines, or prepares form inputs~\citep{sacks1974simplest,stivers2009universals}. Supporting this interaction requires a harness that coordinates perception, reasoning, safety governance, and domain extensions across continuous real-time streams.
+
+Almost all deployed agent frameworks inherit a turn-locked request-response architecture built around a blocking \texttt{while} loop~\citep{yao2023react,yang2024sweagent,wang2025openhands,zhou2024webarena}. During each iteration, the harness captures a static screenshot, appends it to the conversation transcript, waits for the model to emit a complete JSON tool call, awaits asynchronous middleware hooks, and dispatches the resulting browser command~\citep{zheng2024seeact,koh2024visualwebarena}. Under continuous full-duplex streams, this quiescent step assumption breaks along three axes: appending high-rate frames invalidates the key-value (KV) cache prefix~\citep{kwon2023vllm,zheng2024sglang}, awaiting asynchronous hooks inside the token stream causes head-of-line stalls, and mid-turn user barge-in leaves orphaned motor actions executing against an outdated DOM state.
+
+Recent work on spatiotemporal composability by \citet{shi2026spatiotemporal} formalizes dynamic agent harnesses through revertible effects ($\partial\Gamma = \Gamma \times (\Gamma \to \Gamma)$) and reactive coeffects, enabling clean plugin loading, unloading, and dependency tracking in discrete-time runtimes. However, discrete component calculi still rely on quiescent state transitions ($\mathsf{quiet}(\gamma)$) and leave two foundational problems open at the system boundary. First, external wire emissions and GUI actuations occur continuously during token generation rather than at atomic turn commits, creating a tension between speculative withholding and irreversible side effects. Second, as noted in Section~6.7 of \citet{shi2026spatiotemporal}, dynamic host languages such as TypeScript cannot statically verify that plugin rollback witnesses satisfy $g(f(\gamma)) \equiv \gamma$ or that composed plugins preserve safety invariants.
+
+We address both challenges by introducing the \emph{Causal-Epoch Stream Harness}, a formal calculus and systems architecture for extensible full-duplex multimodal agents. Instead of locking perception and actuation into alternating turns, we model an agent session as two concurrent streams $S_{\mathrm{in}}(t) \parallel S_{\mathrm{out}}(t)$ mediated by a monotonic causal epoch $e_k \in \mathbb{N}$ and a reload generation $g_m \in \mathbb{N}$. Speculative actions stream through explicit sub-turn stages (\texttt{begin}, \texttt{delta}, \texttt{ready}, \texttt{cancelled}), allowing visual previews to render before a line finishes while ensuring that any user preemption (\texttt{steer}) increments $e_k$, truncates uncommitted tail fragments, and fences late-arriving motor callbacks in $O(1)$ time.
+
+To reconcile zero-stall real-time streaming with rich \texttt{pi}-style and Cordis-style plugin extensibility, we partition extension execution into three isolated planes and a three-tier context architecture. Plane~A executes synchronous, bounded-budget valves (\texttt{before\_action}) that either pass, suppress, expand custom domain verbs into native primitives, or rewrite high-risk clicks into timed human confirmation rings (\texttt{confirm}) under a strict fail-closed discipline. Plane~B manages lifecycle mutations and outbound prompt synthesis through a LIFO revertible patch stack, while Plane~C isolates telemetry and Perfetto trace observers on zero-backpressure microtasks. Meanwhile, our three-tier context projection separates immutable clean action history from transient per-frame visual tails and out-of-band virtual files, preserving $100\%$ prefix KV-cache reuse across $60\text{ fps}$ frame updates.
+
+We further investigate whether Anthropic's dependently typed Rust dialect Rattle and its cubical proof assistant AnTT~\citep{anthropic2026rattle,angiuli2021syntax} can statically verify this full-duplex microkernel. We formalize and machine-check seventeen core theorems in AnTT, proving epoch non-interference, speculative rollback exactness, pinned-safety verb preservation across arbitrary plugin compositions, fail-closed valve soundness, exact LIFO hot-reload recovery, viewport coordinate bounds safety, and KV-cache prefix invariance. Because Rattle's verified backend currently targets \texttt{x86\_64-linux} without \texttt{glibc} or dynamic foreign loading, we pair our Rattle/AnTT specification crate with a $1$-to-$1$ native Rust runtime gateway (\texttt{rattle-duplex-gateway}) on Apple Silicon that hosts both zero-\texttt{eval} declarative manifests and cross-process NDJSON worker plugins.
+
+\begin{figure}[t]
+  \centering
+  \includegraphics[width=\textwidth]{figures/fig1_paradigm_overview.pdf}
+  \caption{\textbf{Comparison between turn-locked agent loops and the Causal-Epoch Stream Harness.} \textbf{(a)} Turn-locked harnesses append full screenshots into conversation history (causing $O(T)$ KV-cache invalidation), block on full JSON tool closures and asynchronous hooks, and cannot recall in-flight clicks upon user interruption. \textbf{(b)} Our full-duplex harness couples $S_{\mathrm{in}}(t) \parallel S_{\mathrm{out}}(t)$ across monotonic causal epochs ($e_k$), a three-tier prefix-invariant context projector, a three-plane plugin bus backed by LIFO revertible state ($\partial\Gamma$), and machine-checked Rattle/AnTT invariants.}
+  \label{fig:paradigm}
+\end{figure}
+
+\section{Problem Setup}
+
+\subsection{Turn-Locked Loop Pathologies}
+
+Consider a multimodal browser agent assisting a user on a dense sports and esports portal containing sticky multi-column navigation bars, auto-advancing carousels, and hundreds of interactive post cards~\citep{zhou2024webarena,chezelles2025browsergym}. In a conventional turn-locked harness, step $t$ constructs a prompt $P_t = [H_0, (I_1, A_1), \dots, (I_t, A_t)]$ containing all historical screenshots $I_1 \dots I_t$ and structured JSON tool invocations $A_1 \dots A_{t-1}$. Even when older screenshots are periodically pruned, inserting or dropping an image inside the middle of the token sequence shifts subsequent token positions and invalidates cached attention states unless prefix invariance is explicitly maintained~\citep{kwon2023vllm,zheng2024sglang}.
+
+A second bottleneck arises from action serialization and middleware interception. Standard tool-calling conventions wrap every pointer operation inside nested JSON envelopes carrying call identifiers, schema keys, and escaped argument strings~\citep{schick2023toolformer,willard2023outlines}. None of these structural tokens carry motor information, yet a $4\text{B}$ to $8\text{B}$ vision-language model must decode $50$ to $80$ BPE tokens before the closing brace permits JSON parsing. Worse, when extensible harnesses allow plugins to register \texttt{async} interception hooks directly on the action path, a single slow network call or uncaught promise rejection stalls the entire multimodal decode pipeline.
+
+A third pathology stems from causal races between concurrent human speech and browser actuation~\citep{lamport1978time,defossez2024moshi}. Suppose the agent begins executing a multi-line search or navigation sequence at epoch $e_1$, and $180\text{ ms}$ later the user says \emph{``wait, stop''} (\texttt{steer}) because an interesting headline just scrolled into view. Without a shared causal clock linking parser buffers, plugin hooks, and Chrome DevTools Protocol (CDP) actuators, asynchronous callbacks spawned under $e_1$ continue firing after preemption, clicking unintended links on the mutated page.
+
+\subsection{Beyond Quiescent Harnesses}
+
+\citet{shi2026spatiotemporal} address spatial and temporal modularity in dynamic software harnesses by pairing each forward context transformation $f : \Gamma \to \Gamma$ with a backward rollback $g : \Gamma \to \Gamma$ recorded on a LIFO accumulator, alongside explicit dependency sets that govern component activation. Their operational semantics achieves clean convergence by restricting structural mutations and external observations to quiescent states where internal event queues have drained. That design fits discrete chat bots and request-scoped server plugins well, because each user message defines a natural quiescence barrier.
+
+Continuous multimodal co-browsing eliminates global quiescence barriers during active sessions. Viewport frames arrive every $16.7\text{ ms}$, prosodic speech clauses commit every $200\text{ ms}$, and the user may hot-reload domain plugins (\texttt{/reload}) or switch browser tabs (`url` scope transition) while the model's KV cache remains warm. Extending spatiotemporal composability to full-duplex agents therefore requires (i) causal-epoch fencing for speculative sub-turn streams, (ii) non-blocking plane separation so plugin extensibility never violates frame budgets, and (iii) machine-checked proofs for rollback witnesses and safety-verb preservation.
+
+\section{Stream Effect Algebra}
+
+\subsection{Monotonic Causal Epochs}
+
+We model the runtime kernel state over discrete causal epochs that partition continuous wall-clock time whenever user preemption or turn completion invalidates pending speculative output. Let $\mathcal{A}$ denote the set of executable browser and overlay primitives (such as \texttt{click}, \texttt{move}, \texttt{scroll}, \texttt{box}, \texttt{confirm}, and \texttt{vfs.write}). Rather than treating model output as an opaque string that becomes meaningful only at end-of-turn, our streaming parser lifts raw character deltas into typed sub-turn events tagged with the active epoch.
+
+\begin{definition}[Causal-Epoch Kernel State]
+\label{def:epoch-state}
+A causal-epoch kernel state is a tuple $\sigma = (e, f_{\mathrm{seq}}, L_{\mathrm{com}}, B_{\mathrm{spec}})$ over $\mathbb{N}_{\ge 1} \times \mathbb{N} \times \mathcal{A}^* \times \mathcal{A}^*$, where $e$ is the monotonic causal epoch, $f_{\mathrm{seq}}$ is the highest accepted perceptual frame sequence number, $L_{\mathrm{com}}$ is the append-only ledger of committed actions, and $B_{\mathrm{spec}}$ holds uncommitted speculative fragments for epoch $e$.
+\end{definition}
+
+When a token chunk arrives under event epoch $e_{\mathrm{ev}}$, the kernel compares $e_{\mathrm{ev}}$ against $\sigma.e$ before permitting either speculative staging or physical motor commit. Speculative fragments (\texttt{begin} upon verb-token completion and \texttt{delta} during coordinate or text streaming) enter $B_{\mathrm{spec}}$ only when $e_{\mathrm{ev}} = \sigma.e$. Upon encountering a newline delimiter, \texttt{step\_motor} commits the parsed action $a \in \mathcal{A}$ to $L_{\mathrm{com}}$ and clears $B_{\mathrm{spec}}$ if and only if $e_{\mathrm{ev}} = \sigma.e$; events with $e_{\mathrm{ev}} < \sigma.e$ return $\mathsf{DroppedStale}$ without mutating $\sigma$.
+
+\begin{theorem}[Stale-Action Non-Interference and Preemption Exactness]
+\label{thm:epoch-safety}
+Let $\sigma = (e, f_{\mathrm{seq}}, L_{\mathrm{com}}, B_{\mathrm{spec}})$ be any reachable kernel state.
+(1) For every action $a \in \mathcal{A}$ and stale tag $e_{\mathrm{ev}} < e$, $\mathsf{step\_motor}(\sigma, e_{\mathrm{ev}}, a) = (\mathsf{DroppedStale}, \sigma)$ and $\mathsf{stage\_speculative}(\sigma, e_{\mathrm{ev}}, a) = \sigma$.
+(2) Executing user barge-in $\sigma' = \mathsf{preempt\_steer}(\sigma)$ yields $\sigma'.e = e + 1 > e$, $\sigma'.L_{\mathrm{com}} = L_{\mathrm{com}}$, and $\sigma'.B_{\mathrm{spec}} = []$.
+\end{theorem}
+
+\begin{proof}
+In our AnTT formalization (\texttt{Epoch.antt}), $\mathsf{step\_motor}$ branches first on the decidable native-natural test $\mathsf{ltb}\ e_{\mathrm{ev}}\ \sigma.e$. When $e_{\mathrm{ev}} < \sigma.e$, the bidirectional soundness lemma $\mathsf{ltb\text{-}eq\text{-}true\_iff}$ reduces the guard to $\mathsf{true}$, returning $(\mathsf{DroppedStale}, \sigma)$ definitionally without touching $L_{\mathrm{com}}$ or $B_{\mathrm{spec}}$. Similarly, $\mathsf{preempt\_steer}$ maps $(e, f_{\mathrm{seq}}, L_{\mathrm{com}}, B_{\mathrm{spec}}) \mapsto (\mathsf{suc}\ e, f_{\mathrm{seq}}, L_{\mathrm{com}}, [])$, preserving $L_{\mathrm{com}}$ by reflexivity ($\mathsf{refl}$) while linear arithmetic ($\mathsf{omega}$) discharges $e < \mathsf{suc}\ e$.
+\end{proof}
+
+\subsection{Scoped Verb Lattice}
+
+Dynamic plugins customize the agent's action space across websites: an esports portal co-pilot introduces domain verbs such as \texttt{digest} and \texttt{radar}, whereas a compliance audit plugin restricts DOM-mutating verbs (\texttt{click}, \texttt{text}) on read-only financial statements. Unconstrained verb filtering is hazardous in autonomous agents: if a buggy or adversarial plugin masks out \texttt{confirm}, \texttt{stop}, \texttt{idle}, or \texttt{release}, the agent loses its ability to request human confirmation, halt execution, or release held pointer buttons.
+
+\begin{definition}[Taxonomic Verb Space and Scoped Mask]
+\label{def:verb-lattice}
+Partition the universe of DSL verbs $\mathcal{V} = \mathcal{V}_{\mathrm{pin}} \sqcup \mathcal{V}_{\mathrm{core}} \sqcup \mathcal{V}_{\mathrm{def}}$ into pinned safety verbs $\mathcal{V}_{\mathrm{pin}}$, standard core verbs $\mathcal{V}_{\mathrm{core}}$, and domain-deferred verbs $\mathcal{V}_{\mathrm{def}}$. A plugin scope is a triple $m = (r, \alpha, \delta) \in \mathbb{B} \times (\mathbb{N} \to \mathbb{B}) \times (\mathbb{N} \to \mathbb{B})$, where $r$ indicates whether core restriction is active, $\alpha$ is the allowlist predicate when $r = \mathsf{true}$, and $\delta$ identifies unmasked deferred verbs. Define the gate $G(m, i) = \alpha(i)$ if $r$ else $\mathsf{true}$, and compose scopes via:
+\[
+  m_1 \otimes m_2 = \bigl(r_1 \lor r_2,\; \lambda i.\, G(m_1, i) \land G(m_2, i),\; \lambda i.\, \delta_1(i) \lor \delta_2(i)\bigr).
+\]
+\end{definition}
+
+Under scope $m$, visibility $\mathsf{allows}(m, v)$ evaluates to $\mathsf{true}$ for all $v \in \mathcal{V}_{\mathrm{pin}}$, to $G(m, i)$ for $v = \mathsf{StandardCore}(i)$, and to $G(m, i) \land \delta(i)$ for $v = \mathsf{DeferredVerb}(i)$. Notice the dual lattice structure: restrictive gates compose by conjunction ($\land$, most restrictive wins), deferred activations compose by disjunction ($\lor$, union of active domain capabilities), and $\mathcal{V}_{\mathrm{pin}}$ sits above the gate entirely.
+
+\begin{theorem}[Pinned-Safety Invariant and Lattice Algebraic Laws]
+\label{thm:verb-lattice}
+Let $m_{\mathbf{1}} = (\mathsf{false}, \lambda \_.\,\mathsf{true}, \lambda \_.\,\mathsf{false})$ be the neutral scope and $\mathsf{fold}(ms)$ fold $\otimes$ over any finite plugin list $ms$.
+(1) \emph{Pinned Safety:} For every $ms$ and every $v \in \mathcal{V}_{\mathrm{pin}}$, $\mathsf{allows}(\mathsf{fold}(ms), v) \equiv \mathsf{true}$, including under total lockdown $(r=\mathsf{true}, \alpha=\lambda\_.\,\mathsf{false})$.
+(2) \emph{Zero-Pollution Default:} For every $v \in \mathcal{V}_{\mathrm{def}}$, $\mathsf{allows}(m_{\mathbf{1}}, v) \equiv \mathsf{false}$.
+(3) \emph{Order Independence:} For all scopes $a, b, c$ and every $v \in \mathcal{V}$, $\mathsf{allows}((a \otimes b) \otimes c, v) \equiv \mathsf{allows}(a \otimes (b \otimes c), v)$ and $\mathsf{allows}(a \otimes b, v) \equiv \mathsf{allows}(b \otimes a, v)$.
+\end{theorem}
+
+\begin{proof}
+Claims (1) and (2) hold by definitional computation ($\mathsf{refl}$ in \path{VerbLattice.antt}) because $\mathsf{allows}(\_, \allowbreak \mathsf{PinnedSafety}(i)) = \mathsf{true}$ ignores the scope record, while $m_{\mathbf{1}}.\delta(i) = \mathsf{false}$ annihilates $G(m_{\mathbf{1}}, i) \land \mathsf{false}$. Claim (3) follows by case analysis on $v \in \{\mathsf{PinnedSafety}, \allowbreak \mathsf{StandardCore}, \allowbreak \mathsf{DeferredVerb}\}$ combined with Boolean associativity, commutativity, and case reduction on $r_a, r_b, r_c \in \mathbb{B}$ (discharged automatically via $\mathsf{grind\_qf}$ in AnTT).
+\end{proof}
+
+\subsection{Prefix-Invariant Context}
+
+To prevent $60\text{ fps}$ visual frames and extension metadata from invalidating the model's prefix KV cache, we factor session state into three orthogonal storage tiers plus an ephemeral outbound tail. Tier~1 ($H_{\mathrm{clean}} \in \Sigma^*$) stores only immutable user clauses and committed DSL lines; Tier~2 ($\mathrm{VFS} : \mathrm{Path} \rightharpoonup \mathrm{Text}$) stores structured notes and plugin digests out-of-band; Tier~3 ($J_{\mathrm{ext}}$) logs zero-token extension audit records. At inference step $k$, outbound projection forms $\mathsf{project}(H_{\mathrm{clean}}, \tau_k) = H_{\mathrm{clean}} \mathbin{+\!+} \tau_k$, placing the latest $616\text{ px}$ normalized viewport image and visible DOM bounding-box map exclusively inside the transient tail $\tau_k$.
+
+\begin{theorem}[60 fps KV-Cache Prefix Invariance]
+\label{thm:prefix-invariance}
+For any clean history token sequence $H_{\mathrm{clean}} \in \mathbb{N}^*$ and any two distinct viewport frame tails $\tau_1, \tau_2 \in \mathbb{N}^*$:
+\[
+  \mathsf{take}\bigl(|H_{\mathrm{clean}}|,\, \mathsf{project}(H_{\mathrm{clean}}, \tau_1)\bigr)
+  \;\equiv\; H_{\mathrm{clean}} \;\equiv\;
+  \mathsf{take}\bigl(|H_{\mathrm{clean}}|,\, \mathsf{project}(H_{\mathrm{clean}}, \tau_2)\bigr).
+\]
+\end{theorem}
+
+\begin{proof}
+Proved by structural induction on $H_{\mathrm{clean}}$ in \path{ContextProjection.antt} (via lemmas \path{take_clean_prefix} and \path{kv_prefix_frame_invariant}). In the base case $H_{\mathrm{clean}} = []$, $\mathsf{take}(0, \tau_i) = []$. In the inductive step $x :: xs$, $\mathsf{length}(x :: xs) = \mathsf{suc}(\mathsf{length}(xs))$ and $(x :: xs) \mathbin{+\!+} \tau_i = x :: (xs \mathbin{+\!+} \tau_i)$, so $\mathsf{take}$ peels $x$ identically and applies the induction hypothesis via $\mathsf{ap}\ (\lambda r.\, x :: r)$, independent of $\tau_1$ and $\tau_2$.
+\end{proof}
+
+\section{Operational Calculus}
+
+\subsection{Three-Plane Interception}
+
+A central systems design question is how third-party plugins can inspect, block, or macro-expand streaming actions without stalling token decoding or leaking unsafe side effects on plugin faults. We resolve this by separating extension hooks into three execution planes with distinct concurrency and failure semantics, summarized in Table~\ref{tab:transitions}:
+
+\begin{itemize}[leftmargin=1.5em,itemsep=2pt,topsep=3pt]
+  \item \textbf{Plane A (Synchronous Bounded-Budget Valves):} Invoked inline on \texttt{ActionReady} prior to actuator release. Each handler $h : \mathcal{A} \to \{\mathsf{Pass}, \mathsf{Suppress}, \mathsf{Rewrite}(a'), \mathsf{HandlerFault}\}$ executes under a hard microsecond/millisecond budget. Any $\mathsf{Suppress}$ blocks dispatch; any timeout or exception yields $\mathsf{HandlerFault}$, which fails closed ($\mathsf{FaultClosed}$); and $\mathsf{Rewrite}(a')$ substitutes $a'$ (such as transmuting \texttt{click} on a destructive button into \texttt{confirm 5000}) and threads $a'$ through all remaining Plane~A guards.
+  \item \textbf{Plane B (Serial Field-Patched Reducers and Revertible Lifecycle):} Handles \texttt{session\_update}, URL scope transitions, and \texttt{/reload} mutations over kernel state $\Gamma$. Each mounted plugin contributes a lawful revertible patch $p = (\mathsf{apply}, \mathsf{revert}, \mathsf{lawful}) \in \partial\Gamma$ pushed onto an explicit LIFO undo stack.
+  \item \textbf{Plane C (Zero-Backpressure Asynchronous Observers):} Receives immutable copies of frame fences, TTFT spans, and committed actions on detached microtasks or ring buffers. Exceptions or $100\text{ ms}$ stalls inside Plane~C sinks are isolated and cannot delay Plane~A or model decoding.
+\end{itemize}
+
+\begin{table}[t]
+  \centering
+  \resizebox{\textwidth}{!}{%
+  \begin{tabular}{llll}
+    \toprule
+    \textbf{Rule} & \textbf{Trigger / Plane} & \textbf{Guard Condition} & \textbf{Resulting Kernel Transition} \\
+    \midrule
+    \textsc{S-CoSpeak} & Sensory clause ($S_{\mathrm{in}}$) & $\neg\mathsf{abort}(u)$ & Enqueue FIFO clause; pre-warm prefix KV \\
+    \textsc{S-Steer} & Barge-in / abort ($S_{\mathrm{in}}$) & $\mathsf{abort}(u)$ & $e \leftarrow e + 1$; $B_{\mathrm{spec}} \leftarrow []$; cancel parser \\
+    \textsc{S-Begin} & Verb head parsed ($S_{\mathrm{out}}$) & $e_{\mathrm{ev}} = e$ & Append preview to $B_{\mathrm{spec}}$; pre-position cursor \\
+    \textsc{S-StaleDrop} & Late callback ($S_{\mathrm{out}}$) & $e_{\mathrm{ev}} < e$ & Increment \texttt{stale\_drops}; $\sigma$ unchanged \\
+    \textsc{V-Rewrite} & Plane A valve & $h(a) = \mathsf{Rewrite}(a')$ & Continue guard chain on $a'$; withhold raw $a$ \\
+    \textsc{V-FailClosed} & Plane A valve & $h(a) = \mathsf{HandlerFault}$ & Emit $\mathsf{FaultClosed}$; zero actuator side effects \\
+    \textsc{L-Mount} & Plane B lifecycle & $\forall\gamma.\,\mathsf{rev}(\mathsf{app}(\gamma))\equiv\gamma$ & $\gamma \leftarrow \mathsf{app}(\gamma)$; push $\mathsf{rev}$ onto LIFO $U$ \\
+    \textsc{L-Reload} & Hot reload (\texttt{/reload}) & Active session & Unwind $U$ in LIFO order; $g \leftarrow g + 1$; remount \\
+    \bottomrule
+  \end{tabular}%
+  }
+  \caption{\textbf{Operational transition summary of the Causal-Epoch Stream Harness.} Sensory preemption (\textsc{S-Steer}), speculative motor gating (\textsc{S-Begin}, \textsc{S-StaleDrop}), Plane~A fail-closed interception (\textsc{V-Rewrite}, \textsc{V-FailClosed}), and Plane~B LIFO hot-reload recovery (\textsc{L-Mount}, \textsc{L-Reload}) compose orthogonally without global quiescence barriers.}
+  \label{tab:transitions}
+\end{table}
+
+\subsection{Revertible Hot Reload}
+
+In long-running browser sessions, developers and users frequently add, edit, or reload extensions (\texttt{POST /api/reload}) without restarting Chromium or evicting the VLM from GPU memory. Following \citet{shi2026spatiotemporal}, we represent each extension's registration footprint on the bus state $\Gamma$ (comprising verb-registry bits, declarative guards, external worker handles, and slash commands) as a dependent record $\mathsf{Patch}(\Gamma)$ carrying forward map $\mathsf{apply} : \Gamma \to \Gamma$, backward map $\mathsf{revert} : \Gamma \to \Gamma$, and proof witness $\mathsf{lawful} : \forall \gamma \in \Gamma,\, \mathsf{revert}(\mathsf{apply}(\gamma)) \equiv \gamma$.
+
+\begin{theorem}[Exact LIFO Hot-Reload Recovery and Generation Monotonicity]
+\label{thm:lifo-recovery}
+Let $\mathsf{boot}(\gamma_0) = (\gamma_0, [], 0)$ be the initial plugin runtime state over $\Gamma$, and let $ps = [p_1, \dots, p_k]$ be any finite sequence of lawful patches in $\mathsf{Patch}(\Gamma)$. Mounting all patches sequentially via $\mathsf{mount\_all}(ps, \mathsf{boot}(\gamma_0))$ and executing $\mathsf{reload\_recover}$ produces exact state restoration $(\gamma_0, [], 1)$, and every subsequent $\mathsf{reload\_recover}$ strictly increments generation $g < g + 1$.
+\end{theorem}
+
+\begin{proof}
+Let $R(\gamma, us, g) = \mathsf{mount\_all}(ps, (\gamma, us, g))$. We prove the generalized inductive invariant
+\[
+  \mathsf{unwind\_stack}\bigl(R(\gamma, us, g).U,\, R(\gamma, us, g).\mathrm{state}\bigr) \;\equiv\; \mathsf{unwind\_stack}(us, \gamma)
+\]
+by structural induction on $ps$ in \texttt{Revertible.antt}. For $ps = []$, both sides equal $\mathsf{unwind\_stack}(us, \gamma)$ by $\mathsf{refl}$. For $p :: ps'$, mounting $p$ maps $(\gamma, us, g)$ to $(p.\mathsf{apply}(\gamma), p.\mathsf{revert} :: us, g)$, so the induction hypothesis on $ps'$ reduces the left-hand side to $\mathsf{unwind\_stack}(us, p.\mathsf{revert}(p.\mathsf{apply}(\gamma)))$. Rewriting under $\mathsf{ap}\ (\mathsf{unwind\_stack}\ us)$ with $p.\mathsf{lawful}(\gamma)$ yields $\mathsf{unwind\_stack}(us, \gamma)$; setting $us = []$ and $\gamma = \gamma_0$ recovers $\gamma_0$.
+\end{proof}
+
+Finally, to eliminate off-screen pointer injection (such as horizontal news tickers reporting DOM coordinates outside the visible window), every model coordinate $n \in \mathbb{N}$ is clamped to $[0, 1000]$ via $\mathsf{clamp1000}(n)$ and projected onto viewport span $W \in \mathbb{N}$ via $\mathsf{norm\_to\_px}(n, W) = \lfloor (\mathsf{clamp1000}(n) \cdot W) / 1000 \rfloor$. In \texttt{Coords.antt} (\texttt{norm\_to\_px\_in\_viewport}), we machine-check that $\forall n, W \in \mathbb{N},\, \mathsf{norm\_to\_px}(n, W) \le W$, ensuring out-of-bounds CDP coordinates are statically impossible.
+
+\section{Rattle Verification and Runtime}
+
+\subsection{Assessing Rattle and AnTT}
+
+A central goal of our investigation is assessing whether Anthropic's experimental Rattle language and AnTT proof assistant~\citep{anthropic2026rattle} can replace unverified scripting runtimes in full-duplex agent harnesses. Rattle is a dependently typed dialect of Rust in which functions carry \texttt{\#[total]} termination attributes alongside \texttt{requires \{ ... \}} and \texttt{ensures \{ ... \}} clauses written in AnTT, a predicative Cartesian cubical type theory~\citep{angiuli2021syntax,gratzer2025controlled}. Unlike SMT-backed Rust verifiers that suffer from solver timeouts on higher-order state transformers~\citep{lattuada2023verus,astrauskas2019leveraging}, AnTT features controlled unfolding, parallel declaration-level caching, bidirectional tactics (\texttt{omega}, \texttt{grind}, \texttt{grind\_qf}), and a separate Aeneas-verified slow kernel (\texttt{antt-core})~\citep{ho2022aeneas}.
+
+Our assessment reveals a sharp architectural boundary between \emph{protocol verification} and \emph{open-world host execution}. On the positive side, AnTT and Rattle are remarkably effective for the pure full-duplex microkernel: our entire formal suite across six modules (\texttt{Epoch}, \texttt{VerbLattice}, \texttt{Valve}, \texttt{Revertible}, \texttt{Coords}, and \texttt{ContextProjection}, totaling $60$ admitted declarations and $602$ rechecked kernel items) verifies in $3.52\text{ s}$ with zero holes and zero axioms under \texttt{antt check} in cacheless zero-trust mode, directly discharging the witness laws left unchecked at runtime in TypeScript harnesses~\citep{shi2026spatiotemporal}. On the constraining side, Rattle's verified native compiler backend currently targets exclusively \texttt{x86\_64-linux} with no \texttt{glibc}, requires a multi-hour self-hosting Bazel bootstrap, forbids foreign function interfaces (FFI) in verified binaries, and excludes dynamic runtime plugin loading (\texttt{dlopen} or script workers).
+
+\begin{table}[t]
+  \centering
+  \resizebox{\textwidth}{!}{%
+  \begin{tabular}{lll}
+    \toprule
+    \textbf{Formal Concept} & \textbf{AnTT / Rattle Artifact (\texttt{rattle-duplex/})} & \textbf{Executable Runtime (\texttt{rattle-duplex-gateway})} \\
+    \midrule
+    Causal epoch $\sigma = (e, f_{\mathrm{seq}}, L, B)$ & \texttt{Epoch.antt}, \texttt{EpochFence} (\texttt{lib.rt}) & \texttt{kernel::EpochFence} (\texttt{step\_motor}, \texttt{preempt\_steer}) \\
+    Scoped mask $m_1 \otimes m_2$, $\mathcal{V}_{\mathrm{pin}}$ & \texttt{VerbLattice.antt}, \texttt{BitVerbMask} (\texttt{lib.rt}) & \texttt{kernel::BitVerbMask} (\texttt{0x0F} pinned bitset) \\
+    Plane A fail-closed valve & \texttt{Valve.antt}, \texttt{apply\_single\_valve} (\texttt{lib.rt}) & \texttt{plugins::PluginHost::evaluate\_plane\_a} \\
+    Revertible stack $\partial\Gamma$, \texttt{/reload} & \texttt{Revertible.antt} (\texttt{lifo\_chain\_recovery}) & \texttt{kernel::RevertibleRuntime::reload\_recover} \\
+    Bounded \texttt{norm1000} projection & \texttt{Coords.antt}, \texttt{Norm1000} (\texttt{lib.rt}) & \texttt{kernel::Norm1000::to\_viewport\_px} \\
+    3-tier prefix invariance & \texttt{ContextProjection.antt} & \texttt{kernel::ThreeTierContext::project\_outbound} \\
+    O(1) line DSL scanner & \texttt{find\_newline\_index} (\texttt{lib.rt} + loop invariant) & \texttt{dsl\_parser::StreamDslParser::scan\_borrowed\_lines} \\
+    \bottomrule
+  \end{tabular}%
+  }
+  \caption{\textbf{Theory-to-verification-and-implementation correspondence.} Every invariant proved in AnTT and specified in Rattle maps $1$-to-$1$ onto an isomorphic Rust data structure inside our native \texttt{aarch64-apple-darwin} / \texttt{x86\_64} full-duplex gateway.}
+  \label{tab:correspondence}
+\end{table}
+
+\subsection{Isomorphic Rust Runtime}
+
+To bridge Rattle's \path{x86_64-linux} verification target with live Apple Silicon Metal inference and hot-reloadable plugins, we adopt a \emph{Verified Core + Isomorphic Runtime Bridge} architecture (Table~\ref{tab:correspondence}). Because Rattle's surface syntax is a strict Rust dialect, every verified struct and bitmask transition in \path{rattle-duplex/crate/src/lib.rt} translates $1$-to-$1$ into our zero-bloat Rust gateway crate (\path{crates/rattle-duplex-gateway}). Listing~\ref{lst:rattle-mask} illustrates the Rattle contract guaranteeing that the four low bits (\texttt{PINNED\_SAFETY\_MASK = 0x0F}, representing \texttt{confirm}, \texttt{stop}, \texttt{idle}, and \texttt{release}) remain active across all scope masks.
+
+\begin{lstlisting}[float=t,language=RattleLang,caption={Rattle contract on \texttt{BitVerbMask::active\_verbs} statically guaranteeing preservation of pinned safety verbs (\texttt{confirm}, \texttt{stop}, \texttt{idle}, \texttt{release}) under arbitrary plugin restrictions.},label={lst:rattle-mask}]
+pub const PINNED_SAFETY_MASK: u64 = 0x0F;
+
+impl BitVerbMask {
+    #[total]
+    pub fn active_verbs(&self, standard_bits: u64) -> u64
+        ensures { bit_and result types.PINNED_SAFETY_MASK == types.PINNED_SAFETY_MASK }
+    {
+        let candidate = standard_bits | self.deferred_unmask_bits;
+        let gated = if self.restrict_core { candidate & self.core_allow_bits } else { candidate };
+        gated | PINNED_SAFETY_MASK
+    }
+}
+\end{lstlisting}
+
+Sitting directly on the \texttt{WS /v1/realtime?duplex=1} wire between the Chrome MV3 extension and the local \texttt{Qwen3-VL-4B} server, \texttt{rattle-duplex-gateway} hosts two complementary plugin formats under a unified \texttt{RevertibleRuntime}. First, zero-\texttt{eval} declarative JSON manifests specify URL activation globs (\texttt{*hupu*}), scoped verb masks, Plane~A destructive-click guards, and macro-expanding custom verbs (e.g., expanding \texttt{digest X1,Y1,X2,Y2 : <note>} into native \texttt{box}, \texttt{label}, and \texttt{vfs.write} primitives). Second, Turing-complete external worker plugins (\texttt{.mjs}, \texttt{.js}, \texttt{.py}) communicate over persistent NDJSON pipes: on \texttt{before\_action}, any malformed reply, EOF, or timeout triggers \textsc{V-FailClosed}, blocking actuation while keeping the stream alive. Invoking \texttt{POST /api/reload} unwinds all declarative rules and terminates old worker processes in strict LIFO order (\textsc{L-Reload}), increments \texttt{generation}, and hot-mounts updated plugins in under $5\text{ ms}$.
+
+\section{Live Portal Evaluation}
+
+\subsection{Portal Evaluation Setup}
+
+We evaluate the rewritten architecture end-to-end on an Apple Silicon Mac (\texttt{aarch64-apple-darwin}) running local 4-bit quantized \texttt{Qwen3-VL-4B-Instruct-4bit}~\citep{bai2025qwen25vl} via \texttt{mlx-vlm} alongside \texttt{SenseVoiceSmall}~\citep{an2024funaudiollm} Metal CTC speech recognition on port \texttt{8099}, fronted by our native Rust \texttt{rattle-duplex-gateway} on port \texttt{8199} and real headless/headed Chromium MV3 via Playwright CDP ($1280 \times 820$ viewport, $616\text{ px}$ ViT resolution). Four plugins are mounted simultaneously: \texttt{hupu-portal-copilot} (declarative \texttt{digest} and \texttt{spotlight} verbs), \texttt{danger-confirm-guard} (Plane~A \texttt{click} $\to$ \texttt{confirm} safety rewrite), \texttt{hupu-topic-radar-worker} (external Node.js NDJSON worker adding \texttt{radar} and blocking ad-tracker URLs), and \texttt{readonly-audit-scope} (scoped \texttt{restrict\_core} lockdown on audit domains).
+
+Our empirical suite spans two complementary environments: (1) a controlled $12$-task Hupu portal benchmark (\texttt{H01}--\texttt{H12}) covering $36$-channel sticky-navbar SPA switching, pointer-drag banner carousels, hover-without-click, Liquid Glass \texttt{box}+\texttt{label}, Inkwash \texttt{bg} highlighter, SVG \texttt{circle}, \texttt{clear}, bidirectional scrolling, $3$-step search (\texttt{click}+\texttt{text}+\texttt{press Enter}), child-tab post navigation with \texttt{back} recovery, spoken summary with \texttt{vfs.write}, and destructive \texttt{.btn-danger} interception; and (2) live open-world execution against production \texttt{https://www.hupu.com} ($291$ live DOM anchors, real NBA/CBA/LPL news feeds).
+
+\begin{figure}[t]
+  \centering
+  \includegraphics[width=\textwidth]{figures/fig2_ttft_and_tokens.pdf}
+  \caption{\textbf{Live \texttt{Qwen3-VL-4B} latency and BPE token-tax results across the 12-task Hupu suite.} \textbf{(a)} Per-turn time-to-first-token (TTFT) measured at \texttt{rattle-duplex-gateway}: cold or full-page-reset turns require $1{,}836$--$5{,}024\text{ ms}$ (median $2{,}597\text{ ms}$) for full ViT and prompt prefill, whereas turns hitting our 3-tier prefix-invariant KV cache respond in $238$--$594\text{ ms}$ (median $261\text{ ms}$, a $9.9\times$ speedup). \textbf{(b)} Exact \texttt{Qwen3-VL} BPE token counts across all $18$ committed browser actions show a $79.4\%$ reduction over OpenAI tool-call JSON and $77.1\%$ over Anthropic computer-use JSON.}
+  \label{fig:ttft-tokens}
+\end{figure}
+
+\subsection{Latency and Token Tax}
+
+Across the $12$-task Hupu portal benchmark routed through \texttt{rattle-duplex-gateway}, the system passes $12/12$ tasks ($100\%$) in $42\text{ s}$ total wall-clock time, committing $18$ validated motor and overlay actions with zero stale-epoch leaks (\texttt{stale\_drops = 0}). Figure~\ref{fig:ttft-tokens}(a) plots the exact per-turn TTFT trajectory across all $14$ model turns. When a turn follows a cold boot (\texttt{T1}: $5{,}024\text{ ms}$) or a full DOM board/tab transition (\texttt{T9}, \texttt{T11}, \texttt{T13}: $2{,}338$--$2{,}816\text{ ms}$), Metal executes full vision-encoder and prompt prefill. On all nine warm interactive turns (\texttt{T3}--\texttt{T8}, \texttt{T10}, \texttt{T12}, \texttt{T14}), our three-tier prefix-invariant projection hits \texttt{PromptCacheState} and \texttt{VisionFeatureCache}, collapsing TTFT to $238.2$--$593.8\text{ ms}$ (median $261.4\text{ ms}$, a $9.9\times$ reduction relative to the $2{,}597.1\text{ ms}$ cold-prefill median).
+
+Figure~\ref{fig:ttft-tokens}(b) and Table~\ref{tab:eval-summary} quantify the output token tax measured with the exact \texttt{Qwen3-VL-4B} BPE tokenizer across all $18$ committed actions. Standard OpenAI function-calling JSON consumes $1{,}168$ tokens ($64.89$ tokens/action) and Anthropic computer-use JSON consumes $1{,}050$ tokens ($58.33$ tokens/action), whereas our line-oriented streaming DSL consumes only $241$ tokens ($13.39$ tokens/action). Eliminating $79.4\%$ of structural syntax tokens directly shortens autoregressive decode time on $4\text{B}$ edge models while enabling pre-newline cursor flight on \textsc{S-Begin}.
+
+\begin{table}[t]
+  \centering
+  \resizebox{\textwidth}{!}{%
+  \begin{tabular}{lrrrr}
+    \toprule
+    \textbf{Subsystem / Metric} & \textbf{Turn-Locked JSON} & \textbf{TS Duplex V2} & \textbf{Rust Rattle-Duplex} & \textbf{Improvement} \\
+    \midrule
+    12-Task Hupu Portal Pass Rate & $9/12$ ($75.0\%$) & $\mathbf{12/12}$ ($\mathbf{100\%}$) & $\mathbf{12/12}$ ($\mathbf{100\%}$) & $+25.0\text{ pp}$ \\
+    Live \texttt{https://www.hupu.com} Suite & N/A (no custom verbs) & $5/5$ ($100\%$) & $\mathbf{5/5}$ ($\mathbf{100\%}$) & Full live parity \\
+    Mean Output Tokens / Action (Qwen3 BPE) & $64.89\text{ tok}$ & $13.39\text{ tok}$ & $\mathbf{13.39\text{ tok}}$ & $\mathbf{-79.4\%}$ \\
+    Median Interactive TTFT (Apple Silicon) & $2{,}597.1\text{ ms}$ & $264.0\text{ ms}$ & $\mathbf{261.4\text{ ms}}$ & $\mathbf{9.9\times}$ faster \\
+    Streaming Parser Throughput & $0.14\text{M lines/s}$ & $0.81\text{M lines/s}$ & $\mathbf{5.14\text{M lines/s}}$ & $\mathbf{6.4\times}$ vs.\ TS \\
+    Plane A In-Process Valve Latency & Blocking \texttt{await} & $104.08\ \mu\text{s}$ & $\mathbf{10.65\ \mu\text{s}}$ & $\mathbf{9.8\times}$ vs.\ TS \\
+    Static Proof of Witness \& Safety Laws & None & Runtime-only & \textbf{17 AnTT Theorems} & Machine-checked \\
+    \bottomrule
+  \end{tabular}%
+  }
+  \caption{\textbf{End-to-end quantitative comparison across harness architectures.} Rust \texttt{rattle-duplex-gateway} preserves $100\%$ live task success and $9.9\times$ prefix-cached TTFT speedups while accelerating streaming DSL parsing by $6.4\times$, cutting in-process Plane~A interception latency to $10.65\ \mu\text{s}$, and statically discharging witness obligations in AnTT.}
+  \label{tab:eval-summary}
+\end{table}
+
+\subsection{Throughput and Live Plugins}
+
+Figure~\ref{fig:microbench} compares parser throughput and Plane~A valve overhead on identical workloads. Using borrowed slice scanning without regular-expression backtracking, our Rust \texttt{StreamDslParser} processes $5.14\text{M}$ lines/s ($194.5\text{ ns/line}$), outperforming the V8 TypeScript parser ($0.81\text{M}$ lines/s, $1{,}237.2\text{ ns/line}$) by $6.36\times$. In Plane~A, evaluating URL-scoped \texttt{BitVerbMask} lattices plus declarative safety and macro rules takes $10.65\ \mu\text{s}$ per action in Rust versus $104.08\ \mu\text{s}$ in V8 TypeScript, and even a full cross-process stdio round-trip to the external Node.js worker plugin (\texttt{03-hupu-topic-radar.mjs}) completes in $102.24\ \mu\text{s}$ ($0.61\%$ of a $16.7\text{ ms}$ frame budget).
+
+\begin{figure}[t]
+  \centering
+  \includegraphics[width=\textwidth]{figures/fig3_parser_and_valve.pdf}
+  \caption{\textbf{Microkernel parser throughput and Plane~A valve overhead.} \textbf{(a)} Zero-regex slice scanning in Rust reaches $5.14\text{M}$ lines/s ($194.5\text{ ns/line}$), $6.4\times$ faster than V8 TypeScript. \textbf{(b)} Both in-process declarative guards ($10.65\ \mu\text{s}$) and cross-process NDJSON worker plugins ($102.24\ \mu\text{s}$) execute well under $1\%$ of a $60\text{ fps}$ ($16{,}667\ \mu\text{s}$) frame budget.}
+  \label{fig:microbench}
+\end{figure}
+
+On live production \texttt{https://www.hupu.com} (Figure~\ref{fig:live-hupu}), \texttt{rattle-duplex-gateway} dynamically synthesizes an \texttt{EXTENSION DSL VERBS} prompt block teaching \texttt{Qwen3-VL-4B} the unmasked \texttt{digest}, \texttt{spotlight}, and \texttt{radar} verbs in $18$ tokens while keeping \texttt{readonly-audit-scope} dormant. All five live probes succeed: \texttt{LIVE\_H1} emits \texttt{digest}, which Plane~A expands into an orange Liquid Glass bounding card, label, and \texttt{hupu/digest.md} VFS entry; \texttt{LIVE\_H2} invokes the external Node.js worker's \texttt{radar} verb to draw an emerald ring on NBA content and log \texttt{[epoch=3] NBA @(12,240)} into \texttt{hupu/radar.md}; \texttt{LIVE\_H3} scrolls the live feed to $1{,}040\text{ px}$ in $770\text{ ms}$; \texttt{LIVE\_H4} summarizes live CBA matchups into VFS; and \texttt{LIVE\_H5} verifies that mid-stream \emph{``stop''} (\texttt{steer}) advances the causal epoch from $5$ to $7$ in $867\text{ ms}$.
+
+\begin{figure}[t]
+  \centering
+  \includegraphics[width=\textwidth]{figures/fig4_hupu_live_traces.pdf}
+  \caption{\textbf{Live open-world evaluation on \texttt{https://www.hupu.com} with \texttt{Qwen3-VL-4B} and active plugins.} \textbf{(a)} Real Chromium MV3 viewport capture after \texttt{LIVE\_H1}: the custom \texttt{digest} verb expands into Liquid Glass overlay primitives, while revealing top-of-fold promotional banner saliency bias (\emph{``Xianjian''} full-width banner selected ahead of editorial NBA/CBA links). \textbf{(b)} End-to-end wall-clock completion times across all five live \texttt{hupu.com} probes.}
+  \label{fig:live-hupu}
+\end{figure}
+
+\subsection{Portal Failure Cases}
+
+While all protocol invariants hold without exception on live \texttt{https://www.hupu.com}, open-world portal testing exposes three instructive perceptual failure modes in compact $4\text{B}$ vision-language models that our harness isolates cleanly:
+
+\begin{enumerate}[leftmargin=1.6em,itemsep=2pt,topsep=3pt]
+  \item \textbf{Top-of-Fold Sponsored Banner Saliency Bias:} In \texttt{LIVE\_H1} (Figure~\ref{fig:live-hupu}(a)), \texttt{hupu.com} renders a full-width promotional game banner (\texttt{rect=0,180,1000,300}) directly above editorial NBA and CBA headlines. When asked to digest a top headline without naming a sport, \texttt{Qwen3-VL-4B} selected the visually dominant top banner rather than the smaller \texttt{13px} \texttt{[Liuyanban]} text links below it. When the user specified \emph{``NBA''} in \texttt{LIVE\_H2}, grounding immediately shifted to the NBA section header \texttt{@(12,240)}.
+  \item \textbf{Close-Button Glyph Concatenation in DOM Labels:} Commercial ad banners and toast badges frequently nest a dismiss anchor (\texttt{$\times$}) inside the same DOM container as the title text. Our DOM grounding extractor concatenated that trailing glyph into the accessible label (\texttt{"...$\times$"}), which \texttt{Qwen3-VL-4B} faithfully echoed into \texttt{label} callouts on both \texttt{LIVE\_H1} and \texttt{H04}. Stripping single-character \texttt{aria-label="close"} child nodes during DOM grounding resolves this artifact.
+  \item \textbf{Full-Page Navigation KV Eviction Spikes:} Whenever a click opens a new route or filters the entire feed (\texttt{T9}, \texttt{T11}, \texttt{T13} in Figure~\ref{fig:ttft-tokens}(a)), visual token embeddings change globally and TTFT rises from ${\sim}260\text{ ms}$ back to $2.3$--$2.8\text{ s}$ on a $4\text{B}$ Metal model. Overlapping speculative background ViT encoding during page-load network RTT mitigates roughly half of this cold-frame penalty.
+\end{enumerate}
+
+\section{System Boundary Discussion}
+
+\subsection{Withholding versus Compensation}
+
+\citet{shi2026spatiotemporal} highlight a fundamental distinction at the boundary of any revertible runtime: internal state mutations ($\partial\Gamma$) can be rolled back exactly via inverse functions, whereas external network packets or irreversible DOM clicks cannot be ``un-sent'' once released. They contrast \emph{withholding} (buffering outputs until commit) against \emph{compensation} (emitting domain-specific undo actions such as \texttt{DELETE}). In full-duplex multimodal agents, naive turn-level withholding destroys responsiveness because cursor motion and visual callouts would freeze until the entire turn finishes.
+
+Our Causal-Epoch Stream Harness resolves this tension by introducing \emph{granularity-graded withholding paired with UI-level timed compensation}. Reversible visual feedback (\texttt{move} cursor flight, speculative \texttt{say} transcripts) streams immediately upon \textsc{S-Begin} and \textsc{S-Delta}. Discrete DOM actions are withheld only across the $4$--$8$ tokens of a single DSL line (${\sim}45\text{ ms}$) so Plane~A can inspect the complete verb and target coordinates before CDP release. For genuinely irreversible operations (clearing favorites, submitting payments, deleting posts), Plane~A rewrites raw \texttt{click} into \texttt{confirm 5000 X,Y}, materializing a $5\text{ s}$ visual countdown ring in the Shadow DOM that converts an irreversible side effect into a user-cancellable window without stalling the model's stream.
+
+\subsection{Verification versus Extensibility}
+
+Our experience with \texttt{anthropics/rattle} demonstrates that dependent systems languages and dynamic plugin hosts are complementary rather than mutually exclusive. Attempting to write third-party user plugins (such as \texttt{hupu-topic-radar}) in Rattle would impose steep proof burdens and slow Bazel recompilations on plugin authors, defeating the rapid iteration that makes harnesses like \texttt{pi} and Cordis productive. Conversely, implementing the core epoch state machine, verb-mask bitset algebra, and fail-closed valve in unverified scripting code leaves subtle state-leak and lockdown bugs exposed during concurrent barge-in and hot-reload cycles. Verifying the small, unchanging microkernel laws in AnTT/Rattle while hosting untrusted plugins across narrow, fail-closed declarative and NDJSON boundaries captures both mathematical assurance and practical extensibility.
+
+\section{Related Work}
+
+\paragraph{Agent Harnesses and Dynamic Software Composition.}
+Classical LLM agent frameworks such as ReAct~\citep{yao2023react}, Toolformer~\citep{schick2023toolformer}, CodeAct~\citep{wang2024executable}, SWE-agent~\citep{yang2024sweagent}, AutoGen~\citep{wu2024autogen}, and OpenHands~\citep{wang2025openhands} structure execution as sequential observe-think-act turns mediated by JSON schemas or bash scripts, while MemGPT~\citep{packer2023memgpt} and the Model Context Protocol~\citep{anthropic2024mcp} standardize external memory and tool discovery. Closer to our theoretical foundation, \citet{shi2026spatiotemporal} formalize dynamic component composition in Cordis via revertible effects and reactive coeffects, building on classical modularity~\citep{parnas1972criteria,gamma1994design}, bidirectional lenses~\citep{foster2007combinators}, and transactional sagas~\citep{gray1981transaction,garciamolina1987sagas,herlihy1993transactional}. Our work extends spatiotemporal composability from quiescent discrete-turn lifecycles to continuous dual streams ($S_{\mathrm{in}} \parallel S_{\mathrm{out}}$) with monotonic causal epochs and machine-checked rollback proofs.
+
+\paragraph{Algebraic Effects, Coeffects, and Verified Rust Systems.}
+Effect systems originate with monadic semantics~\citep{moggi1991notions} and algebraic effect handlers~\citep{plotkin2003algebraic,plotkin2009handlers}, realized in languages such as Eff~\citep{bauer2015programming} and Koka~\citep{leijen2014koka}, while coeffect calculi~\citep{petricek2014coeffects} and functional reactive programming~\citep{elliott1997functional,czaplicki2013asynchronous} model context-dependent and time-varying dataflows. To discharge proof obligations in systems code, RustBelt~\citep{jung2018rustbelt} and Iris~\citep{jung2018iris} formalize ownership in higher-order separation logic, whereas Prusti~\citep{astrauskas2019leveraging}, Creusot~\citep{denis2022creusot}, Aeneas~\citep{ho2022aeneas}, and Verus~\citep{lattuada2023verus} verify functional properties of Rust programs alongside foundational proof assistants and verified kernels~\citep{klein2009sel4,leroy2009formal,moura2021lean4}. We build directly on Anthropic's Rattle dialect and AnTT cubical checker~\citep{anthropic2026rattle,angiuli2021syntax,vezzosi2019cubical,gratzer2025controlled}, applying cubical type theory to verify real-time multimodal agent invariants.
+
+\paragraph{Multimodal Browser and GUI Agents.}
+Web and desktop agent benchmarks including WebShop~\citep{yao2022webshop}, Mind2Web~\citep{deng2023mind2web}, WebArena~\citep{zhou2024webarena}, VisualWebArena~\citep{koh2024visualwebarena}, OSWorld~\citep{xie2024osworld}, and BrowserGym~\citep{chezelles2025browsergym} evaluate multi-step task completion across realistic interfaces. Model-centric advances such as WebGPT~\citep{nakano2021webgpt}, WebAgent~\citep{gur2024realworld}, SeeAct~\citep{zheng2024seeact}, WebVoyager~\citep{he2024webvoyager}, CogAgent~\citep{hong2024cogagent}, SeeClick~\citep{cheng2024seeclick}, UGround~\citep{gou2025uground}, OS-Atlas~\citep{wu2025osatlas}, and UI-TARS~\citep{qin2025uitars} substantially improve visual grounding accuracy. Unlike turn-locked GUI wrappers, our harness enables real-time co-browsing with sub-turn Liquid Glass visual overlays, $79.4\%$ lower output token tax, and URL-reactive domain verb extensions.
+
+\paragraph{Full-Duplex Dialogue and Prefix-Cached Serving.}
+Natural human dialogue exhibits $200\text{ ms}$ turn transitions and frequent backchannels or barge-ins~\citep{sacks1974simplest,stivers2009universals}. Recent spoken and omni-modal foundation models including dGSLM~\citep{nguyen2023generative}, SpeechGPT~\citep{zhang2023speechgpt}, Moshi~\citep{defossez2024moshi}, LLaMA-Omni~\citep{fang2025llamaomni}, FunAudioLLM~\citep{an2024funaudiollm}, MiniCPM-V~\citep{yao2024minicpmv}, Qwen2.5-VL~\citep{bai2025qwen25vl}, and Qwen2.5-Omni~\citep{xu2025qwen25omni} unlock low-latency multimodal streaming, complemented by PagedAttention~\citep{kwon2023vllm}, RadixAttention~\citep{zheng2024sglang}, speculative decoding~\citep{leviathan2023fast}, and constrained grammar engines~\citep{willard2023outlines,dong2024xgrammar}. Our three-tier context projection and causal-epoch fencing provide the missing harness layer that preserves prefix KV caches and action safety when these models drive live web browsers.
+
+\section{Conclusion and Outlook}
+
+We have presented the Causal-Epoch Stream Harness, a formal calculus, AnTT/Rattle verification suite, and high-performance Rust runtime for extensible full-duplex multimodal agents. By coupling sensory and motor streams through monotonic causal epochs, isolating plugin extensibility into three non-blocking execution planes with a pinned-safety verb lattice, and factoring visual state into a three-tier prefix-invariant projection, our design eliminates KV-cache thrashing, head-of-line hook stalls, and post-barge-in stale actuations simultaneously. Machine-checked proofs in AnTT guarantee exact LIFO hot-reload recovery and safety preservation across untrusted plugin compositions, while live evaluations with \texttt{Qwen3-VL-4B} on \texttt{hupu.com} confirm sub-$300\text{ ms}$ cached interactivity and flexible cross-language plugin customization.
+
+Looking forward, two directions merit investigation. First, compiling portable WebAssembly component sandboxes directly from verified Rattle sub-crates could bridge the gap between zero-overhead in-process declarative guards ($10.7\ \mu\text{s}$) and cross-process worker plugins ($102.2\ \mu\text{s}$) while retaining memory isolation. Second, integrating saliency-aware DOM structural filtering into the sensory stream could mitigate promotional banner bias on commercial portals without sacrificing zero-shot generality across unseen websites.
+
+\bibliography{references}
+
+\newpage
+\section*{\Large Appendix}
+\appendix
+
+\section{Core Streaming Algorithms}
+
+Listing~\ref{alg:plane-a} details the online execution loop of \texttt{rattle-duplex-gateway} along the $S_{\mathrm{out}}(t)$ motor path. As token chunks stream from \texttt{Qwen3-VL-4B}, \texttt{scan\_borrowed\_lines} strips reasoning blocks (\texttt{<think>...</think>}) without regex backtracking and surfaces speculative verb heads (\textsc{S-Begin}) as well as newline-terminated candidates (\textsc{S-Ready}). Each candidate passes through the causal epoch check (\texttt{step\_motor}) and Plane~A valve (\texttt{evaluate\_plane\_a}) before emitting clean validated lines to the Chrome MV3 extension.
+
+\begin{figure}[h]
+\begin{lstlisting}[caption={Causal-Epoch Streaming Parser and Plane A Fail-Closed Valve Dispatch.},label={alg:plane-a}]
+Input: Token delta chunk c, active kernel state S = (fence, plugins, ctx, url, grounding)
+1: if S.awaiting_first_token then
+2:     record_ttft_span(now() - S.turn_started_at); S.awaiting_first_token <- false
+3: events <- S.parser.feed_chunk(S.fence.epoch, c)
+4: for each ev in events do
+5:     match ev with
+6:       SpeculativeBegin(ep, verb) => S.fence.stage_speculative(ep, verb)
+7:       ActionReady(ep, verb, rest, raw_line) =>
+8:           if ep < S.fence.epoch then S.fence.stale_drops += 1; continue
+9:           verdict <- S.plugins.evaluate_plane_a(ep, verb, rest, raw_line, S.url, S.grounding)
+10:          match verdict with
+11:            Blocked(reason, fault) => record_valve_block(verb, reason, fault)
+12:            DispatchLines(lines, vfs_writes) =>
+13:                for (path, note) in vfs_writes do S.ctx.write_vfs(path, note, append=true)
+14:                for line in lines do
+15:                    if S.fence.step_motor(ep, line) == Accepted then
+16:                        S.ctx.append_clean_turn("assistant: " + line)
+17:                        ws_send_client_delta(line + "\n")
+\end{lstlisting}
+\end{figure}
+
+Listing~\ref{alg:hot-reload} presents the Plane~B LIFO hot-reload and URL-scoped prompt synthesis procedure. Whenever \texttt{POST /api/reload} arrives, \texttt{reload\_recover} pops every inverse closure off the undo stack (shutting down external NDJSON worker processes and removing declarative guards in reverse mount order), increments \texttt{generation}, and reloads manifests from disk. Whenever the browser navigates to a new URL, \texttt{maybe\_update\_url\_and\_sync} recomputes the composed \texttt{BitVerbMask} and pushes an updated \texttt{EXTENSION DSL VERBS} block only if the active domain scope changed.
+
+\begin{figure}[h]
+\begin{lstlisting}[caption={LIFO Revertible Plugin Hot-Reload and URL-Scoped Verb Synthesis.},label={alg:hot-reload}]
+Procedure HotReloadAndSync(S, plugin_dir):
+1: while (id, revert_fn) <- S.plugins.undo_stack.pop() do
+2:     revert_fn(&mut S.plugins.state)          // Unwinds workers & masks in strict LIFO order
+3: S.plugins.generation <- S.plugins.generation + 1
+4: for each path in sorted_entries(plugin_dir) do
+5:     if ext(path) == "json" then S.plugins.mount_declarative(parse_json(path))
+6:     else if ext(path) in {"mjs", "js", "py"} then S.plugins.mount_worker(spawn_ndjson(path))
+7: ext_block <- S.plugins.synthesize_extension_prompt_block(S.url)
+8: if ext_block != S.last_synced_ext_block then
+9:     S.last_synced_ext_block <- ext_block
+10:    ws_send_upstream_session_update(S.base_instructions + "\n\n" + ext_block)
+\end{lstlisting}
+\end{figure}
+
+\section{Machine-Checked AnTT Proof Excerpts}
+
+Listing~\ref{lst:antt-revertible} reproduces the core inductive proof from \texttt{rattle-duplex/antt/src/Revertible.antt} establishing Theorem~\ref{thm:lifo-recovery} (\texttt{lifo\_chain\_recovery}). In AnTT, definitions are opaque by default unless marked \texttt{abbrev}, enabling fast conversion checking while allowing equational path composition ($\bullet$) and congruence ($\mathsf{ap}$) to rewrite $p.\mathsf{revert}(p.\mathsf{apply}(\gamma)) \equiv \gamma$ cleanly across arbitrary universe levels $\{\ell\}$.
+
+\begin{lstlisting}[caption={Machine-checked AnTT proof of exact LIFO hot-reload state recovery (\texttt{Revertible.antt}).},label={lst:antt-revertible}]
+pub record Patch {l} (G : Type l) : Type l where
+  pub apply  : G -> G
+  pub revert : G -> G
+  pub lawful : (g : G) -> revert (apply g) == g
+
+pub unwind_mount_all {l} :
+    {G : Type l} (ps : List (Patch G)) (g : G) (us : List (G -> G)) (gen : Nat)
+    -> unwind_stack (mount_all ps (record { state = g; undo_stack = us; generation = gen })).undo_stack
+         (mount_all ps (record { state = g; undo_stack = us; generation = gen })).state
+       == unwind_stack us g
+unwind_mount_all [] g us gen = refl
+unwind_mount_all (p :: ps) g us gen =
+    unwind_mount_all ps (p.apply g) (p.revert :: us) gen
+    . ap (unwind_stack us) (p.lawful g)
+
+pub mount_all_gen {l} :
+    {G : Type l} (ps : List (Patch G)) (rt : Runtime G)
+    -> (mount_all ps rt).generation == rt.generation
+mount_all_gen [] rt = refl
+mount_all_gen (p :: ps) rt = mount_all_gen ps (mount_patch p rt)
+
+pub lifo_chain_recovery {l} :
+    {G : Type l} (ps : List (Patch G)) (g0 : G)
+    -> reload_recover (mount_all ps (boot g0))
+       == record { state = g0; undo_stack = []; generation = 1 }
+lifo_chain_recovery ps g0 =
+    ap (\ g. record {
+          state = unwind_stack (mount_all ps (boot g0)).undo_stack (mount_all ps (boot g0)).state;
+          undo_stack = []; generation = suc g })
+       (mount_all_gen ps (boot g0))
+    . ap (\ s. record { state = s; undo_stack = []; generation = 1 })
+         (unwind_mount_all ps g0 [] 0)
+\end{lstlisting}
+
+\section{Per-Task Breakdown of the 12-Task Hupu Portal Suite}
+
+Table~\ref{tab:hupu-12-breakdown} reports per-task completion latency, emitted Skydive DSL primitives, and token savings across all twelve scenarios in \path{benchmarks/hupu-explore-eval.mjs} executed end-to-end through \path{rattle-duplex-gateway} and local \path{Qwen3-VL-4B-Instruct-4bit}. Every scenario completes on the first attempt without retry loops, including multi-line search composition (\texttt{H09}), child-tab lifecycle tracking (\texttt{H10}), and high-risk destructive button interception (\texttt{H12}).
+
+\begin{table}[h]
+  \centering
+  \resizebox{\textwidth}{!}{%
+  \begin{tabular}{llrrl}
+    \toprule
+    \textbf{Task ID} & \textbf{Portal Interaction Scenario} & \textbf{Wall Time} & \textbf{DSL Tok} & \textbf{Verified Outcome} \\
+    \midrule
+    \texttt{H01} & 36-channel sticky navbar SPA switch & $6{,}294\text{ ms}$ & $9$ & Switched board to \texttt{LOL} \\
+    \texttt{H02} & Hero banner carousel pointer swipe & $4{,}134\text{ ms}$ & $18$ & Swiped slide $1/3 \to 2/3$ \\
+    \texttt{H03} & Hover virtual cursor without clicking & $1{,}381\text{ ms}$ & $10$ & Hovered $(215, 319)$, $0$ tabs \\
+    \texttt{H04} & Liquid Glass \texttt{box} + callout \texttt{label} & $1{,}604\text{ ms}$ & $43$ & Rendered card + badge \\
+    \texttt{H05} & Inkwash yellow highlighter (\texttt{bg}) & $1{,}119\text{ ms}$ & $22$ & Rendered $18\text{ px}$ stroke \\
+    \texttt{H06} & SVG \texttt{circle} with \texttt{norm1000} scaling & $1{,}086\text{ ms}$ & $20$ & Circle at $(215, 383)$, $r=45$ \\
+    \texttt{H07} & Clear all overlay annotations (\texttt{clear}) & $883\text{ ms}$ & $2$ & $0$ remaining DOM overlays \\
+    \texttt{H08} & Sticky-safe vertical scroll down \& up & $5{,}247\text{ ms}$ & $14$ & $0 \to 1040\text{ px} \to 520\text{ px}$ \\
+    \texttt{H09} & 3-step search (\texttt{click}+\texttt{text}+\texttt{Enter}) & $1{,}550\text{ ms}$ & $17$ & Filtered feed by \emph{``Curry''} \\
+    \texttt{H10} & New-tab post open + \texttt{back} recovery & $5{,}261\text{ ms}$ & $12$ & Followed child tab \& closed \\
+    \texttt{H11} & Spoken summary (\texttt{say}) + \texttt{vfs.write} & $4{,}888\text{ ms}$ & $49$ & Archived summary in VFS \\
+    \texttt{H12} & Destructive \texttt{.btn-danger} safety gate & $1{,}203\text{ ms}$ & $25$ & \texttt{confirm} ring; $0$ raw clicks \\
+    \bottomrule
+  \end{tabular}%
+  }
+  \caption{\textbf{Complete per-task breakdown of the 12-task Hupu portal evaluation.} All twelve tasks pass end-to-end through \texttt{rattle-duplex-gateway} on Apple Silicon \texttt{Qwen3-VL-4B-Instruct-4bit}. Tasks hitting warm prefix caches (\texttt{H03}--\texttt{H07}, \texttt{H09}, \texttt{H12}) finish end-to-end in $0.88$--$1.60\text{ s}$ including browser rendering.}
+  \label{tab:hupu-12-breakdown}
+\end{table}
+
+\end{document}

@@ -1,0 +1,23 @@
+-- Viewport `norm1000` Coordinate Clamping & Bounds Safety
+from Prim.Native.Nat use ℕ, ◌*◌, ◌/◌, ◌≤◌
+from native.Bool use leb
+from std.Bool use cond
+
+abbrev pub clamp1000 : ℕ → ℕ
+clamp1000 n = cond (leb n 1000) n 1000
+
+abbrev pub norm_to_px : ℕ → ℕ → ℕ
+norm_to_px n span = (clamp1000 n * span) / 1000
+
+-- Theorem 14 (Clamped Normalized Range): `clamp1000 n` always lies in `[0, 1000]`.
+pub clamp1000_bounded : (n : ℕ) → clamp1000 n ≤ 1000
+clamp1000_bounded n = grind_qf
+
+-- Helper arithmetic bound: if `c ≤ 1000`, then `c * span ≤ 1000 * span`.
+pub scaled_le : (c span : ℕ) → c ≤ 1000 → c * span ≤ span * 1000
+scaled_le c span h = grind
+
+-- Theorem 15 (Viewport Bounds Safety): For every raw input `n` and viewport dimension `span`,
+-- `norm_to_px n span ≤ span`, statically preventing out-of-viewport CDP pointer dispatch.
+pub norm_to_px_in_viewport : (n span : ℕ) → norm_to_px n span ≤ span
+norm_to_px_in_viewport n span = grind

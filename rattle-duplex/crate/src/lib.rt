@@ -1,0 +1,196 @@
+#![targets("x86_64-linux")]
+#![total]
+
+//! Rattle Verified Microkernel for Spatiotemporal Full-Duplex Multimodal Agents.
+//!
+//! Pairs 1-to-1 with:
+//!   - `rattle-duplex/antt/` (machine-checked AnTT metatheory & proofs)
+//!   - `crates/rattle-duplex-gateway/` (native arm64/x86_64 executable Rust gateway)
+
+use core::marker::Model;
+
+ghost {
+    from native.List use get_elem? as item_at;
+};
+
+/// Bitmask constants for the low 4 safety-pinned verbs:
+/// bit 0 = `confirm`, bit 1 = `stop`, bit 2 = `idle`, bit 3 = `release`.
+pub const PINNED_SAFETY_MASK: u64 = 0x0F;
+pub const MAX_NORM_COORD: u32 = 1000;
+pub const MAX_VIEWPORT_SPAN: u32 = 65535;
+
+/// Monotonic causal epoch fence (`S_in(t) || S_out(t)`).
+#[derive(Copy, Clone, Drop)]
+pub struct EpochFence {
+    pub epoch: u64,
+    pub generation: u64,
+    ghost positive_epoch: { 1 ≤ epoch },
+}
+
+impl Model for EpochFence {
+    ghost Value = { specs.EpochModel };
+    ghost EpochFence = { λ epoch generation. specs.mk_epoch epoch generation };
+}
+
+impl EpochFence {
+    pub fn boot() -> EpochFence
+        ensures { result ≡ specs.mk_epoch 1 0 }
+    {
+        EpochFence { epoch: 1, generation: 0 }
+    }
+
+    pub fn is_stale(&self, event_epoch: u64) -> bool
+        ensures { result ≡ ltb event_epoch self.now.epoch }
+    {
+        event_epoch < self.epoch
+    }
+
+    pub fn accepts_motor(&self, event_epoch: u64) -> bool
+        ensures { result ≡ eqb event_epoch self.now.epoch }
+    {
+        event_epoch == self.epoch
+    }
+
+    pub fn preempt_steer(&mut self) -> u64
+        requires { self.old.epoch < 18446744073709551615 }
+        ensures {
+            self.new ≡ specs.mk_epoch (self.old.epoch + 1) self.old.generation
+            × result ≡ self.new.epoch
+            × self.old.epoch < result
+        }
+    {
+        self.epoch += 1;
+        self.epoch
+    }
+
+    pub fn reload_generation(&mut self) -> u64
+        requires { self.old.generation < 18446744073709551615 }
+        ensures {
+            self.new ≡ specs.mk_epoch self.old.epoch (self.old.generation + 1)
+            × result ≡ self.new.generation
+            × self.old.generation < result
+        }
+    {
+        self.generation += 1;
+        self.generation
+    }
+}
+
+/// Viewport coordinate statically guaranteed to lie within `[0, 1000]`.
+#[derive(Copy, Clone, Drop)]
+pub struct Norm1000 {
+    pub value: u32,
+    ghost in_bounds: { value ≤ 1000 },
+}
+
+impl Model for Norm1000 {
+    ghost Value = { ℕ };
+    ghost Norm1000 = { λ value. value };
+}
+
+impl Norm1000 {
+    pub fn clamp(raw: u32) -> Norm1000
+        ensures { result ≡ specs.clamp1000 raw × result ≤ 1000 }
+    {
+        if raw <= MAX_NORM_COORD {
+            Norm1000 { value: raw }
+        } else {
+            Norm1000 { value: MAX_NORM_COORD }
+        }
+    }
+
+    pub fn to_viewport_px(&self, span: u32) -> u32
+        requires { span ≤ 65535 }
+        ensures {
+            result ≡ (self.now * span) / 1000
+            × result ≤ span
+        }
+    {
+        (self.value * span) / 1000
+    }
+}
+
+/// Compact bitset representation of `MaskScope` over up to 64 DSL verbs.
+#[derive(Copy, Clone, Drop)]
+pub struct BitVerbMask {
+    pub restrict_core: bool,
+    pub core_allow_bits: u64,
+    pub deferred_unmask_bits: u64,
+}
+
+impl BitVerbMask {
+    pub fn neutral(standard_bits: u64) -> BitVerbMask {
+        BitVerbMask {
+            restrict_core: false,
+            core_allow_bits: standard_bits | PINNED_SAFETY_MASK,
+            deferred_unmask_bits: 0,
+        }
+    }
+
+    /// Computes active verb bitset while guaranteeing all 4 pinned safety verbs stay enabled.
+    pub fn active_verbs(&self, standard_bits: u64) -> u64
+        ensures { bit_and result types.PINNED_SAFETY_MASK ≡ types.PINNED_SAFETY_MASK }
+    {
+        let candidate = standard_bits | self.deferred_unmask_bits;
+        let gated = if self.restrict_core {
+            candidate & self.core_allow_bits
+        } else {
+            candidate
+        };
+        gated | PINNED_SAFETY_MASK
+    }
+
+    pub fn compose(&self, other: &BitVerbMask) -> BitVerbMask {
+        let gate_self = if self.restrict_core { self.core_allow_bits } else { u64::MAX };
+        let gate_other = if other.restrict_core { other.core_allow_bits } else { u64::MAX };
+        BitVerbMask {
+            restrict_core: self.restrict_core || other.restrict_core,
+            core_allow_bits: gate_self & gate_other,
+            deferred_unmask_bits: self.deferred_unmask_bits | other.deferred_unmask_bits,
+        }
+    }
+}
+
+/// Plane A synchronous interception reply.
+#[derive(Copy, Clone, Drop)]
+pub enum ValveReply {
+    Pass,
+    Suppress,
+    RewriteConfirm { timeout_ms: u32, x: u32, y: u32 },
+    Fault,
+}
+
+#[derive(Copy, Clone, Drop)]
+pub enum ValveOutcome {
+    AllowOriginal,
+    RewrittenConfirm { timeout_ms: u32, x: u32, y: u32 },
+    BlockedFailClosed,
+}
+
+pub fn apply_single_valve(reply: ValveReply) -> ValveOutcome
+    ensures { specs.fail_closed_ok reply result }
+{
+    match reply {
+        ValveReply::Pass => ValveOutcome::AllowOriginal,
+        ValveReply::Suppress => ValveOutcome::BlockedFailClosed,
+        ValveReply::RewriteConfirm { timeout_ms, x, y } => {
+            ValveOutcome::RewrittenConfirm { timeout_ms, x, y }
+        }
+        ValveReply::Fault => ValveOutcome::BlockedFailClosed,
+    }
+}
+
+/// Zero-regex O(1)-per-byte newline finder for streaming Skydive DSL frames.
+pub fn find_newline_index(buf: &[u8]) -> Option<usize>
+    ensures hit { (i : ℕ) → result ≡ Some i → item_at buf.now i ≡ Some 10 }
+    ensures miss { result ≡ None → (i : ℕ) → item_at buf.now i ≢ Some 10 }
+{
+    let mut i = 0;
+    while i < buf.len() {
+        if buf[i] == b'\n' {
+            return Some(i);
+        }
+        i += 1;
+    }
+    None
+}

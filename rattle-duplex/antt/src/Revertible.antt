@@ -1,0 +1,91 @@
+-- Continuous-Stream Revertible Extension Calculus (Stream Generalization of Cordis ∂Γ = Γ × (Γ → Γ))
+from Prim.Native.Nat use suc, ℕ, ◌<◌
+from std.List use List, [], ◌∷◌
+from std.Path use ap, refl, ◌∙◌, ◌≡◌
+
+-- A revertible transformation over kernel state Γ carries its forward mutation `apply`,
+-- its backward rollback `revert`, and a proof witness `lawful` that `revert ∘ apply = id`.
+pub record Patch {ℓ} (Γ : Type ℓ) : Type ℓ where
+  pub apply : Γ → Γ
+  pub revert : Γ → Γ
+  pub lawful : (γ : Γ) → revert (apply γ) ≡ γ
+
+-- Runtime accumulator tracks current kernel state, LIFO undo stack, and monotonic reload generation.
+pub record Runtime {ℓ} (Γ : Type ℓ) : Type ℓ where
+  pub state : Γ
+  pub undo_stack : List (Γ → Γ)
+  pub generation : ℕ
+
+abbrev pub boot {ℓ} : {Γ : Type ℓ} → Γ → Runtime Γ
+boot γ₀ = record {
+  state = γ₀;
+  undo_stack = [];
+  generation = 0;
+}
+
+-- `track`: apply forward transformation and push `revert` onto the LIFO undo stack.
+abbrev pub mount_patch {ℓ} : {Γ : Type ℓ} → Patch Γ → Runtime Γ → Runtime Γ
+mount_patch p rt = record rt {
+  state = p.apply rt.state;
+  undo_stack = p.revert ∷ rt.undo_stack;
+}
+
+-- Mount a list of extension patches sequentially from left to right.
+abbrev pub mount_all {ℓ} : {Γ : Type ℓ} → List (Patch Γ) → Runtime Γ → Runtime Γ
+mount_all [] rt = rt
+mount_all (p ∷ ps) rt = mount_all ps (mount_patch p rt)
+
+-- Unwind LIFO undo stack in reverse mount order.
+abbrev pub unwind_stack {ℓ} : {Γ : Type ℓ} → List (Γ → Γ) → Γ → Γ
+unwind_stack [] γ = γ
+unwind_stack (u ∷ us) γ = unwind_stack us (u γ)
+
+-- Hot-reload recovery (`/reload`): unwind all mounted extension effects and advance `generation`.
+abbrev pub reload_recover {ℓ} : {Γ : Type ℓ} → Runtime Γ → Runtime Γ
+reload_recover rt = record {
+  state = unwind_stack rt.undo_stack rt.state;
+  undo_stack = [];
+  generation = suc rt.generation;
+}
+
+-- Key inductive lemma: mounting `ps` on top of an arbitrary existing runtime `(γ, us, gen)` and
+-- unwinding the resulting LIFO stack reduces to unwinding `us` on `γ`!
+pub unwind_mount_all {ℓ} :
+    {Γ : Type ℓ} (ps : List (Patch Γ)) (γ : Γ) (us : List (Γ → Γ)) (gen : ℕ)
+    → unwind_stack (mount_all ps (record { state = γ; undo_stack = us; generation = gen })).undo_stack
+        (mount_all ps (record { state = γ; undo_stack = us; generation = gen })).state
+      ≡ unwind_stack us γ
+unwind_mount_all [] γ us gen = refl
+unwind_mount_all (p ∷ ps) γ us gen =
+    unwind_mount_all ps (p.apply γ) (p.revert ∷ us) gen
+    ∙ ap (unwind_stack us) (p.lawful γ)
+
+-- Structural lemma: mounting patches preserves `generation` until `reload_recover` runs.
+pub mount_all_gen {ℓ} :
+    {Γ : Type ℓ} (ps : List (Patch Γ)) (rt : Runtime Γ)
+    → (mount_all ps rt).generation ≡ rt.generation
+mount_all_gen [] rt = refl
+mount_all_gen (p ∷ ps) rt = mount_all_gen ps (mount_patch p rt)
+
+-- Theorem 12 (Exact LIFO Hot-Reload Recovery): For any finite sequence of lawful plugins `ps`,
+-- mounting all of `ps` onto `boot γ₀` and executing `reload_recover` restores `γ₀` exactly,
+-- empties the undo stack, and increments `generation` to `1`.
+pub lifo_chain_recovery {ℓ} :
+    {Γ : Type ℓ} (ps : List (Patch Γ)) (γ₀ : Γ)
+    → reload_recover (mount_all ps (boot γ₀))
+      ≡ record { state = γ₀; undo_stack = []; generation = 1 }
+lifo_chain_recovery ps γ₀ =
+    ap (λ g. record {
+          state = unwind_stack (mount_all ps (boot γ₀)).undo_stack (mount_all ps (boot γ₀)).state;
+          undo_stack = [];
+          generation = suc g;
+        })
+      (mount_all_gen ps (boot γ₀))
+    ∙ ap (λ s. record { state = s; undo_stack = []; generation = 1 })
+        (unwind_mount_all ps γ₀ [] 0)
+
+-- Theorem 13 (Generation Monotonicity Across Reloads): Every `/reload` cycle strictly increases
+-- `generation`, invalidating stale closures captured by disposed plugin instances.
+pub reload_generation_monotonic {ℓ} :
+    {Γ : Type ℓ} (rt : Runtime Γ) → rt.generation < (reload_recover rt).generation
+reload_generation_monotonic rt = omega

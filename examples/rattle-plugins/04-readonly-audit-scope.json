@@ -1,0 +1,30 @@
+{
+  "id": "readonly-audit-scope",
+  "description": "Demonstrates scoped VerbMask restriction (`restrict_core: true`): disables DOM-mutating verbs (`click`, `text`, `press`) on read-only audit pages while preserving all visual annotations and `PINNED_SAFETY_MASK` (`confirm`, `stop`, `idle`, `release`).",
+  "url_glob": "*readonly-audit.local*",
+  "verb_mask": {
+    "restrict_core": true,
+    "allow_only": [
+      "scroll",
+      "move",
+      "box",
+      "platter",
+      "bg",
+      "circle",
+      "line",
+      "label",
+      "clear",
+      "say",
+      "vfs.write"
+    ],
+    "unmask_deferred": []
+  },
+  "custom_verbs": [],
+  "prompt_rules": [
+    "Read-only audit mode active: annotate and scroll only; never mutate forms or trigger navigation."
+  ],
+  "action_guards": [],
+  "commands": {
+    "/audit-mode": "Inspect read-only VerbMask lattice state"
+  }
+}

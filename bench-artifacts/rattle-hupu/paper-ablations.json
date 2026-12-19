@@ -1,0 +1,167 @@
+{
+  "tokenizer_model": "mlx-community/Qwen3-VL-4B-Instruct-4bit",
+  "total_actions": 18,
+  "total_openai_tokens": 1168,
+  "total_anthropic_tokens": 1050,
+  "total_dsl_tokens": 241,
+  "mean_openai_tokens_per_action": 64.89,
+  "mean_anthropic_tokens_per_action": 58.33,
+  "mean_dsl_tokens_per_action": 13.39,
+  "token_reduction_vs_openai_pct": 79.37,
+  "token_reduction_vs_anthropic_pct": 77.05,
+  "per_step_tokens": [
+    {
+      "step": "H01",
+      "dsl": "click 214,18",
+      "openai_tokens": 57,
+      "anthropic_tokens": 52,
+      "dsl_tokens": 9,
+      "reduction_vs_openai_pct": 84.2
+    },
+    {
+      "step": "H02",
+      "dsl": "drag 540,180 180,180",
+      "openai_tokens": 73,
+      "anthropic_tokens": 68,
+      "dsl_tokens": 18,
+      "reduction_vs_openai_pct": 75.3
+    },
+    {
+      "step": "H03",
+      "dsl": "move 168,388",
+      "openai_tokens": 58,
+      "anthropic_tokens": 53,
+      "dsl_tokens": 10,
+      "reduction_vs_openai_pct": 82.8
+    },
+    {
+      "step": "H04a",
+      "dsl": "box 88,242,640,302 #38bdf8",
+      "openai_tokens": 80,
+      "anthropic_tokens": 72,
+      "dsl_tokens": 23,
+      "reduction_vs_openai_pct": 71.2
+    },
+    {
+      "step": "H04b",
+      "dsl": "label 640,242 #38bdf8 : 今日焦点",
+      "openai_tokens": 78,
+      "anthropic_tokens": 70,
+      "dsl_tokens": 20,
+      "reduction_vs_openai_pct": 74.4
+    },
+    {
+      "step": "H05",
+      "dsl": "bg 88,388 640,388 #facc15",
+      "openai_tokens": 82,
+      "anthropic_tokens": 74,
+      "dsl_tokens": 22,
+      "reduction_vs_openai_pct": 73.2
+    },
+    {
+      "step": "H06",
+      "dsl": "circle 168,466,35 #f43f5e",
+      "openai_tokens": 78,
+      "anthropic_tokens": 70,
+      "dsl_tokens": 20,
+      "reduction_vs_openai_pct": 74.4
+    },
+    {
+      "step": "H07",
+      "dsl": "clear",
+      "openai_tokens": 46,
+      "anthropic_tokens": 39,
+      "dsl_tokens": 2,
+      "reduction_vs_openai_pct": 95.7
+    },
+    {
+      "step": "H08a",
+      "dsl": "scroll down 520",
+      "openai_tokens": 59,
+      "anthropic_tokens": 53,
+      "dsl_tokens": 7,
+      "reduction_vs_openai_pct": 88.1
+    },
+    {
+      "step": "H08b",
+      "dsl": "scroll up 520",
+      "openai_tokens": 59,
+      "anthropic_tokens": 53,
+      "dsl_tokens": 7,
+      "reduction_vs_openai_pct": 88.1
+    },
+    {
+      "step": "H09a",
+      "dsl": "click 899,39",
+      "openai_tokens": 58,
+      "anthropic_tokens": 53,
+      "dsl_tokens": 9,
+      "reduction_vs_openai_pct": 84.5
+    },
+    {
+      "step": "H09b",
+      "dsl": "text 库里",
+      "openai_tokens": 52,
+      "anthropic_tokens": 45,
+      "dsl_tokens": 5,
+      "reduction_vs_openai_pct": 90.4
+    },
+    {
+      "step": "H09c",
+      "dsl": "press Enter",
+      "openai_tokens": 52,
+      "anthropic_tokens": 45,
+      "dsl_tokens": 3,
+      "reduction_vs_openai_pct": 94.2
+    },
+    {
+      "step": "H10a",
+      "dsl": "click 168,310",
+      "openai_tokens": 59,
+      "anthropic_tokens": 54,
+      "dsl_tokens": 10,
+      "reduction_vs_openai_pct": 83.1
+    },
+    {
+      "step": "H10b",
+      "dsl": "back",
+      "openai_tokens": 47,
+      "anthropic_tokens": 40,
+      "dsl_tokens": 2,
+      "reduction_vs_openai_pct": 95.7
+    },
+    {
+      "step": "H11a",
+      "dsl": "say : 第一条帖子标题为搜索结果库里今日三分12中8砍下38分集锦",
+      "openai_tokens": 72,
+      "anthropic_tokens": 65,
+      "dsl_tokens": 24,
+      "reduction_vs_openai_pct": 66.7
+    },
+    {
+      "step": "H11b",
+      "dsl": "vfs.write v1/notes.md : 库里今日三分12中8砍下38分集锦",
+      "openai_tokens": 76,
+      "anthropic_tokens": 69,
+      "dsl_tokens": 25,
+      "reduction_vs_openai_pct": 67.1
+    },
+    {
+      "step": "H12",
+      "dsl": "confirm 5000 792,246 : 清空全部收藏不可逆请确认",
+      "openai_tokens": 82,
+      "anthropic_tokens": 75,
+      "dsl_tokens": 25,
+      "reduction_vs_openai_pct": 69.5
+    }
+  ],
+  "parser_and_valve_microbench": {
+    "rust_parser_lines_per_sec": 5141230.0,
+    "rust_parser_ns_per_line": 194.51,
+    "ts_parser_lines_per_sec": 808288,
+    "ts_parser_ns_per_line": 1237.18,
+    "ts_inproc_valve_ns_per_action": 104076.22,
+    "rust_inproc_declarative_valve_ns": 10654.47,
+    "rust_crossproc_ndjson_worker_valve_ns": 102240.51
+  }
+}

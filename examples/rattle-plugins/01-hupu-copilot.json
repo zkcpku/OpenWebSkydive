@@ -1,0 +1,40 @@
+{
+  "id": "hupu-portal-copilot",
+  "description": "URL-reactive Hupu sports & esports co-browsing plugin with custom streaming digest & spotlight verbs",
+  "url_glob": "*hupu*|*127.0.0.1*",
+  "verb_mask": {
+    "restrict_core": false,
+    "allow_only": [],
+    "unmask_deferred": ["digest", "spotlight"]
+  },
+  "custom_verbs": [
+    {
+      "verb": "digest",
+      "syntax": "digest X1,Y1,X2,Y2 : <short headline digest>",
+      "description": "Frame a Hupu post card in orange Liquid Glass and append its headline digest to hupu/digest.md",
+      "expand_lines": [
+        "box {bbox} #f97316",
+        "label {x2},{y1} #f97316 : {note}",
+        "vfs.write hupu/digest.md : {note}"
+      ],
+      "vfs_record_path": "hupu/digest.md"
+    },
+    {
+      "verb": "spotlight",
+      "syntax": "spotlight CX,CY : <player or match callout>",
+      "description": "Draw a crimson highlight ring and floating callout badge on a key match or score",
+      "expand_lines": [
+        "circle {cx},{cy},36 #ef4444",
+        "label {cx},{cy} #ef4444 : {note}"
+      ],
+      "vfs_record_path": null
+    }
+  ],
+  "prompt_rules": [
+    "When asked to extract/archive a Hupu post card into the sports digest ('摘录热帖简报' / '收录进虎扑简报'), output ONLY: digest X1,Y1,X2,Y2 : <concise title> using the post's exact rect=X1,Y1,X2,Y2."
+  ],
+  "action_guards": [],
+  "commands": {
+    "/hupu-digest": "Show archived Hupu post digests from VFS hupu/digest.md"
+  }
+}

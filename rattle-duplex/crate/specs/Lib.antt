@@ -1,0 +1,25 @@
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, None, Option, Some, bit_and, bit_or, cond, eqb, false, leb, ltb, refl, true, ℕ, ⊤, ◌*◌,
+    ◌+◌, ◌/◌, ◌<◌, ◌≡◌, ◌≢◌, ◌≤◌
+from Rattle.duplex_kernel.types use
+    AllowOriginal, BlockedFailClosed, Fault, Pass, RewrittenConfirm, RewriteConfirm, Suppress,
+    ValveOutcome, ValveReply
+
+pub record EpochModel : Type 0 where
+  pub epoch : ℕ
+  pub generation : ℕ
+
+abbrev pub mk_epoch : ℕ → ℕ → EpochModel
+mk_epoch e g = record { epoch = e; generation = g }
+
+abbrev pub clamp1000 : ℕ → ℕ
+clamp1000 raw = cond (leb raw 1000) raw 1000
+
+abbrev pub fail_closed_ok : ValveReply → ValveOutcome → Type 0
+fail_closed_ok Pass AllowOriginal = ⊤
+fail_closed_ok Suppress BlockedFailClosed = ⊤
+fail_closed_ok (RewriteConfirm m x y) (RewrittenConfirm m2 x2 y2) =
+    (m ≡ m2) × (x ≡ x2) × (y ≡ y2)
+fail_closed_ok Fault BlockedFailClosed = ⊤
+fail_closed_ok _ _ = (0 ≡ 1)

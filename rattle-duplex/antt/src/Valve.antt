@@ -1,0 +1,67 @@
+-- Plane A Non-Blocking Synchronous Valve & Fail-Closed Action Rewrite
+from Prim.Native.Nat use ℕ
+from native.Bool use eqb
+from std.Bool use Bool, false, ◌&&◌
+from std.List use List, [], ◌∷◌
+from std.Path use refl, ◌≡◌
+from duplex_theory.Epoch use Action, Click, Confirm
+
+pub data HandlerReply : Type 0 where
+  Pass : HandlerReply
+  Suppress : HandlerReply
+  Rewrite : Action → HandlerReply
+  HandlerFault : HandlerReply
+
+pub data ValveVerdict : Type 0 where
+  Dispatch : Action → ValveVerdict
+  Blocked : ValveVerdict
+  FaultClosed : ValveVerdict
+
+-- Evaluate a chain of Plane A `before_action` handlers synchronously.
+-- Any `Suppress` blocks; any `HandlerFault` (timeout / thrown error) fails closed (`FaultClosed`);
+-- `Rewrite next_act` threads the rewritten action through remaining guards so downstream guards
+-- also inspect the rewritten command!
+abbrev pub eval_valve : List (Action → HandlerReply) → Action → ValveVerdict
+eval_valve [] act = Dispatch act
+eval_valve (h ∷ hs) act =
+    elim (h act) [
+      | Pass ↦ eval_valve hs act
+      | Suppress ↦ Blocked
+      | Rewrite next_act ↦ eval_valve hs next_act
+      | HandlerFault ↦ FaultClosed
+    ]
+
+abbrev pub action_eqb : Action → Action → Bool
+action_eqb (Click x1 y1) (Click x2 y2) = eqb x1 x2 && eqb y1 y2
+action_eqb (Confirm m1 x1 y1) (Confirm m2 x2 y2) = eqb m1 m2 && (eqb x1 x2 && eqb y1 y2)
+action_eqb _ _ = false
+
+abbrev pub dispatches_exact : ValveVerdict → Action → Bool
+dispatches_exact (Dispatch a) target = action_eqb a target
+dispatches_exact Blocked _ = false
+dispatches_exact FaultClosed _ = false
+
+-- Theorem 10 (Fail-Closed Fault Isolation): An exception or budget timeout (`HandlerFault`) at the
+-- head of the Plane A chain immediately halts actuation (`FaultClosed`), never dispatching the action.
+pub fault_fails_closed :
+    (hs : List (Action → HandlerReply)) (act : Action)
+    → eval_valve ((λ _. HandlerFault) ∷ hs) act ≡ FaultClosed
+fault_fails_closed hs act = refl
+
+pub fault_never_dispatches :
+    (hs : List (Action → HandlerReply)) (act : Action)
+    → dispatches_exact (eval_valve ((λ _. HandlerFault) ∷ hs) act) act ≡ false
+fault_never_dispatches hs act = refl
+
+-- Theorem 11 (Destructive Click -> Confirm Rewrite Soundness): Rewriting a `Click x y` into a
+-- `Confirm ms x y` countdown ring guarantees that `Click x y` is not dispatched when remaining
+-- guards are passive (`Pass`).
+pub confirm_rewrite_replaces_click :
+    (ms x y : ℕ)
+    → eval_valve [ (λ _. Rewrite (Confirm ms x y)) ] (Click x y) ≡ Dispatch (Confirm ms x y)
+confirm_rewrite_replaces_click ms x y = refl
+
+pub confirm_rewrite_blocks_raw_click :
+    (ms x y : ℕ)
+    → dispatches_exact (eval_valve [ (λ _. Rewrite (Confirm ms x y)) ] (Click x y)) (Click x y) ≡ false
+confirm_rewrite_blocks_raw_click ms x y = refl

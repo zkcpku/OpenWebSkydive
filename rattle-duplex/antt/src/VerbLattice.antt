@@ -1,0 +1,109 @@
+-- Composable Scoped VerbMask Lattice & Pinned-Safety Invariant
+from Prim.Native.Nat use ℕ
+from std.Bool use Bool, cond, false, true, ◌&&◌, ◌||◌
+from std.List use List, [], ◌∷◌
+from std.Path use refl, ◌≡◌
+
+-- Verb taxonomy:
+--   PinnedSafety id : `confirm`, `stop`, `idle`, `release` (cannot be masked out)
+--   StandardCore id : `click`, `move`, `scroll`, `text`, `say`, `box`, ...
+--   DeferredVerb id : domain-specific verbs (`digest`, `pin`, `audit`, ...) hidden by default
+pub data Verb : Type 0 where
+  PinnedSafety : ℕ → Verb
+  StandardCore : ℕ → Verb
+  DeferredVerb : ℕ → Verb
+
+abbrev pub is_pinned : Verb → Bool
+is_pinned (PinnedSafety _) = true
+is_pinned (StandardCore _) = false
+is_pinned (DeferredVerb _) = false
+
+abbrev pub is_deferred : Verb → Bool
+is_deferred (PinnedSafety _) = false
+is_deferred (StandardCore _) = false
+is_deferred (DeferredVerb _) = true
+
+-- Predicate-valued scoped mask contributed by a single plugin/extension:
+--   restrict_core : whether this plugin restricts core/deferred verbs via `core_allow`
+--   core_allow    : allowed verb IDs when `restrict_core ≡ true`
+--   unmask_def    : deferred verb IDs explicitly activated by this plugin
+pub record MaskScope : Type 0 where
+  pub restrict_core : Bool
+  pub core_allow : ℕ → Bool
+  pub unmask_def : ℕ → Bool
+
+abbrev pub neutral_scope : MaskScope
+neutral_scope = record {
+  restrict_core = false;
+  core_allow = λ _. true;
+  unmask_def = λ _. false;
+}
+
+abbrev pub scope_gate : MaskScope → ℕ → Bool
+scope_gate m id = cond m.restrict_core (m.core_allow id) true
+
+-- Compose two plugin scopes: restrictions intersect (`&&`), deferred unmasks union (`||`).
+abbrev pub compose_scope : MaskScope → MaskScope → MaskScope
+compose_scope a b = record {
+  restrict_core = a.restrict_core || b.restrict_core;
+  core_allow = λ id. scope_gate a id && scope_gate b id;
+  unmask_def = λ id. a.unmask_def id || b.unmask_def id;
+}
+
+abbrev pub fold_scopes : List MaskScope → MaskScope
+fold_scopes [] = neutral_scope
+fold_scopes (m ∷ ms) = compose_scope m (fold_scopes ms)
+
+-- Effective verb visibility under a composed scope:
+--   activeVerbs = Pinned ∪ (AllowGate ∩ (Standard ∪ UnmaskedDeferred))
+abbrev pub allows_verb : MaskScope → Verb → Bool
+allows_verb _ (PinnedSafety _) = true
+allows_verb m (StandardCore id) = scope_gate m id
+allows_verb m (DeferredVerb id) = scope_gate m id && m.unmask_def id
+
+-- Theorem 6 (Pinned-Safety Invariant): No single plugin or arbitrary list of composed plugins
+-- can ever disable a PinnedSafety verb (`confirm`, `stop`, `idle`, `release`), even if a buggy
+-- or adversarial plugin sets `restrict_core = true` and `core_allow = λ _. false`.
+pub pinned_always_allowed :
+    (ms : List MaskScope) (id : ℕ)
+    → allows_verb (fold_scopes ms) (PinnedSafety id) ≡ true
+pinned_always_allowed ms id = refl
+
+pub pinned_survives_total_lockdown :
+    (id : ℕ)
+    → allows_verb
+        (record { restrict_core = true; core_allow = λ _. false; unmask_def = λ _. false })
+        (PinnedSafety id)
+      ≡ true
+pinned_survives_total_lockdown id = refl
+
+-- Theorem 7 (Zero-Pollution Deferred Default): Under the neutral scope (no plugin unmasking),
+-- every deferred verb is inactive and omitted from prompt/parser dispatch.
+pub deferred_hidden_by_default :
+    (id : ℕ) → allows_verb neutral_scope (DeferredVerb id) ≡ false
+deferred_hidden_by_default id = refl
+
+-- Helper lemma: gate of `compose_scope a b` equals conjunction of individual gates.
+pub compose_gate_law :
+    (a b : MaskScope) (id : ℕ)
+    → scope_gate (compose_scope a b) id ≡ (scope_gate a id && scope_gate b id)
+compose_gate_law a b id = grind_qf
+
+-- Theorem 8 (Associativity of Composed Verb Scopes): Multi-plugin mask composition is associative
+-- at every verb class, ensuring deterministic behavior across module load trees.
+pub compose_allows_assoc :
+    (a b c : MaskScope) (v : Verb)
+    → allows_verb (compose_scope (compose_scope a b) c) v
+      ≡ allows_verb (compose_scope a (compose_scope b c)) v
+compose_allows_assoc a b c (PinnedSafety id) = refl
+compose_allows_assoc a b c (StandardCore id) = grind_qf
+compose_allows_assoc a b c (DeferredVerb id) = grind_qf
+
+-- Theorem 9 (Commutativity of Composed Verb Scopes): Load order between two independent plugins
+-- does not alter the effective active verb set!
+pub compose_allows_comm :
+    (a b : MaskScope) (v : Verb)
+    → allows_verb (compose_scope a b) v ≡ allows_verb (compose_scope b a) v
+compose_allows_comm a b (PinnedSafety id) = refl
+compose_allows_comm a b (StandardCore id) = grind_qf
+compose_allows_comm a b (DeferredVerb id) = grind_qf

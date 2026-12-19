@@ -1,0 +1,9 @@
+-- Spatiotemporal Full-Duplex Stream Harness: Formal Metatheory in AnTT
+-- Machine-checked companion to `rattle-duplex/crate` (.rt) and `crates/rattle-duplex-gateway`.
+
+pub mod Epoch
+pub mod VerbLattice
+pub mod Valve
+pub mod Revertible
+pub mod Coords
+pub mod ContextProjection
