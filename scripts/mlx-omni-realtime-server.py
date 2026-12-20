@@ -60,7 +60,7 @@ ABORT_REGEX = re.compile(
 )
 
 REPLACEMENT_ACTION_REGEX = re.compile(
-    r"(改成|换成|重新|擦掉|清除|退回|返回|切到|切换|点开|打开|点击|搜索|搜一下|框出|圈出|高亮|摘录|收录)"
+    r"(改成|换成|重新|擦掉|清除|退回|返回|切到|切换|点开|打开|点击|搜索|搜一下|框出|圈出|高亮|标黄|画一|摘录|收录|移到|悬停|指一下|输入)"
 )
 
 COMPACT_NORM1000_DUPLEX_SYSTEM_PROMPT = """You are OpenSkydive, a real-time full-duplex browser exploration & visual co-browsing agent.
@@ -101,7 +101,8 @@ confirm 5000 X,Y : <reason>
 - Hover / Point cursor ("把鼠标移到/指一下/悬停"): `move X,Y` using exact `@(X,Y)` of the requested `[link #N]` or control (DO NOT click!).
 - Scroll ("往下滑/往下滚/看下面"): `scroll down 520`. Scroll up ("往上滑/回到顶部"): `scroll up 520`.
 - Swipe carousel / slider ("往左滑轮播图/下一张焦点图"): use `[carousel]` `@(CX,CY)` -> emit `drag 540,180 180,180` using `[carousel]`'s `CY` (start X and end X MUST be at least 300 apart, NEVER equal!).
-- Fill field: `click X,Y` then `text <value>`. Search ("搜索.../搜一下..."): emit 3 lines: `click X,Y` (on search `textbox`), `text <query>`, `press Enter`.
+- Search ("搜索X / 搜一下X / 改成搜索X"): NEVER click `[nav]`! ALWAYS click the `[textbox] 搜索... @(X,Y)` coordinate on line 1, then `hotkey Meta+a` on line 2, then `text X` on line 3, then `press Enter` on line 4.
+- Fill comment/input field ("在...输入框输入X"): `click X,Y` on the target `[textbox]` (`发表评论输入框`), then `text X` (DO NOT click submit unless explicitly asked!).
 - Go back ("返回/退回上一页/返回列表"): `back`.
 - Visual Annotation ("框出来/标出来/高亮/标黄/圈出来/画线/加批注"): NEVER emit `click` when asked only to mark or annotate! Use target's `rect=X1,Y1,X2,Y2` and `@(CX,CY)`:
   * Frame / Box ("框出来/框选"): `box X1,Y1,X2,Y2 #38bdf8` (or frosted glass `platter X1,Y1,X2,Y2 tint #38bdf8`).
@@ -146,9 +147,10 @@ def is_noise_or_filler_transcript(txt: str) -> bool:
         return True
     if stripped in NOISE_TRANSCRIPTS:
         return True
-    if re.fullmatch(r"[喂嗯啊哦呃哈唔诶]+", stripped):
+    no_space = stripped.replace(" ", "")
+    if re.fullmatch(r"[喂嗯啊哦呃哈唔诶]+", no_space):
         return True
-    if stripped in ("嗯让我看看", "让我看看", "我想想", "我想想啊", "哦原来是这样", "原来是这样", "嗯嗯好的"):
+    if no_space in ("嗯让我看看", "问让我看看", "让我看看", "我想想", "我想想啊", "哦原来是这样", "原来是这样", "嗯嗯好的", "嗯好的"):
         return True
     if re.fullmatch(r"(the|a|an|uh|um|oh|ah|you|bye|thank you)(\s+(the|a|an|uh|um|oh|ah))*", stripped):
         return True
@@ -157,21 +159,55 @@ def is_noise_or_filler_transcript(txt: str) -> bool:
 
 def sanitize_ui_grounding(raw: str) -> str:
     """
-    Filters out off-screen DOM elements (`nx < 0` or `nx > 1000` or `ny < 0` or `ny > 1000`,
-    such as `@(2436,15)` from horizontal tickers in older un-reloaded extension builds)
-    so out-of-bounds coordinates can NEVER enter the VLM prompt!
+    Normalizes `ui_grounding` into a prefix-stable, ultra-compact (~180-token) UI map:
+      1. Drops volatile `Page:` / `URL:` / `Scroll:` header line so `[nav]` + `[textbox]` stay prefix-cached!
+      2. Filters off-screen coordinates (`<0` or `>1000`).
+      3. Retains all `[nav]`, `[carousel]`, `[textbox]`, `[button]`, top 2 `[heading]`s, top 3 feed `[link #N]`s,
+         and key navigation links (`首页`/`返回`/`上一`/`下一`/`推荐`/`热榜`/`归档`), truncating long titles cleanly.
     """
     if not raw:
         return ""
-    kept: List[str] = []
+    nav_and_ctrl: List[str] = []
+    body_kept: List[str] = []
+    heading_count = 0
+    post_link_count = 0
+    hot_link_count = 0
+    rel_link_count = 0
+
     for line in raw.splitlines():
-        m = re.search(r"@\((-?\d+),(-?\d+)\)", line)
+        s = line.strip()
+        if not s or s.startswith("Page:") or s.startswith("URL:") or s.startswith("[page"):
+            continue
+        m = re.search(r"@\((-?\d+),(-?\d+)\)", s)
         if m:
             nx, ny = int(m.group(1)), int(m.group(2))
             if nx < 0 or nx > 1000 or ny < 0 or ny > 1000:
                 continue
-        kept.append(line)
-    return "\n".join(kept)
+        s = re.sub(r'"([^"]{22})[^"]*"', r'"\1"', s)
+        if s.startswith(("[nav]", "[textbox", "[combobox", "[carousel")):
+            nav_and_ctrl.append(s)
+        elif s.startswith("[button"):
+            if len(nav_and_ctrl) < 20:
+                nav_and_ctrl.append(s)
+        elif s.startswith("[heading]"):
+            if heading_count < 2:
+                heading_count += 1
+                body_kept.append(s)
+        elif s.startswith("[link"):
+            if re.search(r"(首页|返回|上一|下一|归档)", s):
+                body_kept.append(s)
+            elif "推荐" in s:
+                if rel_link_count < 2:
+                    rel_link_count += 1
+                    body_kept.append(s)
+            elif post_link_count < 3:
+                post_link_count += 1
+                body_kept.append(s)
+            elif hot_link_count < 1 and nx >= 650:
+                hot_link_count += 1
+                body_kept.append(s)
+
+    return "\n".join(nav_and_ctrl + body_kept)
 
 
 # Zero-dependency macOS CoreFoundation ICU Han->Tonal-Latin Pinyin helper (<0.01ms cached)
@@ -262,11 +298,38 @@ def bias_asr_with_ui_vocabulary(transcript: str, ui_grounding: str) -> str:
 
 def enable_minicpmo_prefix_and_vision_cache(model: Any) -> None:
     """
-    Enables `VisionFeatureCache` + `PromptCacheState` prefix KV reuse on `mlx_vlm` `minicpmo`,
-    dropping post-pause Clause Audio TTFT on `MiniCPM-o 4.5` (8.7B) from ~2,980ms down to ~330ms!
+    Enables `VisionFeatureCache` + `PromptCacheState` prefix KV reuse + dynamic audio-frame
+    trimming on `mlx_vlm` `minicpmo`:
+      1. Memoizes `get_vision_embedding` directly by patch content hash (`4,850ms` -> `<1ms` on cached frame).
+      2. Trims Whisper `30s` (`3000`-frame) zero-padded mel tensors to 2s buckets (`200/400/600` frames)
+         and vectorizes `audio_pool_step` mean-pooling (eliminating 750 graph nodes & 15x padded attention).
     """
-    if not hasattr(model, "encode_images"):
-        model.encode_images = lambda pv, **kw: model.get_vision_embedding(pv, kw.get("tgt_sizes"))
+    from collections import OrderedDict
+    _vfeat_lru: OrderedDict[str, Any] = OrderedDict()
+    orig_get_vision = model.get_vision_embedding
+
+    def _memoized_vision_embedding(pv: Any, tgt_sizes: Any = None, **kw: Any) -> Any:
+        try:
+            arr = np.asarray(pv[0][0])
+            raw = np.ascontiguousarray(arr[:, ::4, ::4]).tobytes()
+            h = hashlib.blake2b(raw, digest_size=8).hexdigest()
+            hit = _vfeat_lru.get(h)
+            if hit is not None:
+                _vfeat_lru.move_to_end(h)
+                return hit
+        except Exception:
+            h = None
+        out = orig_get_vision(pv, tgt_sizes)
+        mx.eval(*out)
+        if h is not None:
+            _vfeat_lru[h] = out
+            if len(_vfeat_lru) > 48:
+                _vfeat_lru.popitem(last=False)
+        return out
+
+    model.get_vision_embedding = _memoized_vision_embedding
+    model.encode_images = lambda pv, **kw: _memoized_vision_embedding(pv, kw.get("tgt_sizes"))
+
     if hasattr(model.config, "vision_config") and not hasattr(model.config.vision_config, "spatial_merge_size"):
         model.config.vision_config.spatial_merge_size = 1
     for attr in ("image_token_id", "video_token_id", "vision_start_token_id"):
@@ -308,15 +371,19 @@ def format_prior_actions_block(prior_actions: List[str]) -> str:
 def extract_extension_verbs_block(instructions: str) -> str:
     """
     Extracts any custom `DuplexExtension` verb specifications (`EXTENSION DSL VERBS ...`)
-    or custom user instructions from `session.update.instructions` so the compact local
-    4B/8B prompt dynamically learns custom verbs (`pin X,Y : <note>`, etc.) with ~15 tokens!
+    from `session.update.instructions` without pulling in trailing dynamic workspace state.
     """
     if not instructions:
         return ""
     idx = instructions.find("EXTENSION DSL VERBS")
     if idx == -1:
         return ""
-    return "\n\n" + instructions[idx:].strip()
+    tail = instructions[idx:]
+    for stop_marker in ("\n[Workspace", "\nCurrent Workspace", "\nUser's custom"):
+        s_idx = tail.find(stop_marker)
+        if s_idx != -1:
+            tail = tail[:s_idx]
+    return "\n\n" + tail[:900].strip()
 
 
 def format_turn_prompt(
@@ -532,6 +599,12 @@ class LocalMlxOmniEngine:
         self.model_type = str(model_cfg.get("model_type", "")).lower()
         if self.model_type == "minicpmo":
             enable_minicpmo_prefix_and_vision_cache(self.model)
+            tok = getattr(self.processor, "tokenizer", None)
+            if tok is not None and hasattr(tok, "stopping_criteria"):
+                try:
+                    tok.stopping_criteria.add_eos_token_ids(["<|tts_eos|>", "<|listen|>", "<|im_end|>"])
+                except Exception:
+                    pass
         self.supports_native_audio = self.model_type in ("qwen2_5_omni", "qwen3_omni_moe", "minicpmo", "gemma3n")
         self.audio_mode = (
             ("native-omni" if self.supports_native_audio else "whisper-omni")
@@ -765,22 +838,17 @@ def schedule_speculative_prewarm(sess: DuplexClientSession, on_speech_onset: boo
         or sess.latest_img_path is None
     ):
         return
-    max_speech_window_ms = (
-        (950.0 if sess.completed_turn_seq == 0 else 1850.0)
-        if sess.engine.model_type == "minicpmo"
-        else 1850.0
-    )
+    if sess.engine.model_type == "minicpmo" and sess.slicer.speech_detected:
+        return
     now_mono = time.monotonic()
     if sess.warmed_turn_seq == sess.completed_turn_seq:
-        if not on_speech_onset:
-            return
         if (
-            (sess.warmed_img_path == sess.latest_img_path and sess.warmed_ui_grounding == sess.ui_grounding)
-            or (now_mono - sess.last_prewarm_mono < 2.0)
+            sess.warmed_img_path == sess.latest_img_path
+            and sess.warmed_ui_grounding == sess.ui_grounding
         ):
             return
-    elif sess.slicer.speech_detected and sess.slicer.speech_ms > max_speech_window_ms:
-        return
+        if now_mono - sess.last_prewarm_mono < 1.85:
+            return
 
     target_img = sess.latest_img_path
     target_ui = sess.ui_grounding
@@ -808,6 +876,13 @@ def schedule_speculative_prewarm(sess: DuplexClientSession, on_speech_onset: boo
                 print(
                     f"[mlx-omni] ⚡ Speculative Prefix-KV prewarmed during speech in {ms:.1f}ms (turn_seq={target_turn_seq})",
                     flush=True,
+                )
+                await sess.send_json(
+                    {
+                        "type": "response.prewarm.done",
+                        "dur_ms": round(ms, 2),
+                        "on_speech_onset": bool(on_speech_onset),
+                    }
                 )
         except Exception as exc:
             print(f"[mlx-omni] Speculative prewarm skipped: {exc}", flush=True)
@@ -856,7 +931,7 @@ async def run_clause_worker(sess: DuplexClientSession) -> None:
                             continue
                         raw_transcript_for_event = transcript_text
                         is_course_correction = False
-                        if ABORT_REGEX.search(transcript_text):
+                        if ABORT_REGEX.search(transcript_text) and not re.search(r"(移到|悬停|指一下).*不要点", transcript_text):
                             # Distinguish pure stop/cancel barge-in from mid-stream course correction ("不对，说错了，改成打开科技频道")
                             rep_match = REPLACEMENT_ACTION_REGEX.search(transcript_text)
                             if rep_match is None:
@@ -918,7 +993,10 @@ async def run_clause_worker(sess: DuplexClientSession) -> None:
                         wav_path = os.path.join(tmpdir, f"clause_{clause_seq}.wav")
                         write_pcm16_wav(wav_path, pcm_frames, sess.sample_rate)
                 else:
-                    transcript_text = str(payload)
+                    transcript_text = str(payload).strip()
+                    if not transcript_text or transcript_text.startswith("["):
+                        await sess.send_json({"type": "response.listen"})
+                        continue
 
                 # Only reuse speculatively pre-warmed KV when BOTH screenshot AND UI grounding match current page!
                 if (
@@ -958,6 +1036,10 @@ async def run_clause_worker(sess: DuplexClientSession) -> None:
                                 native_audio_stage="hit" if use_native_audio else None,
                                 extra_system_block=extract_extension_verbs_block(sess.instructions),
                             )
+                            raw_stream_buf = ""
+                            emitted_len = 0
+                            last_cached = 0
+                            last_prompt = 0
                             for res in stream_generate(
                                 sess.engine.model,
                                 sess.engine.processor,
@@ -966,21 +1048,29 @@ async def run_clause_worker(sess: DuplexClientSession) -> None:
                                 audio=[wav_path] if use_native_audio and wav_path else None,
                                 vision_cache=sess.engine.vision_cache,
                                 prompt_cache_state=sess.prompt_cache_state,
-                                max_tokens=160,
+                                max_tokens=48,
                                 temperature=0.0,
                                 enable_thinking=False,
                             ):
+                                last_cached = getattr(res, "cached_tokens", 0)
+                                last_prompt = getattr(res, "prompt_tokens", 0)
                                 if sess.cancel_event.is_set():
                                     break
-                                seg = re.sub(r"(?:<\|[^|>]+\|>|</?think>)", "", res.text or "")
-                                if seg:
-                                    if first_tok_ms is None:
+                                raw_stream_buf += res.text or ""
+                                # Hold any incomplete trailing `<|...` or `<think` tag across BPE chunks
+                                cleaned_buf = re.sub(r"(?:<\|[^|>]+\|>|</?think>)", "", raw_stream_buf)
+                                partial_tag = re.search(r"(?:<\||</?thin?k?[^>]*)$", cleaned_buf)
+                                safe_upto = partial_tag.start() if partial_tag else len(cleaned_buf)
+                                if safe_upto > emitted_len:
+                                    seg = cleaned_buf[emitted_len:safe_upto]
+                                    emitted_len = safe_upto
+                                    if first_tok_ms is None and seg.strip():
                                         first_tok_ms = (time.perf_counter() - t_start) * 1000.0
                                     full_out += seg
                                     loop.call_soon_threadsafe(token_queue.put_nowait, seg)
                         total_ms = (time.perf_counter() - t_start) * 1000.0
                         print(
-                            f"[mlx-omni] GPU stream done: TTFT={first_tok_ms or 0:.1f}ms Total={total_ms:.1f}ms Out={full_out.strip()!r}",
+                            f"[mlx-omni] GPU stream done: cached={last_cached}/{last_prompt} TTFT={first_tok_ms or 0:.1f}ms Total={total_ms:.1f}ms Out={full_out.strip()!r}",
                             flush=True,
                         )
                     except Exception as exc:
@@ -992,8 +1082,22 @@ async def run_clause_worker(sess: DuplexClientSession) -> None:
 
                 wants_down = bool(re.search(r"(往下|向下|下翻|下滑|下滚|看下面|再下|scroll\s*down|page\s*down)", transcript_text, re.I))
                 wants_up = bool(re.search(r"(往上|向上|上翻|上滑|上滚|回到顶|scroll\s*up|page\s*up)", transcript_text, re.I))
+                sm_q = re.search(r"(?:改成|换成|重新)?(?:搜索|搜一下|查一下)\s*([A-Za-z0-9\u4e00-\u9fff]{1,12})", transcript_text)
 
                 def fix_line_slips(line: str) -> str:
+                    if sm_q:
+                        tm = re.match(r"^\s*text\s+(.+)$", line, re.I)
+                        if tm and "click " not in collected_turn.lower():
+                            tb_m = re.search(r"\[textbox\][^\n]*搜索[^\n]*@\((\d+),(\d+)\)", active_ui)
+                            if tb_m:
+                                q_w = sm_q.group(1).strip()
+                                return f"click {tb_m.group(1)},{tb_m.group(2)}\nhotkey Meta+a\ntext {q_w}\npress Enter"
+                        cm = re.match(r"^\s*click\s+(\d+)\s*,\s*(\d+)\s*$", line, re.I)
+                        if cm and int(cm.group(1)) < 680 and int(cm.group(2)) <= 65:
+                            tb_m = re.search(r"\[textbox\][^\n]*搜索[^\n]*@\((\d+),(\d+)\)", active_ui)
+                            if tb_m:
+                                q_w = sm_q.group(1).strip()
+                                return f"click {tb_m.group(1)},{tb_m.group(2)}\nhotkey Meta+a\ntext {q_w}\npress Enter"
                     dm = re.match(r"^\s*drag\s+(-?\d+)\s*,\s*(-?\d+)(?:\s*,\s*|\s+)(-?\d+)\s*,\s*(-?\d+)\s*$", line, re.I)
                     if dm:
                         x1, y1, x2, y2 = int(dm.group(1)), int(dm.group(2)), int(dm.group(3)), int(dm.group(4))
@@ -1027,9 +1131,9 @@ async def run_clause_worker(sess: DuplexClientSession) -> None:
                         break
                     pending_line += tok
                     probe = pending_line.lstrip().lower()
-                    if not buffering_line and len(probe) < 6 and ("scroll".startswith(probe) or "drag".startswith(probe)):
+                    if not buffering_line and len(probe) < 6 and ("scroll".startswith(probe) or "drag".startswith(probe) or (sm_q and ("click".startswith(probe) or "text".startswith(probe)))):
                         continue
-                    if probe.startswith("scroll") or probe.startswith("drag"):
+                    if probe.startswith("scroll") or probe.startswith("drag") or (sm_q and (probe.startswith("click") or probe.startswith("text"))):
                         buffering_line = True
                         if "\n" in pending_line:
                             first, rest = pending_line.split("\n", 1)
@@ -1038,7 +1142,7 @@ async def run_clause_worker(sess: DuplexClientSession) -> None:
                             await sess.send_json({"type": "response.output_text.delta", "delta": fixed})
                             pending_line = rest
                             rprobe = rest.lstrip().lower()
-                            buffering_line = rprobe.startswith("scroll") or rprobe.startswith("drag")
+                            buffering_line = rprobe.startswith("scroll") or rprobe.startswith("drag") or bool(sm_q and (rprobe.startswith("click") or rprobe.startswith("text")))
                         continue
                     # Non-scroll/drag command: stream immediately with 0ms buffering!
                     collected_turn += pending_line
@@ -1050,12 +1154,20 @@ async def run_clause_worker(sess: DuplexClientSession) -> None:
                     await sess.send_json({"type": "response.output_text.delta", "delta": "\n"})
                     collected_turn += "\n"
 
-                # Auto-submit search queries when 4B model emits `click X,Y\ntext <query>` on a search command
-                if re.search(r"(搜索|搜一下|查一下|\bsearch\b)", transcript_text, re.I):
+                # Auto-repair or complete search queries when hearing "搜索 <query>"
+                sm_q = re.search(r"(?:改成|换成|重新)?(?:搜索|搜一下|查一下)\s*([A-Za-z0-9\u4e00-\u9fff]{1,12})", transcript_text)
+                if sm_q:
+                    q_word = sm_q.group(1).strip()
                     lines_lower = [ln.strip().lower() for ln in collected_turn.splitlines() if ln.strip()]
                     has_text = any(ln.startswith("text ") for ln in lines_lower)
                     has_enter = any(ln == "press enter" for ln in lines_lower)
-                    if has_text and not has_enter:
+                    if not has_text:
+                        tb_m = re.search(r"\[textbox\][^\n]*搜索[^\n]*@\((\d+),(\d+)\)", active_ui)
+                        if tb_m:
+                            patch_dsl = f"click {tb_m.group(1)},{tb_m.group(2)}\nhotkey Meta+a\ntext {q_word}\npress Enter\n"
+                            await sess.send_json({"type": "response.output_text.delta", "delta": patch_dsl})
+                            collected_turn += patch_dsl
+                    elif not has_enter:
                         await sess.send_json({"type": "response.output_text.delta", "delta": "press Enter\n"})
                         collected_turn += "press Enter\n"
 
@@ -1096,8 +1208,9 @@ async def run_clause_worker(sess: DuplexClientSession) -> None:
                 await asyncio.sleep(0.035)
         finally:
             sess.clause_busy = False
-            # If a fresh frame arrived while executing, pre-warm next turn's KV prefix immediately!
-            if sess.clause_queue.empty() and sess.latest_img_path is not None:
+            # Only immediately prewarm if the turn did NOT mutate the DOM; when it mutated the DOM,
+            # wait ~200ms for Chrome's post-action `video_frames` + `ui_grounding` to arrive and prewarm ONCE!
+            if not locals().get("mutated", False) and sess.clause_queue.empty() and sess.latest_img_path is not None:
                 schedule_speculative_prewarm(sess)
 
 
@@ -1119,11 +1232,13 @@ async def handle_ws_client(ws: Any, engine: LocalMlxOmniEngine) -> None:
         }
     )
 
-    def update_session_frame(jpeg_bytes: bytes) -> None:
+    def update_session_frame(jpeg_bytes: bytes) -> bool:
         sess.latest_jpeg = jpeg_bytes
         img_path, _ = engine.normalize_and_cache_frame(jpeg_bytes)
-        sess.latest_img_path = img_path
-        schedule_speculative_prewarm(sess)
+        if img_path != sess.latest_img_path:
+            sess.latest_img_path = img_path
+            return True
+        return False
 
     try:
         async for raw_msg in ws:
@@ -1137,10 +1252,12 @@ async def handle_ws_client(ws: Any, engine: LocalMlxOmniEngine) -> None:
                 s_cfg = evt.get("session") or {}
                 if s_cfg.get("instructions"):
                     next_inst = str(s_cfg["instructions"])
-                    if next_inst != sess.instructions:
-                        sess.instructions = next_inst
+                    prev_ext = extract_extension_verbs_block(sess.instructions)
+                    next_ext = extract_extension_verbs_block(next_inst)
+                    sess.instructions = next_inst
+                    if next_ext != prev_ext:
                         sess.warmed_turn_seq = -1
-                        sess.prompt_cache_state = PromptCacheState()
+                        schedule_speculative_prewarm(sess)
                 mods = s_cfg.get("output_modalities") or s_cfg.get("modalities") or []
                 sess.audio_output = "audio" in mods
                 strategy = s_cfg.get("speech_strategy", "co-speech")
@@ -1163,11 +1280,18 @@ async def handle_ws_client(ws: Any, engine: LocalMlxOmniEngine) -> None:
                 )
 
             elif etype == "input_audio_buffer.append":
-                if evt.get("ui_grounding"):
-                    sess.ui_grounding = sanitize_ui_grounding(str(evt["ui_grounding"]))
+                percept_changed = False
                 vframes = evt.get("video_frames") or []
                 if vframes:
-                    update_session_frame(base64.b64decode(vframes[-1]))
+                    if update_session_frame(base64.b64decode(vframes[-1])):
+                        percept_changed = True
+                if evt.get("ui_grounding"):
+                    next_ui = sanitize_ui_grounding(str(evt["ui_grounding"]))
+                    if next_ui != sess.ui_grounding:
+                        sess.ui_grounding = next_ui
+                        percept_changed = True
+                if percept_changed:
+                    schedule_speculative_prewarm(sess)
 
                 audio_b64 = evt.get("audio")
                 if audio_b64:

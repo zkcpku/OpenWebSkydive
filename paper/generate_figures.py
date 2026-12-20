@@ -12,6 +12,8 @@ strictly adhering to `zlab-paper-guides/figure-guide`:
 from __future__ import annotations
 
 import json
+import os
+os.environ.setdefault("MPLCONFIGDIR", "/tmp/mpl-cache-openskydive")
 from pathlib import Path
 import matplotlib
 matplotlib.use("Agg")
@@ -23,7 +25,6 @@ import numpy as np
 
 ROOT = Path(__file__).resolve().parent.parent
 ART = ROOT / "bench-artifacts" / "tencent-news-stream-20"
-LEGACY_ART = ROOT / "bench-artifacts" / "tencent-news-50"
 FIG_DIR = ROOT / "paper" / "figures"
 FIG_DIR.mkdir(parents=True, exist_ok=True)
 
@@ -60,7 +61,7 @@ def build_fig2_ttft_and_tokens(ablations: dict, results: dict) -> None:
     # Panel (a): Clause-level TTFT across the 20 >=60s continuous voice streams on Mac mini (M4 Pro)
     all_samples = [float(x) for x in ablations["ttft_stats"]["all_samples_ms"]]
     xs = np.arange(len(all_samples))
-    cols = [C_VIOLET if v < 900.0 else C_CORAL for v in all_samples]
+    cols = [C_VIOLET if v < 1650.0 else C_CORAL for v in all_samples]
 
     ax1.bar(xs, all_samples, width=0.78, color=cols, edgecolor="#111827", linewidth=0.25)
     clean_axes(ax1, integer_y=True)
@@ -70,7 +71,7 @@ def build_fig2_ttft_and_tokens(ablations: dict, results: dict) -> None:
     ax1.set_xticklabels([f"C{i + 1}" for i in tick_idx], fontsize=8.3)
     ax1.set_ylabel("Clause Time to First Token (ms)", fontsize=9.2)
     ax1.set_xlabel("Spoken Clause Sequence Across 20 Minute-Long Streams (M4 Pro)", fontsize=8.7)
-    ax1.set_title("(a) Live Qwen3-VL-4B Clause TTFT Under Continuous Voice Streaming", fontsize=9.5, pad=7)
+    ax1.set_title("(a) Live MiniCPM-o-4.5 Native Audio TTFT Under Continuous Streaming", fontsize=9.3, pad=7)
 
     med_warm = ablations["ttft_stats"]["median_warm_ms"]
     speedup = ablations["ttft_stats"]["speedup_median_x"]
@@ -117,7 +118,7 @@ def build_fig2_ttft_and_tokens(ablations: dict, results: dict) -> None:
     ax2.set_xticks(x2)
     ax2.set_xticklabels(labels, fontsize=8.6)
     ax2.set_ylabel("Mean BPE Tokens per Action", fontsize=9.2)
-    ax2.set_title("(b) Output Serialization Cost (Qwen3-VL BPE)", fontsize=9.5, pad=7)
+    ax2.set_title("(b) Output Serialization Cost (MiniCPM-o BPE)", fontsize=9.5, pad=7)
     ax2.set_ylim(0, max(means) * 1.24)
 
     for rect, val in zip(rects, means):
@@ -205,8 +206,6 @@ def build_fig4_replica_and_suites(ablations: dict) -> None:
     fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(10.1, 3.55), gridspec_kw={"width_ratios": [1.20, 1.0]})
 
     shot_path = ART / "qqnews-replica-digest-overlay.png"
-    if not shot_path.exists():
-        shot_path = LEGACY_ART / "real-qqnews-digest-overlay.png"
     if shot_path.exists():
         img = Image.open(shot_path)
         w, h = img.size
@@ -254,13 +253,11 @@ def build_fig4_replica_and_suites(ablations: dict) -> None:
 
 
 def main() -> None:
-    import build_fig1_svg_pdf
     import build_flame_charts
 
     results = json.loads((ART / "tencent-news-stream-20-results.json").read_text(encoding="utf-8"))
     ablations = json.loads((ART / "tencent-news-stream-ablations.json").read_text(encoding="utf-8"))
 
-    build_fig1_svg_pdf.main()
     build_fig2_ttft_and_tokens(ablations, results)
     build_fig3_parser_and_valve(ablations)
     build_fig4_replica_and_suites(ablations)

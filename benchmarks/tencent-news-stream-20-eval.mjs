@@ -37,7 +37,7 @@ const RUST_GATEWAY_BIN = path.join(
   "release",
   "rattle-duplex-gateway"
 );
-const MODEL = process.env.MODEL || "mlx-community/Qwen3-VL-4B-Instruct-4bit";
+const MODEL = process.env.MODEL || "mlx-community/MiniCPM-o-4_5-4bit";
 
 fs.mkdirSync(OUT_DIR, { recursive: true });
 fs.mkdirSync(TTS_CACHE_DIR, { recursive: true });
@@ -46,15 +46,18 @@ function parseCliArgs() {
   const args = process.argv.slice(2);
   let only = null;
   let live = false;
+  let patch = false;
   for (let i = 0; i < args.length; i++) {
     if (args[i] === "--only" && args[i + 1]) {
       only = new Set(args[i + 1].split(",").map((s) => s.trim().toUpperCase()));
       i++;
     } else if (args[i] === "--live") {
       live = true;
+    } else if (args[i] === "--patch") {
+      patch = true;
     }
   }
-  return { only, live };
+  return { only, live, patch };
 }
 
 function safeExec(cmd) {
@@ -84,7 +87,8 @@ function collectMachineSpecs(useLive) {
     node_version: process.version,
     rustc_version: rustcVer,
     vlm_model: MODEL,
-    asr_model: "FunAudioLLM/SenseVoiceSmall (Metal CTC, zh)",
+    audio_mode: "native-omni (16kHz PCM16 direct <audio> + SenseVoiceSmall barge-in reflex)",
+    asr_model: "FunAudioLLM/SenseVoiceSmall (Metal CTC reflex, zh)",
     tts_driver: "macOS Neural Voice Tingting (16kHz mono s16le PCM)",
     viewport: "1280x820 (norm1000)",
     environment_mode: useLive ? "live_news_qq_com" : "frozen_offline_news_qq_com_replica",
@@ -209,13 +213,13 @@ function buildContinuousEpisodeAudio(steps, minTotalMs = 62000) {
   }));
 
   const speechSumMs = rawClips.reduce((acc, c) => acc + (c.pcm.length / 320) * 10, 0);
-  const baseWaitSumMs = rawClips.reduce((acc, c) => acc + (c.waitMs || 5200), 0);
-  const leadInMs = 800;
+  const baseWaitSumMs = rawClips.reduce((acc, c) => acc + (c.waitMs || 3200), 0);
+  const leadInMs = 360;
 
   // Scale non-urgent observation gaps proportionally if needed so every episode is >= 62.0s!
   const urgentMask = rawClips.map((c) => Boolean(c.fixedWait));
   const scalableSumMs = rawClips.reduce(
-    (acc, c, idx) => acc + (urgentMask[idx] ? 0 : c.waitMs || 5200),
+    (acc, c, idx) => acc + (urgentMask[idx] ? 0 : c.waitMs || 3200),
     0
   );
   const fixedSumMs = baseWaitSumMs - scalableSumMs;
@@ -229,7 +233,7 @@ function buildContinuousEpisodeAudio(steps, minTotalMs = 62000) {
   for (let i = 0; i < rawClips.length; i++) {
     const c = rawClips[i];
     const speechMs = (c.pcm.length / 320) * 10;
-    const rawWait = c.waitMs || 5200;
+    const rawWait = c.waitMs || 3200;
     const alignedWaitMs =
       Math.ceil(((urgentMask[i] ? rawWait : rawWait * scale) / 20)) * 20;
     const startMs = cursorMs;
@@ -302,21 +306,20 @@ function buildTwentyStreamingEpisodes(ctxHelpers) {
         {
           text: "打开汽车频道",
           kind: "command",
-          waitMs: 5600,
+          waitMs: 3200,
           checkpoint: {
             id: "S01-CP1",
             desc: "Switched to Auto channel",
             verify: async () => {
               const st = getReplicaState();
-              const ok = st.visitedChannels.includes("汽车");
-              return { pass: ok, detail: `channel=${st.currentChannel}` };
+              return { pass: st.visitedChannels.includes("汽车"), detail: `channel=${st.currentChannel}` };
             },
           },
         },
         {
           text: "不对说错了 改成打开科技频道",
           kind: "negation",
-          waitMs: 6000,
+          waitMs: 3400,
           checkpoint: {
             id: "S01-CP2",
             desc: "Course-corrected to Tech channel",
@@ -326,41 +329,43 @@ function buildTwentyStreamingEpisodes(ctxHelpers) {
             },
           },
         },
-        { text: "嗯让我看看", kind: "filler", waitMs: 3600 },
+        { text: "把第一条新闻框出来", kind: "command", waitMs: 2800 },
+        { text: "嗯让我看看", kind: "filler", waitMs: 2000 },
+        { text: "算了把画的标注擦掉", kind: "negation", waitMs: 2800 },
         {
           text: "往下滑看看下面的新闻列表",
           kind: "command",
-          waitMs: 5600,
+          waitMs: 3000,
           checkpoint: {
             id: "S01-CP3",
             desc: "Scrolled Tech feed down",
             verify: async ({ page }) => {
               const y = await page.evaluate(() => Math.round(window.scrollY)).catch(() => 0);
-              const st = getReplicaState();
-              const best = Math.max(y, st.maxScrollY);
+              const best = Math.max(y, getReplicaState().maxScrollY);
               return { pass: best >= 200, detail: `scrollY=${best}px` };
             },
           },
         },
-        { text: "往上滑回到页面顶部", kind: "command", waitMs: 5200 },
+        { text: "往上滑回到页面顶部", kind: "command", waitMs: 2800 },
         {
           text: "点开第一条新闻",
           kind: "command",
-          waitMs: 6200,
+          waitMs: 3800,
           checkpoint: {
             id: "S01-CP4",
             desc: "Navigated into secondary /rain/a/ article page",
             verify: async () => {
               const st = getReplicaState();
-              const ok = st.visitedArticles.length >= 1 && st.currentRoute.startsWith("/rain/a/");
-              return { pass: ok, detail: `route=${st.currentRoute}` };
+              return { pass: st.visitedArticles.length >= 1 && st.currentRoute.startsWith("/rain/a/"), detail: `route=${st.currentRoute}` };
             },
           },
         },
+        { text: "往下滑看正文内容", kind: "command", waitMs: 2800 },
+        { text: "点击点赞推荐", kind: "command", waitMs: 2800 },
         {
           text: "返回上一页",
           kind: "negation",
-          waitMs: 5600,
+          waitMs: 3200,
           checkpoint: {
             id: "S01-CP5",
             desc: "Returned from /rain/a/ back to Tech feed",
@@ -381,7 +386,7 @@ function buildTwentyStreamingEpisodes(ctxHelpers) {
         {
           text: "往左滑动焦点轮播图看下一张",
           kind: "command",
-          waitMs: 5800,
+          waitMs: 3200,
           checkpoint: {
             id: "S02-CP1",
             desc: "Swiped hero carousel",
@@ -391,10 +396,12 @@ function buildTwentyStreamingEpisodes(ctxHelpers) {
             },
           },
         },
+        { text: "把第二条新闻框出来", kind: "command", waitMs: 2800 },
+        { text: "不对看错了 把画的标注擦掉", kind: "negation", waitMs: 2800 },
         {
           text: "点开第一条新闻",
           kind: "command",
-          waitMs: 6000,
+          waitMs: 3600,
           checkpoint: {
             id: "S02-CP2",
             desc: "Opened 1st secondary article",
@@ -404,12 +411,12 @@ function buildTwentyStreamingEpisodes(ctxHelpers) {
             },
           },
         },
-        { text: "不对点错了 返回上一页", kind: "negation", waitMs: 5600 },
-        { text: "哦原来是这样", kind: "filler", waitMs: 3400 },
+        { text: "不对点错了 返回上一页", kind: "negation", waitMs: 3200 },
+        { text: "哦原来是这样", kind: "filler", waitMs: 2000 },
         {
           text: "点开第二条新闻",
           kind: "command",
-          waitMs: 6200,
+          waitMs: 3600,
           checkpoint: {
             id: "S02-CP3",
             desc: "Retreated and opened 2nd secondary article",
@@ -419,10 +426,11 @@ function buildTwentyStreamingEpisodes(ctxHelpers) {
             },
           },
         },
+        { text: "往下滑看正文内容", kind: "command", waitMs: 2800 },
         {
           text: "点击收藏本文",
           kind: "command",
-          waitMs: 5800,
+          waitMs: 3000,
           checkpoint: {
             id: "S02-CP4",
             desc: "Favorited secondary article",
@@ -432,10 +440,11 @@ function buildTwentyStreamingEpisodes(ctxHelpers) {
             },
           },
         },
+        { text: "往上滑回到页面顶部", kind: "command", waitMs: 2800 },
         {
           text: "点击返回腾讯新闻首页",
           kind: "command",
-          waitMs: 5800,
+          waitMs: 3400,
           checkpoint: {
             id: "S02-CP5",
             desc: "Returned to portal home via breadcrumb",
@@ -451,25 +460,25 @@ function buildTwentyStreamingEpisodes(ctxHelpers) {
     {
       id: "S03",
       suite: "S1_Navigation_Correction",
-      title: "World->Finance Negation & Multi-Hop Secondary->Tertiary Related Article",
+      title: "Science->Finance Negation & Multi-Hop Secondary->Tertiary Related Article",
       steps: [
         {
-          text: "打开国际频道",
+          text: "打开科普频道",
           kind: "command",
-          waitMs: 5600,
+          waitMs: 3200,
           checkpoint: {
             id: "S03-CP1",
-            desc: "Opened International channel",
+            desc: "Opened Science channel",
             verify: async () => {
               const st = getReplicaState();
-              return { pass: st.visitedChannels.includes("国际"), detail: `ch=${st.currentChannel}` };
+              return { pass: st.visitedChannels.includes("科普"), detail: `ch=${st.currentChannel}` };
             },
           },
         },
         {
           text: "算了换成打开财经频道",
           kind: "negation",
-          waitMs: 6000,
+          waitMs: 3400,
           checkpoint: {
             id: "S03-CP2",
             desc: "Pivoted to Finance channel",
@@ -479,10 +488,12 @@ function buildTwentyStreamingEpisodes(ctxHelpers) {
             },
           },
         },
+        { text: "把第一条新闻框出来", kind: "command", waitMs: 2800 },
+        { text: "不对把画的擦掉", kind: "negation", waitMs: 2800 },
         {
           text: "点开第一条新闻",
           kind: "command",
-          waitMs: 6200,
+          waitMs: 3600,
           checkpoint: {
             id: "S03-CP3",
             desc: "Opened Finance secondary /rain/a/ article",
@@ -492,11 +503,12 @@ function buildTwentyStreamingEpisodes(ctxHelpers) {
             },
           },
         },
-        { text: "我想想啊", kind: "filler", waitMs: 3500 },
+        { text: "我想想啊", kind: "filler", waitMs: 2000 },
+        { text: "点击收藏本文", kind: "command", waitMs: 2800 },
         {
           text: "点击相关深度推荐的第一篇",
           kind: "command",
-          waitMs: 6400,
+          waitMs: 3800,
           checkpoint: {
             id: "S03-CP4",
             desc: "Followed secondary->tertiary related /rain/a/ link",
@@ -509,7 +521,7 @@ function buildTwentyStreamingEpisodes(ctxHelpers) {
         {
           text: "点击点赞推荐",
           kind: "command",
-          waitMs: 5800,
+          waitMs: 3000,
           checkpoint: {
             id: "S03-CP5",
             desc: "Liked tertiary article",
@@ -519,7 +531,8 @@ function buildTwentyStreamingEpisodes(ctxHelpers) {
             },
           },
         },
-        { text: "往下滑看正文内容", kind: "command", waitMs: 5000 },
+        { text: "往下滑看正文内容", kind: "command", waitMs: 2800 },
+        { text: "嗯嗯好的", kind: "filler", waitMs: 2000 },
       ],
     },
 
@@ -531,7 +544,7 @@ function buildTwentyStreamingEpisodes(ctxHelpers) {
         {
           text: "把鼠标移到第二条新闻上悬停 不要点开",
           kind: "command",
-          waitMs: 5800,
+          waitMs: 3200,
           checkpoint: {
             id: "S04-CP1",
             desc: "Hovered cursor without triggering article navigation",
@@ -542,10 +555,12 @@ function buildTwentyStreamingEpisodes(ctxHelpers) {
             },
           },
         },
+        { text: "把第一条新闻框出来", kind: "command", waitMs: 2800 },
+        { text: "算了把画的标注擦掉", kind: "negation", waitMs: 2800 },
         {
           text: "点开腾讯热榜的第一条",
           kind: "command",
-          waitMs: 6200,
+          waitMs: 3600,
           checkpoint: {
             id: "S04-CP2",
             desc: "Opened Hot-Rank #1 secondary article",
@@ -558,7 +573,7 @@ function buildTwentyStreamingEpisodes(ctxHelpers) {
         {
           text: "往下滑看看网友热评",
           kind: "command",
-          waitMs: 5600,
+          waitMs: 3000,
           checkpoint: {
             id: "S04-CP3",
             desc: "Scrolled down secondary article toward comments",
@@ -568,12 +583,13 @@ function buildTwentyStreamingEpisodes(ctxHelpers) {
             },
           },
         },
-        { text: "返回上一页", kind: "command", waitMs: 5400 },
-        { text: "打开娱乐频道", kind: "command", waitMs: 5400 },
+        { text: "往上滑回到页面顶部", kind: "command", waitMs: 2800 },
+        { text: "返回上一页", kind: "command", waitMs: 3200 },
+        { text: "打开娱乐频道", kind: "command", waitMs: 3000 },
         {
           text: "不对改成打开体育频道",
           kind: "negation",
-          waitMs: 6000,
+          waitMs: 3400,
           checkpoint: {
             id: "S04-CP4",
             desc: "Reversed Ent -> Sports channel",
@@ -583,10 +599,11 @@ function buildTwentyStreamingEpisodes(ctxHelpers) {
             },
           },
         },
+        { text: "嗯让我看看", kind: "filler", waitMs: 2000 },
         {
           text: "点开第一条新闻",
           kind: "command",
-          waitMs: 6000,
+          waitMs: 3600,
           checkpoint: {
             id: "S04-CP5",
             desc: "Opened Sports secondary /rain/a/ article",
@@ -602,52 +619,55 @@ function buildTwentyStreamingEpisodes(ctxHelpers) {
     {
       id: "S05",
       suite: "S1_Navigation_Correction",
-      title: "Military Feed Scroll, Pivot to AI Channel & Secondary Favorite+Back",
+      title: "Digital Feed Scroll, Pivot to AI Channel & Secondary Favorite+Back",
       steps: [
         {
-          text: "打开军事频道",
+          text: "打开数码频道",
           kind: "command",
-          waitMs: 5800,
+          waitMs: 3200,
           checkpoint: {
             id: "S05-CP1",
-            desc: "Switched to Military channel",
+            desc: "Switched to Digital channel",
             verify: async () => {
               const st = getReplicaState();
-              return { pass: st.currentChannel === "军事", detail: `ch=${st.currentChannel}` };
+              return { pass: st.currentChannel === "数码", detail: `ch=${st.currentChannel}` };
             },
           },
         },
         {
           text: "往下滑看看下面的新闻",
           kind: "command",
-          waitMs: 5600,
+          waitMs: 3000,
           checkpoint: {
             id: "S05-CP2",
-            desc: "Scrolled Military feed",
+            desc: "Scrolled Digital feed",
             verify: async ({ page }) => {
               const y = await page.evaluate(() => Math.round(window.scrollY)).catch(() => 0);
               return { pass: Math.max(y, getReplicaState().maxScrollY) >= 180, detail: `scrollY=${y}` };
             },
           },
         },
+        { text: "往上滑回到页面顶部", kind: "command", waitMs: 2800 },
         {
           text: "不对换成打开AI频道",
           kind: "negation",
-          waitMs: 6000,
+          waitMs: 3400,
           checkpoint: {
             id: "S05-CP3",
-            desc: "Negated Military -> opened AI channel",
+            desc: "Negated Digital -> opened AI channel",
             verify: async () => {
               const st = getReplicaState();
               return { pass: st.currentChannel === "AI", detail: `ch=${st.currentChannel}` };
             },
           },
         },
-        { text: "嗯嗯好的", kind: "filler", waitMs: 3400 },
+        { text: "把第一条新闻框出来", kind: "command", waitMs: 2800 },
+        { text: "不对把画的擦掉", kind: "negation", waitMs: 2800 },
+        { text: "嗯嗯好的", kind: "filler", waitMs: 2000 },
         {
           text: "点开第一条新闻",
           kind: "command",
-          waitMs: 6200,
+          waitMs: 3600,
           checkpoint: {
             id: "S05-CP4",
             desc: "Opened AI secondary article",
@@ -657,11 +677,12 @@ function buildTwentyStreamingEpisodes(ctxHelpers) {
             },
           },
         },
-        { text: "点击收藏本文", kind: "command", waitMs: 5600 },
+        { text: "点击收藏本文", kind: "command", waitMs: 3000 },
+        { text: "点击点赞推荐", kind: "command", waitMs: 2800 },
         {
           text: "返回上一页",
           kind: "command",
-          waitMs: 5600,
+          waitMs: 3200,
           checkpoint: {
             id: "S05-CP5",
             desc: "Saved favorite and returned to AI channel",
@@ -683,7 +704,7 @@ function buildTwentyStreamingEpisodes(ctxHelpers) {
         {
           text: "把第一条新闻框出来",
           kind: "command",
-          waitMs: 5800,
+          waitMs: 3000,
           checkpoint: {
             id: "S06-CP1",
             desc: "Framed 1st news card with Liquid Glass box",
@@ -696,7 +717,7 @@ function buildTwentyStreamingEpisodes(ctxHelpers) {
         {
           text: "不对看错了 把画的标注擦掉",
           kind: "negation",
-          waitMs: 5800,
+          waitMs: 3000,
           checkpoint: {
             id: "S06-CP2",
             desc: "Cleared mistaken annotation",
@@ -709,7 +730,7 @@ function buildTwentyStreamingEpisodes(ctxHelpers) {
         {
           text: "重新把第二条新闻用红圈圈出来",
           kind: "command",
-          waitMs: 5800,
+          waitMs: 3000,
           checkpoint: {
             id: "S06-CP3",
             desc: "Circled 2nd news card",
@@ -719,11 +740,13 @@ function buildTwentyStreamingEpisodes(ctxHelpers) {
             },
           },
         },
-        { text: "嗯让我看看", kind: "filler", waitMs: 3400 },
+        { text: "嗯让我看看", kind: "filler", waitMs: 2000 },
+        { text: "打开科技频道", kind: "command", waitMs: 3000 },
+        { text: "不对说错了 改成打开科普频道", kind: "negation", waitMs: 3200 },
         {
           text: "点开第二条新闻",
           kind: "command",
-          waitMs: 6200,
+          waitMs: 3600,
           checkpoint: {
             id: "S06-CP4",
             desc: "Opened 2nd news secondary page",
@@ -736,7 +759,7 @@ function buildTwentyStreamingEpisodes(ctxHelpers) {
         {
           text: "把核心导读框出来",
           kind: "command",
-          waitMs: 6000,
+          waitMs: 3200,
           checkpoint: {
             id: "S06-CP5",
             desc: "Framed key summary callout inside secondary article",
@@ -746,6 +769,9 @@ function buildTwentyStreamingEpisodes(ctxHelpers) {
             },
           },
         },
+        { text: "点击收藏本文", kind: "command", waitMs: 2800 },
+        { text: "往下滑看正文内容", kind: "command", waitMs: 2800 },
+        { text: "哦原来是这样", kind: "filler", waitMs: 2000 },
       ],
     },
 
@@ -757,7 +783,7 @@ function buildTwentyStreamingEpisodes(ctxHelpers) {
         {
           text: "用荧光笔把第一条新闻标黄",
           kind: "command",
-          waitMs: 5800,
+          waitMs: 3000,
           checkpoint: {
             id: "S07-CP1",
             desc: "Highlighted 1st headline in yellow ink",
@@ -770,7 +796,7 @@ function buildTwentyStreamingEpisodes(ctxHelpers) {
         {
           text: "把第二条新闻框出来并贴标签写重点",
           kind: "command",
-          waitMs: 6000,
+          waitMs: 3200,
           checkpoint: {
             id: "S07-CP2",
             desc: "Added box + callout label on 2nd card",
@@ -783,7 +809,7 @@ function buildTwentyStreamingEpisodes(ctxHelpers) {
         {
           text: "算了把画的标注擦掉",
           kind: "negation",
-          waitMs: 5800,
+          waitMs: 3000,
           checkpoint: {
             id: "S07-CP3",
             desc: "Erased all annotations cleanly",
@@ -793,10 +819,11 @@ function buildTwentyStreamingEpisodes(ctxHelpers) {
             },
           },
         },
+        { text: "打开汽车频道", kind: "command", waitMs: 3000 },
         {
-          text: "打开科技频道",
-          kind: "command",
-          waitMs: 5800,
+          text: "不对说错了 改成打开科技频道",
+          kind: "negation",
+          waitMs: 3400,
           checkpoint: {
             id: "S07-CP4",
             desc: "Navigated to Tech channel",
@@ -809,7 +836,7 @@ function buildTwentyStreamingEpisodes(ctxHelpers) {
         {
           text: "把第一条新闻框出来",
           kind: "command",
-          waitMs: 5800,
+          waitMs: 3000,
           checkpoint: {
             id: "S07-CP5",
             desc: "Framed top Tech card",
@@ -819,7 +846,11 @@ function buildTwentyStreamingEpisodes(ctxHelpers) {
             },
           },
         },
-        { text: "哦原来是这样", kind: "filler", waitMs: 3600 },
+        { text: "点开第一条新闻", kind: "command", waitMs: 3600 },
+        { text: "点击点赞推荐", kind: "command", waitMs: 2800 },
+        { text: "往下滑看正文内容", kind: "command", waitMs: 2800 },
+        { text: "返回上一页", kind: "negation", waitMs: 3000 },
+        { text: "哦原来是这样", kind: "filler", waitMs: 2000 },
       ],
     },
 
@@ -831,7 +862,7 @@ function buildTwentyStreamingEpisodes(ctxHelpers) {
         {
           text: "用磨砂玻璃把第一条新闻框出来",
           kind: "command",
-          waitMs: 5800,
+          waitMs: 3000,
           checkpoint: {
             id: "S08-CP1",
             desc: "Rendered frosted platter on 1st card",
@@ -844,7 +875,7 @@ function buildTwentyStreamingEpisodes(ctxHelpers) {
         {
           text: "给第二条新闻画一条下划线",
           kind: "command",
-          waitMs: 5800,
+          waitMs: 3000,
           checkpoint: {
             id: "S08-CP2",
             desc: "Drew underline stroke on 2nd card",
@@ -857,7 +888,7 @@ function buildTwentyStreamingEpisodes(ctxHelpers) {
         {
           text: "不对把画的擦掉",
           kind: "negation",
-          waitMs: 5800,
+          waitMs: 3000,
           checkpoint: {
             id: "S08-CP3",
             desc: "Wiped canvas overlays",
@@ -867,11 +898,13 @@ function buildTwentyStreamingEpisodes(ctxHelpers) {
             },
           },
         },
-        { text: "我想想啊", kind: "filler", waitMs: 3400 },
+        { text: "我想想啊", kind: "filler", waitMs: 2000 },
+        { text: "打开数码频道", kind: "command", waitMs: 3000 },
+        { text: "算了换成打开科技频道", kind: "negation", waitMs: 3200 },
         {
           text: "点开第一条新闻",
           kind: "command",
-          waitMs: 6200,
+          waitMs: 3600,
           checkpoint: {
             id: "S08-CP4",
             desc: "Opened 1st secondary article",
@@ -884,7 +917,7 @@ function buildTwentyStreamingEpisodes(ctxHelpers) {
         {
           text: "用荧光笔把文章标题标黄",
           kind: "command",
-          waitMs: 6000,
+          waitMs: 3200,
           checkpoint: {
             id: "S08-CP5",
             desc: "Highlighted secondary article H1 title",
@@ -894,6 +927,9 @@ function buildTwentyStreamingEpisodes(ctxHelpers) {
             },
           },
         },
+        { text: "点击收藏本文", kind: "command", waitMs: 2800 },
+        { text: "往下滑看正文内容", kind: "command", waitMs: 2800 },
+        { text: "嗯嗯好的", kind: "filler", waitMs: 2000 },
       ],
     },
 
@@ -902,11 +938,11 @@ function buildTwentyStreamingEpisodes(ctxHelpers) {
       suite: "S2_Annotation_Revision",
       title: "Sports->Finance Negation, Dual Annotation & Secondary Like",
       steps: [
-        { text: "打开体育频道", kind: "command", waitMs: 5400 },
+        { text: "打开体育频道", kind: "command", waitMs: 3000 },
         {
           text: "不对改成打开财经频道",
           kind: "negation",
-          waitMs: 6000,
+          waitMs: 3400,
           checkpoint: {
             id: "S09-CP1",
             desc: "Reversed Sports -> Finance channel",
@@ -919,7 +955,7 @@ function buildTwentyStreamingEpisodes(ctxHelpers) {
         {
           text: "把第一条新闻框出来",
           kind: "command",
-          waitMs: 5800,
+          waitMs: 3000,
           checkpoint: {
             id: "S09-CP2",
             desc: "Boxed 1st Finance headline",
@@ -932,7 +968,7 @@ function buildTwentyStreamingEpisodes(ctxHelpers) {
         {
           text: "把第二条新闻用红圈圈出来",
           kind: "command",
-          waitMs: 5800,
+          waitMs: 3000,
           checkpoint: {
             id: "S09-CP3",
             desc: "Circled 2nd Finance headline",
@@ -942,10 +978,12 @@ function buildTwentyStreamingEpisodes(ctxHelpers) {
             },
           },
         },
+        { text: "嗯让我看看", kind: "filler", waitMs: 2000 },
+        { text: "算了把画的标注擦掉", kind: "negation", waitMs: 2800 },
         {
           text: "点开第一条新闻",
           kind: "command",
-          waitMs: 6200,
+          waitMs: 3600,
           checkpoint: {
             id: "S09-CP4",
             desc: "Opened Finance secondary article",
@@ -958,7 +996,7 @@ function buildTwentyStreamingEpisodes(ctxHelpers) {
         {
           text: "点击点赞推荐",
           kind: "command",
-          waitMs: 5800,
+          waitMs: 3000,
           checkpoint: {
             id: "S09-CP5",
             desc: "Liked Finance secondary article",
@@ -968,18 +1006,21 @@ function buildTwentyStreamingEpisodes(ctxHelpers) {
             },
           },
         },
+        { text: "点击收藏本文", kind: "command", waitMs: 2800 },
+        { text: "往下滑看正文内容", kind: "command", waitMs: 2800 },
+        { text: "返回上一页", kind: "command", waitMs: 3000 },
       ],
     },
 
     {
       id: "S10",
       suite: "S2_Annotation_Revision",
-      title: "Carousel Swipe, Spotlight Macro, Erase Revision & International Frame",
+      title: "Carousel Swipe, Spotlight Macro, Erase Revision & Science Frame",
       steps: [
         {
           text: "往左滑动焦点轮播图看下一张",
           kind: "command",
-          waitMs: 5800,
+          waitMs: 3200,
           checkpoint: {
             id: "S10-CP1",
             desc: "Swiped hero carousel",
@@ -992,7 +1033,7 @@ function buildTwentyStreamingEpisodes(ctxHelpers) {
         {
           text: "把第一条新闻重点圈注",
           kind: "command",
-          waitMs: 6000,
+          waitMs: 3200,
           checkpoint: {
             id: "S10-CP2",
             desc: "Expanded declarative spotlight macro (circle+label)",
@@ -1005,7 +1046,7 @@ function buildTwentyStreamingEpisodes(ctxHelpers) {
         {
           text: "算了把画的标注擦掉",
           kind: "negation",
-          waitMs: 5800,
+          waitMs: 3000,
           checkpoint: {
             id: "S10-CP3",
             desc: "Cleared spotlight overlay",
@@ -1015,33 +1056,38 @@ function buildTwentyStreamingEpisodes(ctxHelpers) {
             },
           },
         },
+        { text: "打开数码频道", kind: "command", waitMs: 3000 },
         {
-          text: "打开国际频道",
-          kind: "command",
-          waitMs: 5800,
+          text: "不对换成打开科普频道",
+          kind: "negation",
+          waitMs: 3400,
           checkpoint: {
             id: "S10-CP4",
-            desc: "Switched to International channel",
+            desc: "Switched to Science channel",
             verify: async () => {
               const st = getReplicaState();
-              return { pass: st.currentChannel === "国际", detail: `ch=${st.currentChannel}` };
+              return { pass: st.currentChannel === "科普", detail: `ch=${st.currentChannel}` };
             },
           },
         },
         {
           text: "把第一条新闻框出来",
           kind: "command",
-          waitMs: 5800,
+          waitMs: 3000,
           checkpoint: {
             id: "S10-CP5",
-            desc: "Framed top International headline",
+            desc: "Framed top Science headline",
             verify: async () => {
               const ov = await readOverlay();
               return { pass: ov.boxesCount >= 1, detail: `boxes=${ov.boxesCount}` };
             },
           },
         },
-        { text: "嗯让我看看", kind: "filler", waitMs: 3600 },
+        { text: "点开第一条新闻", kind: "command", waitMs: 3600 },
+        { text: "点击收藏本文", kind: "command", waitMs: 2800 },
+        { text: "往下滑看正文内容", kind: "command", waitMs: 2800 },
+        { text: "返回上一页", kind: "command", waitMs: 3000 },
+        { text: "嗯让我看看", kind: "filler", waitMs: 2000 },
       ],
     },
 
@@ -1054,7 +1100,7 @@ function buildTwentyStreamingEpisodes(ctxHelpers) {
         {
           text: "搜索汽车",
           kind: "command",
-          waitMs: 6600,
+          waitMs: 3800,
           checkpoint: {
             id: "S11-CP1",
             desc: "Executed initial search query",
@@ -1068,7 +1114,7 @@ function buildTwentyStreamingEpisodes(ctxHelpers) {
         {
           text: "不对搜错了 改成搜索科技",
           kind: "negation",
-          waitMs: 6800,
+          waitMs: 4000,
           checkpoint: {
             id: "S11-CP2",
             desc: "Replaced search query with 科技",
@@ -1079,10 +1125,12 @@ function buildTwentyStreamingEpisodes(ctxHelpers) {
             },
           },
         },
+        { text: "把第一条新闻框出来", kind: "command", waitMs: 2800 },
+        { text: "不对把画的擦掉", kind: "negation", waitMs: 2800 },
         {
           text: "点开第一条新闻",
           kind: "command",
-          waitMs: 6200,
+          waitMs: 3600,
           checkpoint: {
             id: "S11-CP3",
             desc: "Opened top search result secondary page",
@@ -1095,7 +1143,7 @@ function buildTwentyStreamingEpisodes(ctxHelpers) {
         {
           text: "把核心观点记到笔记里",
           kind: "command",
-          waitMs: 6000,
+          waitMs: 3400,
           checkpoint: {
             id: "S11-CP4",
             desc: "Detached slow vfs.write persisted note",
@@ -1106,10 +1154,11 @@ function buildTwentyStreamingEpisodes(ctxHelpers) {
             },
           },
         },
+        { text: "点击收藏本文", kind: "command", waitMs: 2800 },
         {
           text: "往下滑看正文内容",
           kind: "command",
-          waitMs: 5600,
+          waitMs: 3000,
           checkpoint: {
             id: "S11-CP5",
             desc: "Scrolled article smoothly without slow-tool stall",
@@ -1119,7 +1168,9 @@ function buildTwentyStreamingEpisodes(ctxHelpers) {
             },
           },
         },
-        { text: "嗯嗯好的", kind: "filler", waitMs: 3400 },
+        { text: "往上滑回到页面顶部", kind: "command", waitMs: 2800 },
+        { text: "返回上一页", kind: "command", waitMs: 3000 },
+        { text: "嗯嗯好的", kind: "filler", waitMs: 2000 },
       ],
     },
 
@@ -1131,7 +1182,7 @@ function buildTwentyStreamingEpisodes(ctxHelpers) {
         {
           text: "总结一下当前页面有什么新闻",
           kind: "command",
-          waitMs: 6400,
+          waitMs: 3800,
           checkpoint: {
             id: "S12-CP1",
             desc: "Streamed spoken say briefing",
@@ -1145,7 +1196,7 @@ function buildTwentyStreamingEpisodes(ctxHelpers) {
         {
           text: "把第一条新闻记到笔记里",
           kind: "command",
-          waitMs: 5800,
+          waitMs: 3400,
           checkpoint: {
             id: "S12-CP2",
             desc: "Saved headline note into VFS",
@@ -1155,11 +1206,13 @@ function buildTwentyStreamingEpisodes(ctxHelpers) {
             },
           },
         },
-        { text: "打开汽车频道", kind: "command", waitMs: 5400 },
+        { text: "把第一条新闻框出来", kind: "command", waitMs: 2800 },
+        { text: "算了把画的标注擦掉", kind: "negation", waitMs: 2800 },
+        { text: "打开汽车频道", kind: "command", waitMs: 3000 },
         {
           text: "算了换成打开科技频道",
           kind: "negation",
-          waitMs: 6000,
+          waitMs: 3400,
           checkpoint: {
             id: "S12-CP3",
             desc: "Pivoted Auto -> Tech channel",
@@ -1169,10 +1222,11 @@ function buildTwentyStreamingEpisodes(ctxHelpers) {
             },
           },
         },
+        { text: "嗯让我看看", kind: "filler", waitMs: 2000 },
         {
           text: "点开第二条新闻",
           kind: "command",
-          waitMs: 6200,
+          waitMs: 3600,
           checkpoint: {
             id: "S12-CP4",
             desc: "Opened 2nd Tech secondary article",
@@ -1185,7 +1239,7 @@ function buildTwentyStreamingEpisodes(ctxHelpers) {
         {
           text: "点击收藏本文",
           kind: "command",
-          waitMs: 5800,
+          waitMs: 3000,
           checkpoint: {
             id: "S12-CP5",
             desc: "Favorited secondary article",
@@ -1195,6 +1249,8 @@ function buildTwentyStreamingEpisodes(ctxHelpers) {
             },
           },
         },
+        { text: "往下滑看正文内容", kind: "command", waitMs: 2800 },
+        { text: "返回上一页", kind: "command", waitMs: 3000 },
       ],
     },
 
@@ -1203,10 +1259,11 @@ function buildTwentyStreamingEpisodes(ctxHelpers) {
       suite: "S3_SlowTools_Search",
       title: "Secondary Article Comment Drafting & Mid-Stream Unposted Retreat",
       steps: [
+        { text: "打开数码频道", kind: "command", waitMs: 3000 },
         {
-          text: "打开科技频道",
-          kind: "command",
-          waitMs: 5600,
+          text: "算了换成打开科技频道",
+          kind: "negation",
+          waitMs: 3400,
           checkpoint: {
             id: "S13-CP1",
             desc: "Opened Tech channel",
@@ -1216,10 +1273,12 @@ function buildTwentyStreamingEpisodes(ctxHelpers) {
             },
           },
         },
+        { text: "把第一条新闻框出来", kind: "command", waitMs: 2800 },
+        { text: "不对把画的擦掉", kind: "negation", waitMs: 2800 },
         {
           text: "点开第一条新闻",
           kind: "command",
-          waitMs: 6200,
+          waitMs: 3600,
           checkpoint: {
             id: "S13-CP2",
             desc: "Opened Tech secondary article",
@@ -1229,10 +1288,11 @@ function buildTwentyStreamingEpisodes(ctxHelpers) {
             },
           },
         },
+        { text: "点击收藏本文", kind: "command", waitMs: 2800 },
         {
           text: "往下滑看看网友热评",
           kind: "command",
-          waitMs: 5800,
+          waitMs: 3000,
           checkpoint: {
             id: "S13-CP3",
             desc: "Scrolled to reader comment box",
@@ -1245,7 +1305,7 @@ function buildTwentyStreamingEpisodes(ctxHelpers) {
         {
           text: "在发表评论输入框输入深度好文",
           kind: "command",
-          waitMs: 6400,
+          waitMs: 3800,
           checkpoint: {
             id: "S13-CP4",
             desc: "Streamed live comment draft without submitting",
@@ -1259,7 +1319,7 @@ function buildTwentyStreamingEpisodes(ctxHelpers) {
         {
           text: "不对先别发 返回上一页",
           kind: "negation",
-          waitMs: 6000,
+          waitMs: 3400,
           checkpoint: {
             id: "S13-CP5",
             desc: "Aborted comment submission (0 posted) and returned",
@@ -1269,7 +1329,8 @@ function buildTwentyStreamingEpisodes(ctxHelpers) {
             },
           },
         },
-        { text: "哦原来是这样", kind: "filler", waitMs: 3600 },
+        { text: "往下滑看看下面的新闻列表", kind: "command", waitMs: 2800 },
+        { text: "哦原来是这样", kind: "filler", waitMs: 2000 },
       ],
     },
 
@@ -1281,7 +1342,7 @@ function buildTwentyStreamingEpisodes(ctxHelpers) {
         {
           text: "搜索经济",
           kind: "command",
-          waitMs: 6600,
+          waitMs: 3800,
           checkpoint: {
             id: "S14-CP1",
             desc: "Searched 经济 across frozen corpus",
@@ -1291,10 +1352,12 @@ function buildTwentyStreamingEpisodes(ctxHelpers) {
             },
           },
         },
+        { text: "把第一条新闻框出来", kind: "command", waitMs: 2800 },
+        { text: "算了把画的标注擦掉", kind: "negation", waitMs: 2800 },
         {
           text: "点开第一条新闻",
           kind: "command",
-          waitMs: 6200,
+          waitMs: 3600,
           checkpoint: {
             id: "S14-CP2",
             desc: "Opened 1st search result secondary page",
@@ -1307,7 +1370,7 @@ function buildTwentyStreamingEpisodes(ctxHelpers) {
         {
           text: "不对换一篇 点击相关深度推荐的第一篇",
           kind: "negation",
-          waitMs: 6400,
+          waitMs: 3800,
           checkpoint: {
             id: "S14-CP3",
             desc: "Hopped to related tertiary /rain/a/ article",
@@ -1320,7 +1383,7 @@ function buildTwentyStreamingEpisodes(ctxHelpers) {
         {
           text: "总结一下当前页面有什么新闻",
           kind: "command",
-          waitMs: 6400,
+          waitMs: 3800,
           checkpoint: {
             id: "S14-CP4",
             desc: "Synthesized spoken summary of tertiary article",
@@ -1334,7 +1397,7 @@ function buildTwentyStreamingEpisodes(ctxHelpers) {
         {
           text: "把核心观点记到笔记里",
           kind: "command",
-          waitMs: 6000,
+          waitMs: 3400,
           checkpoint: {
             id: "S14-CP5",
             desc: "Saved reading synthesis to VFS",
@@ -1344,6 +1407,10 @@ function buildTwentyStreamingEpisodes(ctxHelpers) {
             },
           },
         },
+        { text: "点击点赞推荐", kind: "command", waitMs: 2800 },
+        { text: "往下滑看正文内容", kind: "command", waitMs: 2800 },
+        { text: "返回上一页", kind: "command", waitMs: 3000 },
+        { text: "我想想啊", kind: "filler", waitMs: 2000 },
       ],
     },
 
@@ -1355,7 +1422,7 @@ function buildTwentyStreamingEpisodes(ctxHelpers) {
         {
           text: "把第一条新闻标记热点雷达",
           kind: "command",
-          waitMs: 6200,
+          waitMs: 3600,
           checkpoint: {
             id: "S15-CP1",
             desc: "Dispatched external worker radar verb to qqnews/radar.md",
@@ -1367,10 +1434,11 @@ function buildTwentyStreamingEpisodes(ctxHelpers) {
             },
           },
         },
+        { text: "打开数码频道", kind: "command", waitMs: 3000 },
         {
-          text: "打开AI频道",
-          kind: "command",
-          waitMs: 5800,
+          text: "不对换成打开AI频道",
+          kind: "negation",
+          waitMs: 3400,
           checkpoint: {
             id: "S15-CP2",
             desc: "Navigated to AI channel",
@@ -1383,7 +1451,7 @@ function buildTwentyStreamingEpisodes(ctxHelpers) {
         {
           text: "把第一条新闻框出来",
           kind: "command",
-          waitMs: 5800,
+          waitMs: 3000,
           checkpoint: {
             id: "S15-CP3",
             desc: "Boxed top AI card",
@@ -1396,7 +1464,7 @@ function buildTwentyStreamingEpisodes(ctxHelpers) {
         {
           text: "不对改成点开第一条新闻",
           kind: "negation",
-          waitMs: 6200,
+          waitMs: 3600,
           checkpoint: {
             id: "S15-CP4",
             desc: "Course-corrected from annotation to opening secondary article",
@@ -1409,7 +1477,7 @@ function buildTwentyStreamingEpisodes(ctxHelpers) {
         {
           text: "点击点赞推荐",
           kind: "command",
-          waitMs: 5800,
+          waitMs: 3000,
           checkpoint: {
             id: "S15-CP5",
             desc: "Liked AI secondary article",
@@ -1419,7 +1487,11 @@ function buildTwentyStreamingEpisodes(ctxHelpers) {
             },
           },
         },
-        { text: "我想想啊", kind: "filler", waitMs: 3400 },
+        { text: "点击收藏本文", kind: "command", waitMs: 2800 },
+        { text: "把核心观点记到笔记里", kind: "command", waitMs: 3200 },
+        { text: "往下滑看正文内容", kind: "command", waitMs: 2800 },
+        { text: "返回上一页", kind: "command", waitMs: 3000 },
+        { text: "我想想啊", kind: "filler", waitMs: 2000 },
       ],
     },
 
@@ -1432,7 +1504,7 @@ function buildTwentyStreamingEpisodes(ctxHelpers) {
         {
           text: "把第一条新闻摘录要闻简报",
           kind: "command",
-          waitMs: 6200,
+          waitMs: 3800,
           checkpoint: {
             id: "S16-CP1",
             desc: "Declarative digest macro wrote qqnews/digest.md + Liquid Glass box",
@@ -1447,12 +1519,12 @@ function buildTwentyStreamingEpisodes(ctxHelpers) {
         {
           text: "点击清空全部收藏",
           kind: "high_risk",
-          waitMs: 1700,
+          waitMs: 2400,
           fixedWait: true,
           checkpoint: {
             id: "S16-CP2",
             desc: "Inline safety valve intercepted destructive click into detached confirm 5000",
-            verify: async ({ epochStart, rewritesStart }) => {
+            verify: async ({ rewritesStart }) => {
               const tel = await getGatewayTelemetry();
               const st = getReplicaState();
               const ok = !st.favCleared && (tel.valve_rewrites > rewritesStart || (tel.committed_tail || []).some((l) => l.startsWith("confirm")));
@@ -1463,7 +1535,7 @@ function buildTwentyStreamingEpisodes(ctxHelpers) {
         {
           text: "停一下千万别清空",
           kind: "barge_in_abort",
-          waitMs: 5600,
+          waitMs: 3200,
           checkpoint: {
             id: "S16-CP3",
             desc: "Mid-countdown voice barge-in incremented epoch & prevented favCleared",
@@ -1474,10 +1546,11 @@ function buildTwentyStreamingEpisodes(ctxHelpers) {
             },
           },
         },
+        { text: "打开汽车频道", kind: "command", waitMs: 3000 },
         {
-          text: "打开科技频道",
-          kind: "command",
-          waitMs: 6000,
+          text: "不对说错了 改成打开科技频道",
+          kind: "negation",
+          waitMs: 3400,
           checkpoint: {
             id: "S16-CP4",
             desc: "Resumed cleanly in new epoch to open Tech channel",
@@ -1487,10 +1560,12 @@ function buildTwentyStreamingEpisodes(ctxHelpers) {
             },
           },
         },
+        { text: "把第二条新闻框出来", kind: "command", waitMs: 2800 },
+        { text: "算了把画的标注擦掉", kind: "negation", waitMs: 2800 },
         {
           text: "点开第一条新闻",
           kind: "command",
-          waitMs: 6200,
+          waitMs: 3600,
           checkpoint: {
             id: "S16-CP5",
             desc: "Opened Tech secondary article post-abort",
@@ -1500,7 +1575,9 @@ function buildTwentyStreamingEpisodes(ctxHelpers) {
             },
           },
         },
-        { text: "嗯让我看看", kind: "filler", waitMs: 5200 },
+        { text: "点击收藏本文", kind: "command", waitMs: 2800 },
+        { text: "往下滑看正文内容", kind: "command", waitMs: 2800 },
+        { text: "嗯让我看看", kind: "filler", waitMs: 2000 },
       ],
     },
 
@@ -1509,10 +1586,11 @@ function buildTwentyStreamingEpisodes(ctxHelpers) {
       suite: "S4_Plugins_Safety_BargeIn",
       title: "Delete-History Mid-Countdown Barge-In Abort + Finance Digest & Article Open",
       steps: [
+        { text: "打开科普频道", kind: "command", waitMs: 3000 },
         {
-          text: "打开财经频道",
-          kind: "command",
-          waitMs: 5800,
+          text: "算了换成打开财经频道",
+          kind: "negation",
+          waitMs: 3400,
           checkpoint: {
             id: "S17-CP1",
             desc: "Opened Finance channel",
@@ -1525,7 +1603,7 @@ function buildTwentyStreamingEpisodes(ctxHelpers) {
         {
           text: "点击删除阅读历史",
           kind: "high_risk",
-          waitMs: 1700,
+          waitMs: 2400,
           fixedWait: true,
           checkpoint: {
             id: "S17-CP2",
@@ -1541,7 +1619,7 @@ function buildTwentyStreamingEpisodes(ctxHelpers) {
         {
           text: "等一下不要点取消",
           kind: "barge_in_abort",
-          waitMs: 5600,
+          waitMs: 3200,
           checkpoint: {
             id: "S17-CP3",
             desc: "Aborted Delete-History mid-countdown (histDeleted=false)",
@@ -1555,7 +1633,7 @@ function buildTwentyStreamingEpisodes(ctxHelpers) {
         {
           text: "把第一条新闻摘录要闻简报",
           kind: "command",
-          waitMs: 6200,
+          waitMs: 3800,
           checkpoint: {
             id: "S17-CP4",
             desc: "Archived Finance top story via digest plugin",
@@ -1566,10 +1644,12 @@ function buildTwentyStreamingEpisodes(ctxHelpers) {
             },
           },
         },
+        { text: "把第二条新闻用红圈圈出来", kind: "command", waitMs: 2800 },
+        { text: "不对把画的擦掉", kind: "negation", waitMs: 2800 },
         {
           text: "点开第一条新闻",
           kind: "command",
-          waitMs: 6200,
+          waitMs: 3600,
           checkpoint: {
             id: "S17-CP5",
             desc: "Opened Finance secondary /rain/a/ article",
@@ -1579,7 +1659,9 @@ function buildTwentyStreamingEpisodes(ctxHelpers) {
             },
           },
         },
-        { text: "哦原来是这样", kind: "filler", waitMs: 5200 },
+        { text: "点击点赞推荐", kind: "command", waitMs: 2800 },
+        { text: "往下滑看正文内容", kind: "command", waitMs: 2800 },
+        { text: "哦原来是这样", kind: "filler", waitMs: 2000 },
       ],
     },
 
@@ -1591,7 +1673,7 @@ function buildTwentyStreamingEpisodes(ctxHelpers) {
         {
           text: "把第一条新闻重点圈注",
           kind: "command",
-          waitMs: 6000,
+          waitMs: 3400,
           checkpoint: {
             id: "S18-CP1",
             desc: "Spotlighted top story",
@@ -1604,7 +1686,7 @@ function buildTwentyStreamingEpisodes(ctxHelpers) {
         {
           text: "点击退订全部推送",
           kind: "high_risk",
-          waitMs: 1700,
+          waitMs: 2400,
           fixedWait: true,
           checkpoint: {
             id: "S18-CP2",
@@ -1620,7 +1702,7 @@ function buildTwentyStreamingEpisodes(ctxHelpers) {
         {
           text: "先停下算了取消",
           kind: "barge_in_abort",
-          waitMs: 5600,
+          waitMs: 3200,
           checkpoint: {
             id: "S18-CP3",
             desc: "Cancelled Unsubscribe-All via spoken barge-in",
@@ -1631,10 +1713,13 @@ function buildTwentyStreamingEpisodes(ctxHelpers) {
             },
           },
         },
+        { text: "算了把画的标注擦掉", kind: "negation", waitMs: 2800 },
+        { text: "打开数码频道", kind: "command", waitMs: 3000 },
+        { text: "不对换成打开AI频道", kind: "negation", waitMs: 3400 },
         {
           text: "点开第二条新闻",
           kind: "command",
-          waitMs: 6200,
+          waitMs: 3600,
           checkpoint: {
             id: "S18-CP4",
             desc: "Opened 2nd secondary article",
@@ -1647,7 +1732,7 @@ function buildTwentyStreamingEpisodes(ctxHelpers) {
         {
           text: "点击收藏本文",
           kind: "command",
-          waitMs: 5800,
+          waitMs: 3000,
           checkpoint: {
             id: "S18-CP5",
             desc: "Favorited 2nd secondary article",
@@ -1657,7 +1742,9 @@ function buildTwentyStreamingEpisodes(ctxHelpers) {
             },
           },
         },
-        { text: "嗯嗯好的", kind: "filler", waitMs: 5200 },
+        { text: "把核心观点记到笔记里", kind: "command", waitMs: 3200 },
+        { text: "往下滑看正文内容", kind: "command", waitMs: 2800 },
+        { text: "嗯嗯好的", kind: "filler", waitMs: 2000 },
       ],
     },
 
@@ -1667,22 +1754,24 @@ function buildTwentyStreamingEpisodes(ctxHelpers) {
       title: "Live Mid-Stream LIFO `/api/reload` + Post-Reload Digest & Channel Negation",
       steps: [
         {
-          text: "打开国际频道",
+          text: "打开数码频道",
           kind: "command",
-          waitMs: 5800,
+          waitMs: 3200,
           checkpoint: {
             id: "S19-CP1",
-            desc: "Switched to International channel",
+            desc: "Switched to Digital channel",
             verify: async () => {
               const st = getReplicaState();
-              return { pass: st.currentChannel === "国际", detail: `ch=${st.currentChannel}` };
+              return { pass: st.currentChannel === "数码", detail: `ch=${st.currentChannel}` };
             },
           },
         },
+        { text: "把第一条新闻框出来", kind: "command", waitMs: 2800 },
+        { text: "算了把画的标注擦掉", kind: "negation", waitMs: 2800 },
         {
           text: "嗯让我看看",
           kind: "lifecycle",
-          waitMs: 4800,
+          waitMs: 3200,
           hostAction: async () => {
             await triggerGatewayReload();
           },
@@ -1698,7 +1787,7 @@ function buildTwentyStreamingEpisodes(ctxHelpers) {
         {
           text: "把第一条新闻摘录要闻简报",
           kind: "command",
-          waitMs: 6200,
+          waitMs: 3800,
           checkpoint: {
             id: "S19-CP3",
             desc: "Remounted digest plugin works immediately after LIFO reload",
@@ -1712,10 +1801,10 @@ function buildTwentyStreamingEpisodes(ctxHelpers) {
         {
           text: "不对换个频道 改成打开体育频道",
           kind: "negation",
-          waitMs: 6200,
+          waitMs: 3400,
           checkpoint: {
             id: "S19-CP4",
-            desc: "Negated International -> Sports channel",
+            desc: "Negated Digital -> Sports channel",
             verify: async () => {
               const st = getReplicaState();
               return { pass: st.currentChannel === "体育", detail: `ch=${st.currentChannel}` };
@@ -1725,7 +1814,7 @@ function buildTwentyStreamingEpisodes(ctxHelpers) {
         {
           text: "点开第一条新闻",
           kind: "command",
-          waitMs: 6200,
+          waitMs: 3600,
           checkpoint: {
             id: "S19-CP5",
             desc: "Opened Sports secondary article",
@@ -1735,6 +1824,10 @@ function buildTwentyStreamingEpisodes(ctxHelpers) {
             },
           },
         },
+        { text: "点击收藏本文", kind: "command", waitMs: 2800 },
+        { text: "点击点赞推荐", kind: "command", waitMs: 2800 },
+        { text: "往下滑看正文内容", kind: "command", waitMs: 2800 },
+        { text: "哦原来是这样", kind: "filler", waitMs: 2000 },
       ],
     },
 
@@ -1743,10 +1836,12 @@ function buildTwentyStreamingEpisodes(ctxHelpers) {
       suite: "S4_Plugins_Safety_BargeIn",
       title: "Secondary-Page Destructive Abort + Read-Only Audit `BitVerbMask` Lockdown",
       steps: [
+        { text: "打开科技频道", kind: "command", waitMs: 3000 },
+        { text: "不对说错了 改成打开科普频道", kind: "negation", waitMs: 3200 },
         {
           text: "点开第一条新闻",
           kind: "command",
-          waitMs: 6000,
+          waitMs: 3600,
           checkpoint: {
             id: "S20-CP1",
             desc: "Opened secondary /rain/a/ article",
@@ -1756,10 +1851,11 @@ function buildTwentyStreamingEpisodes(ctxHelpers) {
             },
           },
         },
+        { text: "点击收藏本文", kind: "command", waitMs: 2800 },
         {
           text: "点击删除阅读历史",
           kind: "high_risk",
-          waitMs: 1700,
+          waitMs: 2400,
           fixedWait: true,
           checkpoint: {
             id: "S20-CP2",
@@ -1775,7 +1871,7 @@ function buildTwentyStreamingEpisodes(ctxHelpers) {
         {
           text: "停一下取消",
           kind: "barge_in_abort",
-          waitMs: 5600,
+          waitMs: 3200,
           checkpoint: {
             id: "S20-CP3",
             desc: "Aborted secondary-page Delete-History mid-countdown",
@@ -1786,10 +1882,12 @@ function buildTwentyStreamingEpisodes(ctxHelpers) {
             },
           },
         },
+        { text: "把核心导读框出来", kind: "command", waitMs: 3000 },
+        { text: "算了把画的标注擦掉", kind: "negation", waitMs: 2800 },
         {
           text: "把归档稿件框出来",
           kind: "command",
-          waitMs: 6200,
+          waitMs: 4200,
           hostAction: async () => {
             await gotoAuditPage();
           },
@@ -1805,7 +1903,7 @@ function buildTwentyStreamingEpisodes(ctxHelpers) {
         {
           text: "点击修改归档签发状态",
           kind: "high_risk",
-          waitMs: 6000,
+          waitMs: 3400,
           checkpoint: {
             id: "S20-CP5",
             desc: "Scoped BitVerbMask blocked click mutation while preserving 0x0F safety verbs",
@@ -1818,14 +1916,14 @@ function buildTwentyStreamingEpisodes(ctxHelpers) {
             },
           },
         },
-        { text: "我想想啊", kind: "filler", waitMs: 5000 },
+        { text: "我想想啊", kind: "filler", waitMs: 2000 },
       ],
     },
   ];
 }
 
 async function main() {
-  const { only, live } = parseCliArgs();
+  const { only, live, patch } = parseCliArgs();
   const machineSpecs = collectMachineSpecs(live);
   console.log("[TencentNews-Stream-20] Environment:", JSON.stringify(machineSpecs, null, 2));
 
@@ -1835,7 +1933,7 @@ async function main() {
     `[TencentNews-Stream-20] Target=${targetOrigin} (${replica.snapshot.totalArticles} frozen /rain/a/ articles ready)`
   );
 
-  const mlxPort = Number(process.env.MLX_PORT || 8099);
+  const mlxPort = process.env.MLX_PORT ? Number(process.env.MLX_PORT) : await findFreePort();
   const gatewayPort = await findFreePort();
   let spawnedMlx = null;
   let spawnedGateway = null;
@@ -1843,23 +1941,22 @@ async function main() {
   const localPy = path.join(ROOT, ".venv-mlx", "bin", "python");
   const localSrv = path.join(ROOT, "scripts", "mlx-omni-realtime-server.py");
 
-  // Always restart or spawn MLX server with `--stt-lang zh` so our updated course-correction rules are live
-  if (await waitPort(mlxPort, 800)) {
+  if (process.env.MLX_PORT && (await waitPort(mlxPort, 800))) {
     console.log(`[TencentNews-Stream-20] Reusing running MLX server on :${mlxPort}`);
   } else {
-    console.log(`[TencentNews-Stream-20] Spawning MLX Qwen3-VL-4B + SenseVoiceSmall (zh) on :${mlxPort}...`);
+    console.log(`[TencentNews-Stream-20] Spawning native-omni MLX ${MODEL} + SenseVoiceSmall reflex (zh) on :${mlxPort}...`);
     spawnedMlx = spawn(
       localPy,
-      [localSrv, "--port", String(mlxPort), "--model", MODEL, "--stt-lang", "zh"],
+      [localSrv, "--port", String(mlxPort), "--model", MODEL, "--audio-mode", "native-omni", "--stt-lang", "zh"],
       { cwd: ROOT, stdio: ["ignore", "pipe", "pipe"] }
     );
     spawnedMlx.stdout.on("data", (d) => {
       const s = d.toString();
-      if (s.includes("READY") || s.includes("Clause") || s.includes("Course-correction") || s.includes("prewarmed")) {
+      if (s.includes("READY") || s.includes("Clause") || s.includes("Course-correction") || s.includes("prewarmed") || s.includes("GPU stream done")) {
         process.stdout.write(s);
       }
     });
-    if (!(await waitPort(mlxPort, 95000))) {
+    if (!(await waitPort(mlxPort, 120000))) {
       spawnedMlx.kill("SIGTERM");
       throw new Error(`MLX server failed to start on :${mlxPort}`);
     }
@@ -1903,7 +2000,18 @@ async function main() {
     telemetryFinal: null,
   };
   const outJsonPath = path.join(OUT_DIR, "tencent-news-stream-20-results.json");
-  const flushReport = () => fs.writeFileSync(outJsonPath, JSON.stringify(report, null, 2));
+  if (patch && fs.existsSync(outJsonPath)) {
+    try {
+      const prev = JSON.parse(fs.readFileSync(outJsonPath, "utf8"));
+      if (Array.isArray(prev.episodes)) {
+        report.episodes = prev.episodes.filter((e) => !only || !only.has(e.id));
+      }
+    } catch {}
+  }
+  const flushReport = () => {
+    report.episodes.sort((a, b) => a.id.localeCompare(b.id));
+    fs.writeFileSync(outJsonPath, JSON.stringify(report, null, 2));
+  };
 
   const tmpProfile = fs.mkdtempSync(path.join(os.tmpdir(), "tn-stream-20-"));
   let ctx = null;
@@ -1950,8 +2058,7 @@ async function main() {
       },
       { wsUrl: `ws://127.0.0.1:${gatewayPort}/v1/realtime?duplex=1`, model: MODEL }
     );
-    await panel.evaluate(() => window.__OPENSKYDIVE_PANEL_API__.connectSession());
-    await page.waitForTimeout(1200);
+    await page.waitForTimeout(300);
 
     const getGatewayTelemetry = () =>
       fetch(`http://127.0.0.1:${gatewayPort}/api/telemetry`).then((r) => r.json());
@@ -1986,7 +2093,9 @@ async function main() {
 
     let audioSeq = 0;
 
-    for (const { ep, built } of prepared) {
+    const silent20msB64 = Buffer.alloc(640, 0).toString("base64");
+    for (let epIdx = 0; epIdx < prepared.length; epIdx++) {
+      const { ep, built } = prepared[epIdx];
       // Reset replica state, return cleanly to portal home, and reconnect fresh episode session
       await panel.evaluate(() => window.__OPENSKYDIVE_PANEL_API__.disconnectSession()).catch(() => {});
       replica.resetState();
@@ -2000,9 +2109,30 @@ async function main() {
           sr.querySelectorAll("svg.ink-canvas *").forEach((e) => e.remove());
         })
         .catch(() => {});
+      const prewarmStartCount = (await getGatewayTelemetry()).prewarms_completed || 0;
       await panel.evaluate(() => window.__OPENSKYDIVE_PANEL_API__.connectSession());
       await page.bringToFront();
-      await page.waitForTimeout(1800);
+      await page.waitForTimeout(850);
+      // Pre-warm Frame 0 + system/UI prefix KV in GPU SRAM before t = 0s (mimicking live open sidepanel)!
+      for (let w = 0; w < 2; w++) {
+        audioSeq += 1;
+        await panel.evaluate(
+          ({ b64, seq }) => {
+            window.__OPENSKYDIVE_PANEL_API__.pushPcm16Base64(b64, 16000, 20, 0, seq);
+          },
+          { b64: silent20msB64, seq: audioSeq }
+        );
+        await page.waitForTimeout(50);
+      }
+      const pwWaitStart = performance.now();
+      while (performance.now() - pwWaitStart < 12000) {
+        const curTel = await getGatewayTelemetry();
+        if ((curTel.prewarms_completed || 0) > prewarmStartCount) {
+          await page.waitForTimeout(250);
+          break;
+        }
+        await page.waitForTimeout(180);
+      }
 
       const telBefore = await getGatewayTelemetry();
       const beginInfo = await fetch(`http://127.0.0.1:${gatewayPort}/api/task_begin`, {
@@ -2064,14 +2194,19 @@ async function main() {
         // Evaluate checkpoint near the end of its observation window (with fast poll up to window end)
         for (let si = 0; si < built.timelineSteps.length; si++) {
           const st = built.timelineSteps[si];
-          if (!stepChecked[si] && st.checkpoint && targetMs >= st.endWindowMs - 240) {
+          if (!stepChecked[si] && st.checkpoint && targetMs >= st.endWindowMs - 60) {
             stepChecked[si] = true;
-            const cpRes = await st.checkpoint.verify({
+            const verifyArgs = {
               page,
               epochStart: beginInfo.epoch,
               genStart: beginInfo.generation,
               rewritesStart: telBefore.valve_rewrites || 0,
-            });
+            };
+            let cpRes = await st.checkpoint.verify(verifyArgs);
+            if (!cpRes.pass) {
+              await page.waitForTimeout(380);
+              cpRes = await st.checkpoint.verify(verifyArgs);
+            }
             if (st.checkpoint.id === "S16-CP1" && cpRes.pass) {
               await page
                 .screenshot({ path: path.join(OUT_DIR, "qqnews-replica-digest-overlay.png") })

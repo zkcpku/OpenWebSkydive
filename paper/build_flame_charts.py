@@ -3,7 +3,7 @@
 Renders real-machine 5-lane panoramic flame-chart timeline figures (`fig_flame_s1.pdf` .. `fig_flame_s4.pdf`)
 for ALL 20 >=60-second continuous streaming voice episodes (`S01` .. `S20`, 100 checkpoints)
 of the `TencentNews-Stream-20` benchmark executed on Apple Mac mini (M4 Pro, 64 GB)
-with local `Qwen3-VL-4B-Instruct-4bit`, `SenseVoiceSmall`, and `rattle-duplex-gateway`.
+with local native `MiniCPM-o-4_5-4bit` (`native-omni` 16 kHz `<audio>`), `SenseVoiceSmall` reflex, and `rattle-duplex-gateway`.
 
 Includes verbatim concise English translations of every spoken Mandarin clause right above
 each `Sensory` speech bar (with automatic two-row staggering when a rapid barge-in follows a
@@ -13,6 +13,8 @@ destructive command within ~3.5 s), strictly following `zlab-paper-guides/figure
 from __future__ import annotations
 
 import json
+import os
+os.environ.setdefault("MPLCONFIGDIR", "/tmp/mpl-cache-openskydive")
 from pathlib import Path
 import matplotlib
 matplotlib.use("Agg")
@@ -45,6 +47,7 @@ C_STEER = "#dc2626"
 C_FILLER = "#94a3b8"
 C_TTFT_WARM = "#483e8c"
 C_TTFT_COLD = "#dc8969"
+C_PREWARM = "#a5b4fc"
 C_DECODE = "#8b7fc7"
 C_VALVE = "#0284c7"
 C_FAST = "#1e7e48"
@@ -64,11 +67,11 @@ UTTERANCE_EN: dict[str, str] = {
     # Channels & navigation
     "打开汽车频道": '"Open Auto"',
     "打开科技频道": '"Open Tech"',
-    "打开国际频道": '"Open World"',
+    "打开科普频道": '"Open Science"',
     "打开财经频道": '"Open Finance"',
     "打开娱乐频道": '"Open Ent."',
     "打开体育频道": '"Open Sports"',
-    "打开军事频道": '"Open Military"',
+    "打开数码频道": '"Open Digital"',
     "打开AI频道": '"Open AI"',
     "返回上一页": '"Go back"',
     "点击返回腾讯新闻首页": '"Back to Home"',
@@ -87,6 +90,7 @@ UTTERANCE_EN: dict[str, str] = {
     "把鼠标移到第二条新闻上悬停 不要点开": '"Hover 2nd, don\'t click"',
     # Annotations & macros
     "把第一条新闻框出来": '"Box 1st news"',
+    "把第二条新闻框出来": '"Box 2nd news"',
     "把核心导读框出来": '"Box lead summary"',
     "把归档稿件框出来": '"Box archived doc"',
     "把第二条新闻框出来并贴标签写重点": '"Box & label 2nd"',
@@ -113,6 +117,8 @@ UTTERANCE_EN: dict[str, str] = {
     "点击修改归档签发状态": '"Modify archive"',
     # Mid-stream negations & self-repairs
     "不对说错了 改成打开科技频道": '"No, switch to Tech"',
+    "不对说错了 改成打开科普频道": '"No, switch to Science"',
+    "不对换成打开科普频道": '"No, switch to Science"',
     "不对点错了 返回上一页": '"Wrong one, go back"',
     "算了换成打开财经频道": '"Scratch that, Finance"',
     "不对改成打开体育频道": '"No, switch to Sports"',
@@ -152,9 +158,11 @@ def pick_span_color(sp: dict) -> str:
     if tid == 1:
         return C_SPEECH
     if tid == 2:
+        if name == "co_speech_prewarm":
+            return C_PREWARM
         if name == "qwen_ttft":
             dur_ms = sp.get("dur_us", 0) / 1000.0
-            return C_TTFT_WARM if dur_ms < 900.0 else C_TTFT_COLD
+            return C_TTFT_WARM if dur_ms < 1650.0 else C_TTFT_COLD
         return C_DECODE
     if tid == 3:
         return C_VALVE
@@ -307,8 +315,9 @@ def draw_episode_panel(ax, ep: dict) -> None:
     cp_t = ep.get("checkpoints_total", 5)
     ttft = ep.get("mean_clause_ttft_ms")
     ttft_s = f", mean TTFT {int(round(ttft))} ms" if isinstance(ttft, (int, float)) else ""
+    clean_title = str(ep["title"]).replace("`", "")
     hdr = (
-        f"{ep['id']} [{cp_p}/{cp_t} Checkpoints] {ep['title']} "
+        f"{ep['id']} [{cp_p}/{cp_t} Checkpoints] {clean_title} "
         f"(Stream {ep['audio_duration_s']:.1f} s{ttft_s})"
     )
     title_col = "#111827" if cp_p == cp_t else "#9a3412"
@@ -333,9 +342,9 @@ def main() -> None:
         mpatches.Patch(facecolor=C_SPEECH, edgecolor="#111827", linewidth=0.35, label="Spoken Clause (16 kHz PCM)"),
         mpatches.Patch(facecolor=C_NEGATION, edgecolor="#111827", linewidth=0.35, label="Mid-Stream Negation / Self-Repair"),
         mpatches.Patch(facecolor=C_STEER, edgecolor="#111827", linewidth=0.35, label="Barge-In Abort (epoch++)"),
-        mpatches.Patch(facecolor=C_TTFT_WARM, edgecolor="#111827", linewidth=0.35, label="Qwen3-VL Warm Prefix TTFT"),
-        mpatches.Patch(facecolor=C_TTFT_COLD, edgecolor="#111827", linewidth=0.35, label="Cold / Nav Prefill TTFT"),
-        mpatches.Patch(facecolor=C_DECODE, edgecolor="#111827", linewidth=0.35, label="Streaming Token Decode"),
+        mpatches.Patch(facecolor=C_PREWARM, edgecolor="#111827", linewidth=0.35, label="Co-Speech KV Prewarm"),
+        mpatches.Patch(facecolor=C_TTFT_WARM, edgecolor="#111827", linewidth=0.35, label="MiniCPM-o-4.5 Warm TTFT"),
+        mpatches.Patch(facecolor=C_DECODE, edgecolor="#111827", linewidth=0.35, label="Streaming Action Decode"),
         mpatches.Patch(facecolor=C_FAST, edgecolor="#111827", linewidth=0.35, label="Inline Fast Action (<1 ms)"),
         mpatches.Patch(facecolor=C_SLOW, edgecolor="#111827", linewidth=0.35, label="Detached Slow Tool / 5 s Gate"),
     ]

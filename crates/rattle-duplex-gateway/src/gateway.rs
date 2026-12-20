@@ -48,6 +48,7 @@ pub struct SharedGatewayState {
     pub awaiting_first_token: bool,
     pub ttft_samples_ms: Vec<f64>,
     pub turn_e2e_samples_ms: Vec<f64>,
+    pub prewarms_completed: u64,
     pub spans: Vec<PerfettoSpan>,
     pub task_start_us: u64,
     pub task_span_cursor: usize,
@@ -74,6 +75,7 @@ impl SharedGatewayState {
             awaiting_first_token: false,
             ttft_samples_ms: Vec::new(),
             turn_e2e_samples_ms: Vec::new(),
+            prewarms_completed: 0,
             spans: Vec::new(),
             task_start_us: 0,
             task_span_cursor: 0,
@@ -138,6 +140,7 @@ impl SharedGatewayState {
             "avg_valve_us": (avg_valve_us * 1000.0).round() / 1000.0,
             "ttft_samples_ms": self.ttft_samples_ms,
             "avg_ttft_ms": (avg_ttft_ms * 100.0).round() / 100.0,
+            "prewarms_completed": self.prewarms_completed,
             "turn_e2e_samples_ms": self.turn_e2e_samples_ms,
             "committed_count": self.fence.committed_ledger.len(),
             "committed_tail": self.fence.committed_ledger.iter().rev().take(12).cloned().collect::<Vec<_>>(),
@@ -730,6 +733,12 @@ fn process_upstream_json(
                             12,
                             json!({"old_epoch": old_ep, "new_epoch": new_ep, "transcript": transcript}),
                         );
+                        let cursor = st.task_span_cursor;
+                        for sp in st.spans.iter_mut().skip(cursor) {
+                            if sp.name == "async_confirm_gate" && sp.ts_us < ts_us && sp.ts_us + sp.dur_us > ts_us {
+                                sp.dur_us = ts_us.saturating_sub(sp.ts_us).max(10_000);
+                            }
+                        }
                     } else {
                         st.context.append_clean_turn(format!("user: {}", transcript.trim()));
                         st.turn_started_at = Some(Instant::now());
@@ -776,6 +785,23 @@ fn process_upstream_json(
             };
 
             dispatch_parsed_events(msg_type, events, state)
+        }
+        "response.prewarm.done" => {
+            if let Ok(mut st) = state.lock() {
+                st.prewarms_completed += 1;
+                let dur_ms = val.get("dur_ms").and_then(|v| v.as_f64()).unwrap_or(150.0);
+                let dur_us = (dur_ms * 1000.0) as u64;
+                let now_us = st.now_us();
+                st.record_span(
+                    "co_speech_prewarm",
+                    "cognitive",
+                    2,
+                    now_us.saturating_sub(dur_us),
+                    dur_us.max(1000),
+                    json!({"dur_ms": dur_ms}),
+                );
+            }
+            Vec::new()
         }
         "response.done" => {
             let current_epoch = state.lock().map(|s| s.fence.epoch).unwrap_or(1);
@@ -895,7 +921,7 @@ fn dispatch_parsed_events(
                                         .append_clean_turn(format!("assistant: {committed_line}"));
                                     if is_slow_async {
                                         let async_dur = if committed_line.starts_with("confirm ") {
-                                            850_000u64
+                                            5_000_000u64
                                         } else {
                                             vfs_dur_us
                                         };
@@ -962,7 +988,7 @@ fn is_pure_abort_transcript(txt: &str) -> bool {
         return false;
     }
     let has_replacement = [
-        "改成", "换成", "重新", "擦掉", "清除", "退回", "返回", "切到", "切换", "点开", "打开", "点击", "搜索", "搜一下", "框出", "圈出", "高亮", "摘录", "收录",
+        "改成", "换成", "重新", "擦掉", "清除", "退回", "返回", "切到", "切换", "点开", "打开", "点击", "搜索", "搜一下", "框出", "圈出", "高亮", "标黄", "画一", "摘录", "收录", "移到", "悬停", "指一下", "输入",
     ]
     .iter()
     .any(|k| txt.contains(k));

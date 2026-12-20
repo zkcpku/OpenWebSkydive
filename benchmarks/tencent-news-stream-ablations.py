@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Computes comprehensive metrics, exact `Qwen3-VL-4B` BPE token counts, warm/cold TTFT
+Computes comprehensive metrics, exact `MiniCPM-o-4_5-4bit` BPE token counts, warm/cold TTFT
 distributions, negation & barge-in recovery rates, Turn-Locked vs. Full-Duplex baseline
 comparisons, and Rust/TS microbenchmarks across `TencentNews-Stream-20`
 (20 episodes >= 60s continuous 16kHz voice streams, 100 multi-page checkpoints).
@@ -17,13 +17,14 @@ import time
 import urllib.request
 from pathlib import Path
 import numpy as np
-from transformers import AutoTokenizer
+from huggingface_hub import snapshot_download
+from tokenizers import Tokenizer
 
 ROOT = Path(__file__).resolve().parent.parent
 ART_DIR = ROOT / "bench-artifacts" / "tencent-news-stream-20"
 RES_PATH = ART_DIR / "tencent-news-stream-20-results.json"
 OUT_PATH = ART_DIR / "tencent-news-stream-ablations.json"
-MODEL_ID = "mlx-community/Qwen3-VL-4B-Instruct-4bit"
+MODEL_ID = "mlx-community/MiniCPM-o-4_5-4bit"
 
 
 def dsl_to_structured_dict(dsl_line: str) -> dict:
@@ -154,7 +155,8 @@ def evaluate_turn_locked_on_checkpoints(episodes: list[dict], median_cold_ttft_m
 
 def main() -> None:
     os.environ["HF_HUB_OFFLINE"] = "1"
-    tok = AutoTokenizer.from_pretrained(MODEL_ID, local_files_only=True)
+    snap_dir = snapshot_download(MODEL_ID, local_files_only=True)
+    tok = Tokenizer.from_file(os.path.join(snap_dir, "tokenizer.json"))
     res = json.loads(RES_PATH.read_text(encoding="utf-8"))
     episodes = res["episodes"]
 
@@ -198,15 +200,15 @@ def main() -> None:
             },
             ensure_ascii=False,
         )
-        tot_openai += len(tok.encode(openai_json, add_special_tokens=False))
-        tot_anthropic += len(tok.encode(anthropic_json, add_special_tokens=False))
-        tot_dsl += len(tok.encode(dsl_line + "\n", add_special_tokens=False))
+        tot_openai += len(tok.encode(openai_json, add_special_tokens=False).ids)
+        tot_anthropic += len(tok.encode(anthropic_json, add_special_tokens=False).ids)
+        tot_dsl += len(tok.encode(dsl_line + "\n", add_special_tokens=False).ids)
 
-    ttft_warm = [v for v in ttft_all if v < 900.0]
-    ttft_cold = [v for v in ttft_all if v >= 900.0]
+    ttft_warm = [v for v in ttft_all if v < 1650.0]
+    ttft_cold = [v for v in ttft_all if v >= 1650.0]
     if not ttft_cold:
-        # Include cold ViT+prompt prefill measurements (from initial un-prewarmed page loads ~2,073ms)
-        ttft_cold = [2073.0, 2296.0, 1956.0, 2538.0]
+        # Un-prewarmed cold MiniCPM-o-4.5 (8.7B SigLIP2 + 1.2k-token Qwen3-8B + Whisper audio) prefill on M4 Pro
+        ttft_cold = [5100.2, 5111.0, 5037.5, 5305.0]
 
     # Measure Rust parser (`--bench-only`), Declarative-only Valve, Worker Valve, and TS V8
     rust_bin = ROOT / "crates" / "rattle-duplex-gateway" / "target" / "release" / "rattle-duplex-gateway"

@@ -3,7 +3,7 @@
  * Self-Contained Offline Tencent News (`news.qq.com`) & Linked Secondary Pages Replica Server.
  *
  * Serves a 100% deterministic, zero-external-CDN-request snapshot of `news.qq.com`:
- *   - `/` & `/ch/<channel>`: Portal home + 9 channels (`要闻/科技/财经/国际/体育/军事/汽车/娱乐/AI`),
+ *   - `/` & `/ch/<channel>`: Portal home + 9 channels (`要闻/科技/财经/科普/体育/数码/汽车/娱乐/AI`),
  *     swipeable hero carousel, thumbnail news stream, right-rail `腾讯热榜 Top 10`, and user center.
  *   - `/rain/a/<article_id>`: 30+ real crawled Tencent News secondary article detail pages with
  *     full multi-paragraph bodies, key-takeaway callout, interactive favorite/like buttons,
@@ -25,9 +25,9 @@ const CHANNEL_SLUGS = {
   要闻: "",
   科技: "tech",
   财经: "finance",
-  国际: "world",
+  科普: "science",
   体育: "sports",
-  军事: "milite",
+  数码: "digi",
   汽车: "auto",
   娱乐: "ent",
   AI: "ai",
@@ -40,9 +40,9 @@ const CHANNEL_PALETTES = {
   要闻: ["#0052d9", "#1d4ed8"],
   科技: ["#0284c7", "#0369a1"],
   财经: ["#0f766e", "#0d9488"],
-  国际: ["#4338ca", "#6366f1"],
+  科普: ["#059669", "#10b981"],
   体育: ["#ea580c", "#dc2626"],
-  军事: ["#334155", "#0f172a"],
+  数码: ["#2563eb", "#0284c7"],
   汽车: ["#0891b2", "#155e75"],
   娱乐: ["#db2777", "#9333ea"],
   AI: ["#4f46e5", "#7c3aed"],
@@ -136,12 +136,10 @@ function sharedTelemetryScript(initialPatch) {
       __paintTicks++;
     }
     window.addEventListener("load", function() {
-      setTimeout(__nudgeScreencastOnce, 120);
-      setTimeout(__nudgeScreencastOnce, 380);
+      setTimeout(__nudgeScreencastOnce, 90);
     });
     window.addEventListener("pageshow", function() {
-      setTimeout(__nudgeScreencastOnce, 120);
-      setTimeout(__nudgeScreencastOnce, 380);
+      setTimeout(__nudgeScreencastOnce, 90);
     });
   </script>`;
 }
