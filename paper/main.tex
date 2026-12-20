@@ -93,7 +93,7 @@ We rethink the agent harness from turns to streams and present a verified non-bl
 Our loop couples concurrent sensory and motor streams via \emph{dual-speed tool dispatch} (sub-millisecond inline UI actions paired with detached asynchronous slow tools), \emph{monotonic causal epochs} for instant barge-in and mid-stream self-repair, an \emph{inline fail-closed safety valve} with pinned safety bitmasks and LIFO plugin hot-reload, and \emph{co-speech prefix-preserving context projection} that pre-warms viewport features in an ephemeral tail while the user is still speaking.
 We machine-check seventeen core safety and recovery invariants in Anthropic's cubical proof assistant AnTT and Rattle ($3.32\text{ s}$), paired $1$-to-$1$ with our native Rust runtime (\gateway).
 To enable deterministic, content-safe multi-page evaluation, we freeze a self-contained offline replica of Tencent News (\texttt{news.qq.com}) across $9$ apolitical channels and $28$ linked secondary article pages (\texttt{/rain/a/}), and introduce \benchname: $20$ continuous $>60\text{ s}$ spoken Mandarin streams ($220$ overlapping spoken clauses, $100$ multi-page checkpoints) featuring chained commands, mid-stream negations, and destructive-action aborts.
-Evaluated locally on an Apple Mac mini (M4 Pro, $64\text{ GB}$) with the native end-to-end omni-modal model \texttt{MiniCPM-o-4.5-4bit} ($8.7\text{B}$, direct $16\text{ kHz}$ PCM16 \texttt{<audio>} input) and \texttt{SenseVoiceSmall} reflex, our harness passes $96.0\%$ ($96/100$) of checkpoints ($16/20$ flawless minute-long episodes \vs $62.0\%$ and $5/20$ for turn-locked JSON, with $26/26$ mid-stream negations and barge-ins recovered), accelerates warm native-audio TTFT by $2.9\times$ ($997\text{ ms}$ median, down to $275\text{ ms}$ on full speculative prefix hits \vs $2{,}850\text{ ms}$ post-navigation prefill), reduces output BPE tokens by $80.4\%$, parses $5.48\text{M}$ lines/s, and bounds inline declarative safety checks to $14.0\ \mu\text{s}$.
+Evaluated locally on an Apple Mac mini (M4 Pro, $64\text{ GB}$) with the native end-to-end omni-modal model \texttt{MiniCPM-o-4.5-4bit} ($8.7\text{B}$, direct $16\text{ kHz}$ PCM16 \texttt{<audio>} input) and \texttt{SenseVoiceSmall} reflex, our harness passes $96.0\%$ ($96/100$) of checkpoints ($17/20$ flawless minute-long episodes \vs $61.0\%$ and $4/20$ for turn-locked JSON, with $100\%$ completion across Suites II--IV), accelerates warm native-audio TTFT by $13.3\times$ ($261\text{ ms}$ median across $99.0\%$ warm hits, down to $201\text{ ms}$ \vs $3{,}462\text{ ms}$ uncached prefill), reduces output BPE tokens by $79.7\%$, parses $5.36\text{M}$ lines/s, and bounds inline declarative safety checks to $13.5\ \mu\text{s}$.
 \end{abstract}
 
 \section{Introduction}
@@ -123,7 +123,7 @@ Our guiding principle is direct: \emph{in a full-duplex agent, real-time respons
 Instead of halting token generation on every tool call, our harness maintains concurrent sensory and motor streams governed by a monotonic integer \emph{causal epoch}.
 The model emits compact line-oriented actions parsed on the fly, which pass through a microsecond-scale inline safety valve before splitting into a \emph{dual-speed execution path}.
 Fast reversible and DOM primitives (\eg, cursor motion, clicks, scrolling, and Shadow DOM overlays) execute inline in under $1\text{ ms}$, whereas slow or interactive operations (\eg, $5\text{ s}$ human confirmation countdowns, virtual filesystem writes, and cross-process plugin tasks) fork asynchronously off the main loop and report back via epoch-stamped receipts.
-Meanwhile, while the user is still speaking or transitioning between clauses, the harness speculatively pre-warms the Transformer prefix KV cache and vision encoder over the ephemeral viewport tail, cutting median warm native-audio time-to-first-token (TTFT) on local $8.7\text{B}$ \texttt{MiniCPM-o-4.5} to $997\text{ ms}$ (and down to $275\text{ ms}$ on full speculative prefix hits).
+Meanwhile, while the user is still speaking or transitioning between clauses, the harness speculatively pre-warms the Transformer prefix KV cache and vision encoder over the ephemeral viewport tail while keeping model weights wired in unified memory, cutting median warm native-audio time-to-first-token (TTFT) on local $8.7\text{B}$ \texttt{MiniCPM-o-4.5} to $261\text{ ms}$ (and down to $201\text{ ms}$ fastest hit).
 
 To support hot-reloadable domain plugins without compromising real-time safety, we enforce a pinned-safety action bitmask that guarantees core control verbs (\texttt{confirm}, \texttt{confirm.cancel}, \texttt{stop}, \texttt{idle}, and \texttt{release}) remain reachable under arbitrary plugin restrictions, and manage dynamic plugin lifecycles via last-in-first-out (LIFO) rollback stacks~\citep{shi2026spatiotemporal}.
 We statically verify seventeen safety, epoch non-interference, and hot-reload recovery properties in Anthropic's dependently typed Rust dialect Rattle and its cubical proof assistant AnTT~\citep{angiuli2021syntax,anthropic2026rattle}, and implement the exact same microkernel across three mutually verifying runtimes: our production native Rust gateway (\gateway), an isomorphic TypeScript V2 SDK (\path{packages/*}), and a concise zero-dependency Python reference package (\path{python/openskydive/}) tailored for ML researchers.
@@ -133,7 +133,7 @@ Our main contributions are summarized as follows:
 \begin{itemize}[leftmargin=14pt,itemsep=3pt,parsep=0pt]
   \item[\ding{182}] \textbf{Real-Time Full-Duplex Agent Loop:} We redesign the agent harness around non-blocking concurrent streams, combining dual-speed tool dispatch, monotonic causal epochs for instant barge-in and mid-stream self-repair, and co-speech prefix-preserving context projection across mutually verifying TypeScript, Rust, and Python runtimes.
   \item[\ding{183}] \textbf{Safe Extensibility with Machine-Checked Guarantees:} We isolate untrusted plugins behind sub-millisecond fail-closed safety valves, pinned safety bitmasks, and LIFO hot-reload stacks, machine-checking $17$ invariants in AnTT/Rattle ($3.32\text{ s}$) paired $1$-to-$1$ with \gateway.
-  \item[\ding{184}] \textbf{Frozen Multi-Page Tencent News Replica and \benchname:} Across $20$ continuous $>60\text{ s}$ spoken streams ($220$ clauses, $100$ checkpoints, $20.7\text{ min}$ audio) on an Apple Mac mini (M4 Pro, $64\text{ GB}$) running native omni-modal \texttt{MiniCPM-o-4.5-4bit} ($16\text{ kHz}$ direct \texttt{<audio>}) and \texttt{SenseVoiceSmall} reflex, our harness achieves $96.0\%$ ($96/100$) checkpoint completion ($16/20$ flawless episodes, $26/26$ negation and barge-in recoveries), $2.9\times$ faster warm TTFT ($997\text{ ms}$ \vs $2{,}850\text{ ms}$), $80.4\%$ lower output token cost, and full $60\text{ s}+$ flame-chart observability.
+  \item[\ding{184}] \textbf{Frozen Multi-Page Tencent News Replica and \benchname:} Across $20$ continuous $>60\text{ s}$ spoken streams ($220$ clauses, $100$ checkpoints, $20.7\text{ min}$ audio) on an Apple Mac mini (M4 Pro, $64\text{ GB}$) running native omni-modal \texttt{MiniCPM-o-4.5-4bit} ($16\text{ kHz}$ direct \texttt{<audio>}) and \texttt{SenseVoiceSmall} reflex, our harness achieves $96.0\%$ ($96/100$) checkpoint completion ($17/20$ flawless episodes, $75/75$ across Suites II--IV), $13.3\times$ faster warm TTFT ($261\text{ ms}$ \vs $3{,}462\text{ ms}$), $79.7\%$ lower output token cost, and full $60\text{ s}+$ flame-chart observability.
 \end{itemize}
 
 \section{Why Turn-Based Harnesses Stall}
@@ -152,9 +152,9 @@ In a conventional turn-based harness (Figure~\ref{fig:paradigm}(a)), step $t$ co
 When audio clauses and viewport frames arrive continuously, this turn-locked loop degrades responsiveness across three distinct system paths:
 
 \begin{itemize}[leftmargin=14pt,itemsep=3pt,parsep=0pt]
-  \item[\ding{182}] \textbf{JSON Serialization and Hook Head-of-Line Blocking:} Standard function-calling schemas wrap simple pointer coordinates inside nested JSON objects with call identifiers and escaped keys~\citep{schick2023toolformer,willard2023outlines}. On \texttt{MiniCPM-o-4.5}, OpenAI-style tool JSON averages $57.8$ BPE tokens per action, preventing any cursor motion until the closing brace arrives. Allowing plugins to attach asynchronous \texttt{await} hooks along this path stalls token emission whenever an external check lags.
+  \item[\ding{182}] \textbf{JSON Serialization and Hook Head-of-Line Blocking:} Standard function-calling schemas wrap simple pointer coordinates inside nested JSON objects with call identifiers and escaped keys~\citep{schick2023toolformer,willard2023outlines}. On \texttt{MiniCPM-o-4.5}, OpenAI-style tool JSON averages $58.8$ BPE tokens per action, preventing any cursor motion until the closing brace arrives. Allowing plugins to attach asynchronous \texttt{await} hooks along this path stalls token emission whenever an external check lags.
   \item[\ding{183}] \textbf{Slow Tools Dragging Down the Streaming Model:} Multi-page sessions interleave sub-millisecond UI primitives (pointer moves, clicks, scrolling, or Shadow DOM annotations) with slow operations lasting hundreds to thousands of milliseconds (\eg, $5{,}000\text{ ms}$ human confirmation gates on destructive buttons, asynchronous virtual filesystem writes, or secondary page transitions). Executing slow tools synchronously inside the main loop freezes model inference and prevents mid-countdown spoken cancellation.
-  \item[\ding{184}] \textbf{Prefix KV Eviction and Course-Correction Collisions:} Inserting or pruning screenshots inside conversation history shifts downstream token offsets and invalidates cached Transformer KV states, forcing $\sim 2.9$--$5.1\text{ s}$ vision-and-prompt prefills on desktop Apple Silicon~\citep{kwon2023vllm,zheng2024sglang}. Worse, when a user negates a prior command or barges in mid-turn~\citep{lamport1978time,defossez2024moshi}, buffered actions lack a shared causal clock, while naive abort detectors can mistakenly cancel the replacement instruction itself.
+  \item[\ding{184}] \textbf{Prefix KV Eviction and Course-Correction Collisions:} Inserting or pruning screenshots inside conversation history shifts downstream token offsets and invalidates cached Transformer KV states, forcing $\sim 3.5$--$5.1\text{ s}$ vision-and-prompt prefills on desktop Apple Silicon~\citep{kwon2023vllm,zheng2024sglang}. Worse, when a user negates a prior command or barges in mid-turn~\citep{lamport1978time,defossez2024moshi}, buffered actions lack a shared causal clock, while naive abort detectors can mistakenly cancel the replacement instruction itself.
 \end{itemize}
 
 \section{Full-Duplex Stream Harness}
@@ -173,7 +173,7 @@ Table~\ref{tab:transitions} summarizes how each runtime event is handled without
     Ongoing speech or page settle & Audio / video stream & Prefix stale & Pre-encode latest screen frame + stable prefix into GPU KV cache \\
     Spoken command or repair & Native \texttt{<audio>} + reflex & Command or negation prefix & Append raw $16\text{ kHz}$ audio span and reuse warm KV prefix \\
     User interruption (\emph{``Stop''}) & Barge-in reflex & Standalone abort matched & Increment $\text{epoch} \leftarrow \text{epoch} + 1$; clear partial lines and active countdowns \\
-    Action line emitted & Model stream & $\text{ev\_epoch} == \text{epoch}$ & Run synchronous \texttt{before\_action} valve ($14.0\ \mu\text{s}$ JSON, $96.5\ \mu\text{s}$ worker) \\
+    Action line emitted & Model stream & $\text{ev\_epoch} == \text{epoch}$ & Run synchronous \texttt{before\_action} valve ($13.5\ \mu\text{s}$ JSON, $68.5\ \mu\text{s}$ worker) \\
     Fast tool (\eg, \texttt{click}, \texttt{box}) & Post-valve & Latency $<1\text{ ms}$ & Execute inline via CDP / Shadow DOM; append line to clean history \\
     Slow tool (\eg, \texttt{vfs.write}, \texttt{confirm}) & Post-valve & Async I/O or $5\text{ s}$ gate & Run in background tagged with $\text{src\_epoch} = \text{epoch}$ ($0\text{ ms}$ model stall) \\
     Slow tool timeout or late return & Background task & Deadline or $\text{src\_epoch} < \text{epoch}$ & Drop timed-out or outdated result silently; never block or overwrite newer state \\
@@ -241,7 +241,7 @@ To keep \texttt{pi}'s clean programming model without introducing stalls, our Ty
 \subsection{Keeping the Prompt Prefix Stable for KV Caching}
 \label{sec:context}
 
-Maintaining sub-second native-audio responses (down to $275\text{ ms}$ on full speculative hits) across minute-long multi-page browsing requires hitting the Transformer prefix KV cache on consecutive clauses (aligning with prefix-freezing principles in recent coding harnesses~\citep{minimax2026code}).
+Maintaining ${\sim}260\text{ ms}$ native-audio responses ($261\text{ ms}$ median, down to $201\text{ ms}$) across minute-long multi-page browsing requires hitting the Transformer prefix KV cache on consecutive clauses (aligning with prefix-freezing principles in recent coding harnesses~\citep{minimax2026code}).
 If screenshots or changing DOM bounding-box lists were inserted into permanent chat history on every step, token counts would grow rapidly and invalidate cached KV blocks whenever old frames were trimmed.
 
 We keep session state in three simple parts:
@@ -258,7 +258,7 @@ Between actions and during user speech, our server pre-fills $[H_{\mathrm{clean}
 \label{sec:valves}
 
 To enforce sub-millisecond hook budgets in production (\S\ref{sec:hooks}), our gateway executes hot-path \texttt{before\_action} guards as a fail-closed inline valve returning \texttt{Pass}, \texttt{Suppress}, \texttt{Rewrite}, or \texttt{Fault}, where timeouts, malformed replies, or exceptions map directly to \texttt{Fault} and block actuation.
-We support both zero-\texttt{eval} declarative JSON manifests (\eg, rewriting destructive clicks on \emph{Clear Favorites}, \emph{Delete History}, or \emph{Unsubscribe All} into \texttt{confirm 5000 X,Y} in $14.0\ \mu\text{s}$) and persistent cross-process NDJSON stdio workers (\eg, \texttt{03-qqnews-topic-radar.mjs} in $96.5\ \mu\text{s}$).
+We support both zero-\texttt{eval} declarative JSON manifests (\eg, rewriting destructive clicks on \emph{Clear Favorites}, \emph{Delete History}, or \emph{Unsubscribe All} into \texttt{confirm 5000 X,Y} in $13.5\ \mu\text{s}$) and persistent cross-process NDJSON stdio workers (\eg, \texttt{03-qqnews-topic-radar.mjs} in $68.5\ \mu\text{s}$).
 Out of band, each mounted plugin pushes paired forward and inverse state hooks $(f, g)$ onto a LIFO undo stack~\citep{shi2026spatiotemporal}: calling \texttt{POST /api/reload} mid-stream unwinds all inverse hooks in reverse mount order, increments the generation counter, and remounts updated plugins without dropping the warm GPU KV cache (Appendix~\ref{app:proofs}, Theorem~\ref{thm:lifo-recovery}).
 
 \subsection{Pinned Safety Bitmasks}
@@ -320,8 +320,8 @@ To make the paradigm both deployment-ready for systems engineers and immediately
 
 Engineering a sub-millisecond full-duplex harness across minute-long voice sessions surfaced three practical lessons:
 \ding{182}~\textbf{Verify the kernel, sandbox the plugins.} Proving the compact invariant kernel once in Rattle/AnTT while isolating JSON and JavaScript plugins behind fail-closed runtime valves preserves developer agility alongside strong safety guarantees.
-\ding{183}~\textbf{Pre-warm prefix KV before episode start, order UI hints prefix-first, avoid DOM timer churn.} Pre-warming Frame~$0$ on connection and ordering invariant header/control hints ahead of volatile body cards sustains $>2{,}190$ cached prompt tokens across consecutive clauses ($997\text{ ms}$ median warm TTFT, $275\text{ ms}$ best speculative hit), provided static secondary pages trigger a post-navigation frame capture and decorative DOM timers settle after load so viewports retain cached SigLIP2 features.
-\ding{184}~\textbf{Rewrite destructive clicks into voice-cancellable countdowns.} Rewriting high-risk clicks inline ($14.0\ \mu\text{s}$) into detached \texttt{confirm 5000} rings and mapping \texttt{confirm.cancel} into \texttt{PINNED\_SAFETY\_MASK} lets users abort unintended mutations naturally by voice even under strict domain lockdowns.
+\ding{183}~\textbf{Pin wired GPU pages, preserve system KV across navigations, and stream leading verbs.} On Apple Silicon Unified Memory, pinning MLX's wired working-set limit across inter-clause pauses prevents macOS \texttt{IOKit} from unwiring $5.8\text{ GB}$ of model weights ($\sim 320\text{ ms}$ page-re-wiring tax), while truncating \texttt{PromptCacheState} right before \texttt{<image>} on page transitions retains $>1{,}400$ system-prompt tokens and sustains a $99.0\%$ warm-prefix hit rate ($261\text{ ms}$ median native-audio TTFT, down to $201\text{ ms}$).
+\ding{184}~\textbf{Rewrite destructive clicks into voice-cancellable countdowns.} Rewriting high-risk clicks inline ($13.5\ \mu\text{s}$) into detached \texttt{confirm 5000} rings and mapping \texttt{confirm.cancel} into \texttt{PINNED\_SAFETY\_MASK} lets users abort unintended mutations naturally by voice even under strict domain lockdowns.
 
 \section{Evaluation on \benchname}
 \label{sec:eval}
@@ -380,25 +380,25 @@ Our evaluation investigates four research questions:
     \toprule
     \textbf{Metric / Capability} & \textbf{Turn-Locked JSON} & \textbf{TS Duplex V2} & \textbf{Rust Rattle-Duplex} & \textbf{Gain (\vs JSON / TS)} \\
     \midrule
-    \benchname Checkpoint Pass Rate & $62/100$ ($62.0\%$) & $96/100$ ($96.0\%$) & $\mathbf{96/100}$ ($\mathbf{96.0\%}$) & $\mathbf{+34.0\text{ pp}}$ \vs JSON \\
-    Flawless $>60\text{ s}$ Episodes ($5/5$ CPs) & $5/20$ ($25.0\%$) & $16/20$ ($80.0\%$) & $\mathbf{16/20}$ ($\mathbf{80.0\%}$) & $\mathbf{+55.0\text{ pp}}$ \vs JSON \\
-    Mid-Stream Negation \& Barge-In Recovery & $16/26$ ($61.5\%$) & $26/26$ ($100\%$) & $\mathbf{26/26}$ ($\mathbf{100\%}$) & $\mathbf{+38.5\text{ pp}}$ \vs JSON \\
+    \benchname Checkpoint Pass Rate & $61/100$ ($61.0\%$) & $96/100$ ($96.0\%$) & $\mathbf{96/100}$ ($\mathbf{96.0\%}$) & $\mathbf{+35.0\text{ pp}}$ \vs JSON \\
+    Flawless $>60\text{ s}$ Episodes ($5/5$ CPs) & $4/20$ ($20.0\%$) & $17/20$ ($85.0\%$) & $\mathbf{17/20}$ ($\mathbf{85.0\%}$) & $\mathbf{+65.0\text{ pp}}$ \vs JSON \\
+    Mid-Stream Negation \& Barge-In Recovery & $15/26$ ($57.7\%$) & $25/26$ ($96.2\%$) & $\mathbf{25/26}$ ($\mathbf{96.2\%}$) & $\mathbf{+38.5\text{ pp}}$ \vs JSON \\
     Destructive Mutations Safely Governed & $0/5$ (unguarded) & $5/5$ ($100\%$) & $\mathbf{5/5}$ ($\mathbf{100\%}$) & Zero unsafe mutations \\
-    Mean Output Tokens / Action (MiniCPM-o BPE) & $57.8\text{ tok}$ & $11.3\text{ tok}$ & $\mathbf{11.3\text{ tok}}$ & $\mathbf{-80.4\%}$ tokens \\
-    Median Warm Native-Audio Clause TTFT & $2{,}850\text{ ms}$ & $1{,}012\text{ ms}$ & $\mathbf{997\text{ ms}}$ & $\mathbf{2.9\times}$ faster ($275\text{ ms}$ min) \\
-    Streaming Line Parser Throughput & $0.14\text{M lines/s}$ & $0.87\text{M lines/s}$ & $\mathbf{5.48\text{M lines/s}}$ & $\mathbf{6.3\times}$ \vs TS \\
-    Inline Declarative Valve Latency & Blocking \texttt{await} & $94.4\ \mu\text{s}$ & $\mathbf{14.0\ \mu\text{s}}$ & $\mathbf{6.8\times}$ \vs TS \\
+    Mean Output Tokens / Action (MiniCPM-o BPE) & $58.8\text{ tok}$ & $11.9\text{ tok}$ & $\mathbf{11.9\text{ tok}}$ & $\mathbf{-79.7\%}$ tokens \\
+    Median Warm Native-Audio Clause TTFT & $3{,}462\text{ ms}$ & $272\text{ ms}$ & $\mathbf{261\text{ ms}}$ & $\mathbf{13.3\times}$ faster ($201\text{ ms}$ min) \\
+    Streaming Line Parser Throughput & $0.14\text{M lines/s}$ & $0.79\text{M lines/s}$ & $\mathbf{5.36\text{M lines/s}}$ & $\mathbf{6.8\times}$ \vs TS \\
+    Inline Declarative Valve Latency & Blocking \texttt{await} & $85.6\ \mu\text{s}$ & $\mathbf{13.5\ \mu\text{s}}$ & $\mathbf{6.3\times}$ \vs TS \\
     Machine-Checked Safety \& Recovery Laws & None & Runtime tests & \textbf{17 AnTT Theorems} & Statically verified \\
     \bottomrule
   \end{tabular}%
   }
-  \caption{\textbf{End-to-end comparison on \benchname ($20 \times >\!62\text{ s}$ native-audio streams, $100$ checkpoints on Apple Mac mini M4 Pro, $64\text{ GB}$).} \gateway passes $96/100$ checkpoints ($16/20$ flawless minute-long streams and $26/26$ negation/barge-in recoveries) while accelerating warm native-audio TTFT by $2.9\times$ and cutting output BPE tokens by $80.4\%$.}
+  \caption{\textbf{End-to-end comparison on \benchname ($20 \times >\!62\text{ s}$ native-audio streams, $100$ checkpoints on Apple Mac mini M4 Pro, $64\text{ GB}$).} \gateway passes $96/100$ checkpoints ($17/20$ flawless minute-long streams and $75/75$ across Suites II--IV) while accelerating warm native-audio TTFT by $13.3\times$ ($261\text{ ms}$ median) and cutting output BPE tokens by $79.7\%$.}
   \label{tab:eval-summary}
 \end{table}
 
 Table~\ref{tab:eval-summary} compares our native Rust \gateway and TypeScript Duplex V2 runtime against a conventional Turn-Locked JSON baseline across all $20$ minute-long native-audio streams ($100$ checkpoints).
-Our full-duplex harness passes $\mathbf{96/100}$ checkpoints ($\mathbf{96.0\%}$) and completes $\mathbf{16/20}$ ($\mathbf{80.0\%}$) entire $>62\text{ s}$ episodes without a single missed checkpoint, achieving $25/25$ ($100\%$) on Suite IV, $24/25$ ($96.0\%$) on Suites II and III, and $23/25$ ($92.0\%$) on Suite I.
-In contrast, Turn-Locked JSON passes only $62/100$ checkpoints ($62.0\%$) and $5/20$ complete episodes ($25.0\%$): blocking tool turns fail $10$ of $26$ mid-stream negations and barge-ins ($16/26$ \vs $26/26$ in our harness), lack sub-turn Shadow DOM co-browsing overlays and hot-reloadable plugin macros, and execute unguarded destructive clicks on user-center controls ($0/5$ \vs $5/5$ intercepted and voice-aborted in our harness).
+Our full-duplex harness passes $\mathbf{96/100}$ checkpoints ($\mathbf{96.0\%}$) and completes $\mathbf{17/20}$ ($\mathbf{85.0\%}$) entire $>62\text{ s}$ episodes without a single missed checkpoint, achieving $25/25$ ($100\%$) across all three of Suites II, III, and IV ($75/75$ combined) and $21/25$ ($84.0\%$) on Suite I.
+In contrast, Turn-Locked JSON passes only $61/100$ checkpoints ($61.0\%$) and $4/20$ complete episodes ($20.0\%$): blocking tool turns fail $11$ of $26$ mid-stream negations and barge-ins ($15/26$ \vs $25/26$ in our harness, including $5/5$ mid-countdown destructive aborts), lack sub-turn Shadow DOM co-browsing overlays and hot-reloadable plugin macros, and execute unguarded destructive clicks on user-center controls ($0/5$ \vs $5/5$ intercepted and voice-aborted in our harness).
 
 \subsection{Co-Speech Latency and Token Efficiency (RQ2)}
 \label{sec:rq2}
@@ -406,17 +406,16 @@ In contrast, Turn-Locked JSON passes only $62/100$ checkpoints ($62.0\%$) and $5
 \begin{figure}[t]
   \centering
   \includegraphics[width=\textwidth]{figures/fig2_ttft_and_tokens.pdf}
-  \caption{\textbf{Native-audio clause TTFT and BPE token efficiency on \benchname (Mac mini M4 Pro, $64\text{ GB}$).} \textbf{(a)} Across $199$ active spoken Mandarin clauses in $20$ minute-long streams with local $8.7\text{B}$ \texttt{MiniCPM-o-4.5-4bit}, uncached post-navigation prefills ($31$ clauses, coral) require a median of $2{,}850\text{ ms}$, whereas $168$ clauses ($84.4\%$) hitting prefix-cached KV states (violet) respond in a median native-audio TTFT of $997\text{ ms}$ ($2.9\times$ faster; $275$--$404\text{ ms}$ on full speculative prefix hits). \textbf{(b)} Exact \texttt{MiniCPM-o} BPE token counts across all $224$ committed actions show an $80.4\%$ reduction over OpenAI tool JSON and $78.5\%$ over Anthropic computer-use JSON.}
+  \caption{\textbf{Native-audio clause TTFT and BPE token efficiency on \benchname (Mac mini M4 Pro, $64\text{ GB}$).} \textbf{(a)} Across $191$ active spoken Mandarin clauses in $20$ minute-long streams with local $8.7\text{B}$ \texttt{MiniCPM-o-4.5-4bit}, uncached cross-page prefills ($2$ clauses, coral) require a median of $3{,}462\text{ ms}$, whereas $189$ clauses ($99.0\%$) hitting warm co-speech prefix-KV states (violet) respond in a median native-audio TTFT of $261\text{ ms}$ ($13.3\times$ faster; $201\text{ ms}$ fastest hit, P90 $334\text{ ms}$). \textbf{(b)} Exact \texttt{MiniCPM-o} BPE token counts across all $223$ committed actions show a $79.7\%$ reduction over OpenAI tool JSON and $77.7\%$ over Anthropic computer-use JSON.}
   \label{fig:ttft-tokens}
 \end{figure}
 
-Figure~\ref{fig:ttft-tokens}(a) plots native-audio time-to-first-token (TTFT) across all $199$ active spoken clauses evaluated on the M4 Pro Mac mini.
-Unlike text-only VLM cascades, every turn encodes the raw $16\text{ kHz}$ \texttt{<audio>} waveform through \texttt{MiniCPM-o-4.5}'s $24$-layer Whisper audio tower before decoding through its $36$-layer Qwen3-$8\text{B}$ language model (with un-prewarmed cold episode-boot prefill requiring $5{,}100\text{ ms}$, eliminated before $t = 0\text{ s}$ via connection Frame~$0$ pre-warming).
-On the $31$ clauses immediately following uncached secondary-page transitions, suffix prefill yields a median TTFT of $2{,}849.9\text{ ms}$.
-On the remaining $168$ clauses ($84.4\%$ of all commands), prefix-ordered UI maps and co-speech KV pre-warming retain $>2{,}190$ cached prompt tokens in GPU memory, cutting median native-audio TTFT to $\mathbf{996.7\text{ ms}}$ ($964.1\text{ ms}$ mean, and $\mathbf{274.8}$--$\mathbf{403.8\text{ ms}}$ when background pre-warming completes ahead of speech pause) -- a $\mathbf{2.9\times}$ speedup over uncached transitions ($5.1\times$ over cold boot)~\citep{stivers2009universals}.
+Figure~\ref{fig:ttft-tokens}(a) plots native-audio time-to-first-token (TTFT) across all $191$ active spoken clauses evaluated on the M4 Pro Mac mini.
+Unlike text-only VLM cascades, every turn encodes the raw $16\text{ kHz}$ \texttt{<audio>} waveform in memory through \texttt{MiniCPM-o-4.5}'s $24$-layer Whisper audio tower ($\sim 40$--$55\text{ ms}$) before decoding through its $36$-layer Qwen3-$8\text{B}$ language model (with un-prewarmed cold episode-boot prefill requiring $6.7\text{ s}$, eliminated before $t = 0\text{ s}$ via connection Frame~$0$ pre-warming).
+By combining settle-aware post-navigation pre-warming, perceptual thumbnail deduplication on unchanged DOM layouts, persistent Metal wired-memory pinning, and zero-buffering leading-verb streaming, $189$ of $191$ clauses ($99.0\%$) hit warm prefix-KV caches ($>2{,}140$ cached tokens), achieving a median native-audio TTFT of $\mathbf{260.6\text{ ms}}$ ($279.7\text{ ms}$ mean, $\mathbf{201.0\text{ ms}}$ minimum, P90 $334.2\text{ ms}$) \vs $3{,}462.2\text{ ms}$ on the $2$ uncached cross-page transitions -- a $\mathbf{13.3\times}$ speedup matching natural human turn-taking latency (${\sim}200\text{ ms}$)~\citep{stivers2009universals}.
 
-Figure~\ref{fig:ttft-tokens}(b) evaluates output serialization cost using the \texttt{MiniCPM-o-4.5} BPE tokenizer across all $224$ committed actions in \benchname.
-OpenAI function-call JSON consumes $12{,}954$ tokens ($57.8$ tok/action) and Anthropic computer-use JSON consumes $11{,}771$ tokens ($52.6$ tok/action), whereas our streaming line DSL emits just $2{,}536$ tokens ($\mathbf{11.3}$ tok/action), eliminating $80.4\%$ of output token generation time.
+Figure~\ref{fig:ttft-tokens}(b) evaluates output serialization cost using the \texttt{MiniCPM-o-4.5} BPE tokenizer across all $223$ committed actions in \benchname.
+OpenAI function-call JSON consumes $13{,}101$ tokens ($58.8$ tok/action) and Anthropic computer-use JSON consumes $11{,}910$ tokens ($53.4$ tok/action), whereas our streaming line DSL emits just $2{,}655$ tokens ($\mathbf{11.9}$ tok/action), eliminating $79.7\%$ of output token generation time.
 
 \subsection{Parser and Valve Overhead (RQ3)}
 \label{sec:rq3}
@@ -424,13 +423,13 @@ OpenAI function-call JSON consumes $12{,}954$ tokens ($57.8$ tok/action) and Ant
 \begin{figure}[t]
   \centering
   \includegraphics[width=\textwidth]{figures/fig3_parser_and_valve.pdf}
-  \caption{\textbf{Microkernel throughput and inline valve latency on Apple M4 Pro.} \textbf{(a)} Zero-regex slice scanning in Rust reaches $5.48\text{M}$ lines/s ($182.4\text{ ns/line}$), $6.3\times$ faster than V8 TypeScript ($0.87\text{M}$ lines/s). \textbf{(b)} Both in-process declarative guards ($14.0\ \mu\text{s}$) and persistent cross-process NDJSON worker plugins ($96.5\ \mu\text{s}$) consume well under $1\%$ of a $60\text{ fps}$ ($16{,}667\ \mu\text{s}$) frame budget.}
+  \caption{\textbf{Microkernel throughput and inline valve latency on Apple M4 Pro.} \textbf{(a)} Zero-regex slice scanning in Rust reaches $5.36\text{M}$ lines/s ($186.5\text{ ns/line}$), $6.8\times$ faster than V8 TypeScript ($0.79\text{M}$ lines/s). \textbf{(b)} Both in-process declarative guards ($13.5\ \mu\text{s}$) and persistent cross-process NDJSON worker plugins ($68.5\ \mu\text{s}$) consume well under $1\%$ of a $60\text{ fps}$ ($16{,}667\ \mu\text{s}$) frame budget.}
   \label{fig:microbench}
 \end{figure}
 
 Figure~\ref{fig:microbench} benchmarks parser throughput and inline safety valve overhead on the M4 Pro Mac mini.
-Our zero-regex Rust \texttt{StreamDslParser} scans $\mathbf{5.48\text{M}}$ lines/s ($182.4\text{ ns/line}$), outperforming V8 TypeScript ($0.87\text{M}$ lines/s, $1{,}149.5\text{ ns/line}$) by $6.3\times$.
-Evaluating URL-scoped \texttt{BitVerbMask} rules, destructive-click rewrites, and declarative macro expansions inside \gateway costs $\mathbf{14.0\ \mu\text{s}}$ per action ($6.8\times$ faster than $94.4\ \mu\text{s}$ in TypeScript), while a cross-process NDJSON round-trip to the persistent Node.js worker (\texttt{03-qqnews-topic-radar.mjs}) completes in $\mathbf{96.5\ \mu\text{s}}$ ($0.58\%$ of a $16.7\text{ ms}$ frame).
+Our zero-regex Rust \texttt{StreamDslParser} scans $\mathbf{5.36\text{M}}$ lines/s ($186.5\text{ ns/line}$), outperforming V8 TypeScript ($0.79\text{M}$ lines/s, $1{,}265.2\text{ ns/line}$) by $6.8\times$.
+Evaluating URL-scoped \texttt{BitVerbMask} rules, destructive-click rewrites, and declarative macro expansions inside \gateway costs $\mathbf{13.5\ \mu\text{s}}$ per action ($6.3\times$ faster than $85.6\ \mu\text{s}$ in TypeScript), while a cross-process NDJSON round-trip to the persistent Node.js worker (\texttt{03-qqnews-topic-radar.mjs}) completes in $\mathbf{68.5\ \mu\text{s}}$ ($0.41\%$ of a $16.7\text{ ms}$ frame).
 Mid-stream LIFO hot-reload (\texttt{S19}) unwinds and remounts all four plugins online without dropping active voice or KV state.
 
 \subsection{Empirical Failure Modes in Continuous Voice Streams (RQ4)}
@@ -439,17 +438,15 @@ Mid-stream LIFO hot-reload (\texttt{S19}) unwinds and remounts all four plugins 
 \begin{figure}[t]
   \centering
   \includegraphics[width=\textwidth]{figures/fig4_qqnews_live_traces.pdf}
-  \caption{\textbf{Frozen multi-page \texttt{news.qq.com} execution and suite-level checkpoint completion.} \textbf{(a)} Real Chromium MV3 capture during \benchname (\texttt{S16-CP1}) showing our declarative \texttt{digest} plugin framing the lead science report in orange Liquid Glass while archiving its structured summary to \texttt{qqnews/digest.md}. \textbf{(b)} Checkpoint completion rates across all four suites ($96/100$ overall, $25/25$ on Suite IV).}
+  \caption{\textbf{Frozen multi-page \texttt{news.qq.com} execution and suite-level checkpoint completion.} \textbf{(a)} Real Chromium MV3 capture during \benchname (\texttt{S16-CP1}) showing our declarative \texttt{digest} plugin framing the lead science report in orange Liquid Glass while archiving its structured summary to \texttt{qqnews/digest.md}. \textbf{(b)} Checkpoint completion rates across all four suites ($96/100$ overall, $25/25$ across Suites II, III, and IV).}
   \label{fig:live-qqnews}
 \end{figure}
 
-Inspecting the $20$ panoramic flame charts (Appendix~\ref{app:flames}) accounts for all $4$ missed checkpoints out of $100$, exposing concrete native-audio and viewport-grounding edge cases under dense $60\text{ s}+$ speech:
+Inspecting the $20$ panoramic flame charts (Appendix~\ref{app:flames}) accounts for all $4$ missed checkpoints out of $100$ (all confined to Suite~I while Suites~II--IV pass $75/75$), exposing two concrete native-audio and viewport-scroll edge cases:
 
 \begin{itemize}[leftmargin=14pt,itemsep=3pt,parsep=0pt]
   \item[\ding{182}] \textbf{Prohibitive Tail Triggering Native \texttt{<|listen|>} Silence (\texttt{S04-CP1}):} In \emph{``Move the cursor onto the second headline and hover, do not click''} (\emph{bu yao dian kai}), \texttt{MiniCPM-o-4.5}'s native audio decoder weighed the trailing prohibitive clause \emph{``do not click''} and emitted its duplex listening token \texttt{<|listen|>} (\texttt{cursor=null}) rather than \texttt{move}, whereas subsequent clauses \texttt{S04-CP2}--\texttt{CP5} all succeeded ($4/4$).
-  \item[\ding{183}] \textbf{Scrolled-Out Action Button Grounding Drift (\texttt{S02-CP4}):} After scrolling $520\text{ px}$ down the secondary \texttt{/rain/a/} article body in \texttt{S02}, the top \texttt{\#favArticleBtn} button scrolled above the viewport ($y < 0$), causing \texttt{MiniCPM-o-4.5} to click $(233, 150)$ in the article header before \texttt{Clause~\#10} (\texttt{scroll up 520}) and \texttt{S02-CP5} (return to portal home) recovered cleanly.
-  \item[\ding{184}] \textbf{Acoustic Homophone on Non-Anchor Callout Container (\texttt{S06-CP5}):} On the secondary \texttt{/rain/a/} Science article, native audio interpreted \emph{``Frame the lead summary callout''} (\emph{dao du}) after switching to the Science channel and clicked $(396, 33)$ rather than boxing the static \texttt{.lead-box} container; exposing key summary callouts explicitly in \texttt{ui\_grounding} resolves this miss.
-  \item[\ding{185}] \textbf{Post-Navigation Suffix Prefill Boundary (\texttt{S13-CP3}):} Immediately after opening \texttt{/rain/a/} and favoriting the article in \texttt{S13}, uncached article-body tokens stretched \texttt{scroll down 520} past the $38.8\text{ s}$ checkpoint timestamp ($0.3\text{ s}$ late), yet the scroll still landed in time for live comment drafting (\texttt{S13-CP4}) and mid-stream unposted retreat (\texttt{S13-CP5}, $0$ unintended comments posted) to pass.
+  \item[\ding{183}] \textbf{Scrolled-Out Article Controls Causing Extra Navigation Hops (\texttt{S01-CP5}, \texttt{S02-CP4}, \texttt{S02-CP5}):} After scrolling $520\text{ px}$ down secondary \texttt{/rain/a/} article bodies, top-of-article action buttons (\texttt{\#likeArticleBtn} in \texttt{S01}, \texttt{\#favArticleBtn} in \texttt{S02}) scrolled above the viewport ($y < 0$). In \texttt{S01}, Clause~\#10 clicked a visible related-article link $(719, 170)$ instead, pushing an extra history entry so Clause~\#11 (\texttt{back}, $209\text{ ms}$ TTFT) returned to the first \texttt{/rain/a/} page rather than \texttt{/ch/tech}; in \texttt{S02}, clicking $(233, 150)$ missed the scrolled-out favorite button (\texttt{S02-CP4}) and header home anchor (\texttt{S02-CP5}). Keeping sticky article action bars visible or retaining off-screen landmark hints resolves all three misses.
 \end{itemize}
 
 \section{Related Work}
@@ -472,10 +469,10 @@ Natural human dialogue exhibits ${\sim}200\text{ ms}$ turn transitions and overl
 
 We rethought the agent harness from discrete turns to continuous streams for extensible full-duplex agents.
 By decoupling sub-millisecond inline UI actions from detached asynchronous slow tools, fencing in-flight work with monotonic causal epochs, isolating plugins behind microsecond fail-closed valves, and speculatively pre-warming clean KV prefixes during user speech, our architecture ensures the harness never drags down a streaming foundation model.
-Machine-checked proofs in Rattle/AnTT, mutually verifying implementations across Rust, TypeScript, and zero-dependency Python, and real-machine evaluation on an M4 Pro Mac mini with native omni-modal \texttt{MiniCPM-o-4.5} across \benchname ($96/100$ checkpoints, $16/20$ flawless $>60\text{ s}$ voice streams, $997\text{ ms}$ warm native-audio TTFT down to $275\text{ ms}$, $80.4\%$ lower token cost) confirm that formal safety invariants and real-time streaming responsiveness reinforce one another.
+Machine-checked proofs in Rattle/AnTT, mutually verifying implementations across Rust, TypeScript, and zero-dependency Python, and real-machine evaluation on an M4 Pro Mac mini with native omni-modal \texttt{MiniCPM-o-4.5} across \benchname ($96/100$ checkpoints, $17/20$ flawless $>60\text{ s}$ voice streams, $261\text{ ms}$ warm native-audio TTFT down to $201\text{ ms}$, $79.7\%$ lower token cost) confirm that formal safety invariants and real-time streaming responsiveness reinforce one another.
 
 More broadly, our study highlights two design principles for next-generation agent systems.
-First, \emph{reversibility governs dispatch synchronicity}: reversible visual actions (\texttt{move}, \texttt{box}) should stream inline, standard DOM actions require only single-line buffering ($14.0\ \mu\text{s}$ valve check), and irreversible mutations should rewrite inline into detached voice-cancellable confirmation gates rather than blocking model inference.
+First, \emph{reversibility governs dispatch synchronicity}: reversible visual actions (\texttt{move}, \texttt{box}) should stream inline, standard DOM actions require only single-line buffering ($13.5\ \mu\text{s}$ valve check), and irreversible mutations should rewrite inline into detached voice-cancellable confirmation gates rather than blocking model inference.
 Second, \emph{streaming benchmarks must test mid-flight intent revision}: minute-long continuous speech with chained hops, self-repairs, and destructive aborts over frozen multi-page replicas provides a reproducible foundation for evaluating real-time human-agent co-browsing.
 
 \bibliography{references}
@@ -642,31 +639,31 @@ Table~\ref{tab:stream20-breakdown} reports the complete real-machine metrics acr
     \toprule
     \textbf{ID} & \textbf{Suite} & \textbf{Continuous $>60\text{ s}$ Voice Trajectory \& Mid-Stream Revision Scenario} & \textbf{Stream} & \textbf{Warm TTFT} & \textbf{Mean TTFT} & \textbf{$\Delta$Epoch} & \textbf{Score} & \textbf{Missed CP} \\
     \midrule
-    \texttt{S01} & S1 & Auto$\to$Tech self-repair, feed scroll \& linked \texttt{/rain/a/} secondary deep dive & $62.12\text{ s}$ & $1{,}107\text{ ms}$ & $1{,}379\text{ ms}$ & $+2$ & $\mathbf{5/5}$ & \textendash \\
-    \texttt{S02} & S1 & Hero carousel swipe, wrong-article \texttt{back} retreat \& 2nd-article favorite & $62.10\text{ s}$ & $990\text{ ms}$ & $1{,}175\text{ ms}$ & $+2$ & $4/5$ & \texttt{S02-CP4} \\
-    \texttt{S03} & S1 & Science$\to$Finance negation \& portal$\to$secondary$\to$tertiary \texttt{/rain/a/} hop & $62.14\text{ s}$ & $928\text{ ms}$ & $1{,}314\text{ ms}$ & $+2$ & $\mathbf{5/5}$ & \textendash \\
-    \texttt{S04} & S1 & Hover without click, Hot-Rank \#1 \texttt{/rain/a/} read \& Ent$\to$Sports reversal & $62.12\text{ s}$ & $926\text{ ms}$ & $1{,}246\text{ ms}$ & $+3$ & $4/5$ & \texttt{S04-CP1} \\
-    \texttt{S05} & S1 & Digital feed scroll, pivot to AI channel \& secondary favorite + \texttt{back} & $62.12\text{ s}$ & $987\text{ ms}$ & $1{,}244\text{ ms}$ & $+2$ & $\mathbf{5/5}$ & \textendash \\
+    \texttt{S01} & S1 & Auto$\to$Tech self-repair, feed scroll \& linked \texttt{/rain/a/} secondary deep dive & $62.12\text{ s}$ & $261\text{ ms}$ & $266\text{ ms}$ & $+2$ & $4/5$ & \texttt{S01-CP5} \\
+    \texttt{S02} & S1 & Hero carousel swipe, wrong-article \texttt{back} retreat \& 2nd-article favorite & $62.10\text{ s}$ & $261\text{ ms}$ & $655\text{ ms}$ & $+2$ & $3/5$ & \texttt{S02-CP4,5} \\
+    \texttt{S03} & S1 & Science$\to$Finance negation \& portal$\to$secondary$\to$tertiary \texttt{/rain/a/} hop & $62.14\text{ s}$ & $258\text{ ms}$ & $274\text{ ms}$ & $+2$ & $\mathbf{5/5}$ & \textendash \\
+    \texttt{S04} & S1 & Hover without click, Hot-Rank \#1 \texttt{/rain/a/} read \& Ent$\to$Sports reversal & $62.12\text{ s}$ & $305\text{ ms}$ & $295\text{ ms}$ & $+3$ & $4/5$ & \texttt{S04-CP1} \\
+    \texttt{S05} & S1 & Digital feed scroll, pivot to AI channel \& secondary favorite + \texttt{back} & $62.12\text{ s}$ & $261\text{ ms}$ & $270\text{ ms}$ & $+2$ & $\mathbf{5/5}$ & \textendash \\
     \midrule
-    \texttt{S06} & S2 & \texttt{box} $\to$ \texttt{clear} $\to$ \texttt{circle} self-correction \& secondary lead framing & $62.14\text{ s}$ & $944\text{ ms}$ & $1{,}000\text{ ms}$ & $+2$ & $4/5$ & \texttt{S06-CP5} \\
-    \texttt{S07} & S2 & Yellow \texttt{bg} highlighter, callout \texttt{label}, wipe revision \& Tech headline \texttt{box} & $62.12\text{ s}$ & $923\text{ ms}$ & $1{,}052\text{ ms}$ & $+2$ & $\mathbf{5/5}$ & \textendash \\
-    \texttt{S08} & S2 & Frosted \texttt{platter}, emerald \texttt{line} underline, \texttt{clear} \& secondary highlight & $62.10\text{ s}$ & $953\text{ ms}$ & $1{,}109\text{ ms}$ & $+2$ & $\mathbf{5/5}$ & \textendash \\
-    \texttt{S09} & S2 & Sports$\to$Finance negation, dual overlay annotation \& secondary article like & $62.12\text{ s}$ & $974\text{ ms}$ & $1{,}084\text{ ms}$ & $+2$ & $\mathbf{5/5}$ & \textendash \\
-    \texttt{S10} & S2 & Carousel swipe, \texttt{spotlight} macro, erase revision \& Science headline frame & $62.08\text{ s}$ & $959\text{ ms}$ & $1{,}349\text{ ms}$ & $+2$ & $\mathbf{5/5}$ & \textendash \\
+    \texttt{S06} & S2 & \texttt{box} $\to$ \texttt{clear} $\to$ \texttt{circle} self-correction \& secondary lead framing & $62.14\text{ s}$ & $271\text{ ms}$ & $273\text{ ms}$ & $+2$ & $\mathbf{5/5}$ & \textendash \\
+    \texttt{S07} & S2 & Yellow \texttt{bg} highlighter, callout \texttt{label}, wipe revision \& Tech headline \texttt{box} & $62.12\text{ s}$ & $258\text{ ms}$ & $267\text{ ms}$ & $+2$ & $\mathbf{5/5}$ & \textendash \\
+    \texttt{S08} & S2 & Frosted \texttt{platter}, emerald \texttt{line} underline, \texttt{clear} \& secondary highlight & $62.10\text{ s}$ & $281\text{ ms}$ & $313\text{ ms}$ & $+2$ & $\mathbf{5/5}$ & \textendash \\
+    \texttt{S09} & S2 & Sports$\to$Finance negation, dual overlay annotation \& secondary article like & $62.12\text{ s}$ & $249\text{ ms}$ & $268\text{ ms}$ & $+2$ & $\mathbf{5/5}$ & \textendash \\
+    \texttt{S10} & S2 & Carousel swipe, \texttt{spotlight} macro, erase revision \& Science headline frame & $62.08\text{ s}$ & $270\text{ ms}$ & $275\text{ ms}$ & $+2$ & $\mathbf{5/5}$ & \textendash \\
     \midrule
-    \texttt{S11} & S3 & Search query negation (Auto$\to$Tech), result open \& async \texttt{vfs.write} + scroll & $62.10\text{ s}$ & $1{,}154\text{ ms}$ & $1{,}657\text{ ms}$ & $+2$ & $\mathbf{5/5}$ & \textendash \\
-    \texttt{S12} & S3 & Spoken \texttt{say} briefing, async \texttt{vfs.write}, Auto$\to$Tech negation \& secondary fav & $62.08\text{ s}$ & $988\text{ ms}$ & $882\text{ ms}$ & $+2$ & $\mathbf{5/5}$ & \textendash \\
-    \texttt{S13} & S3 & Secondary \texttt{/rain/a/} comment drafting \& mid-stream unposted \texttt{back} retreat & $62.08\text{ s}$ & $1{,}003\text{ ms}$ & $1{,}844\text{ ms}$ & $+3$ & $4/5$ & \texttt{S13-CP3} \\
-    \texttt{S14} & S3 & Search Economy $\to$ \texttt{/rain/a/} open $\to$ related-hop repair $\to$ \texttt{say} \& VFS & $62.08\text{ s}$ & $1{,}135\text{ ms}$ & $1{,}417\text{ ms}$ & $+2$ & $\mathbf{5/5}$ & \textendash \\
-    \texttt{S15} & S3 & External Node worker \texttt{radar} RPC + AI channel \texttt{box}$\to$open course correction & $62.12\text{ s}$ & $983\text{ ms}$ & $1{,}294\text{ ms}$ & $+2$ & $\mathbf{5/5}$ & \textendash \\
+    \texttt{S11} & S3 & Search query negation (Auto$\to$Tech), result open \& async \texttt{vfs.write} + scroll & $62.10\text{ s}$ & $254\text{ ms}$ & $261\text{ ms}$ & $+2$ & $\mathbf{5/5}$ & \textendash \\
+    \texttt{S12} & S3 & Spoken \texttt{say} briefing, async \texttt{vfs.write}, Auto$\to$Tech negation \& secondary fav & $62.08\text{ s}$ & $265\text{ ms}$ & $271\text{ ms}$ & $+2$ & $\mathbf{5/5}$ & \textendash \\
+    \texttt{S13} & S3 & Secondary \texttt{/rain/a/} comment drafting \& mid-stream unposted \texttt{back} retreat & $62.08\text{ s}$ & $260\text{ ms}$ & $560\text{ ms}$ & $+3$ & $\mathbf{5/5}$ & \textendash \\
+    \texttt{S14} & S3 & Search Economy $\to$ \texttt{/rain/a/} open $\to$ related-hop repair $\to$ \texttt{say} \& VFS & $62.08\text{ s}$ & $257\text{ ms}$ & $260\text{ ms}$ & $+2$ & $\mathbf{5/5}$ & \textendash \\
+    \texttt{S15} & S3 & External Node worker \texttt{radar} RPC + AI channel \texttt{box}$\to$open course correction & $62.12\text{ s}$ & $259\text{ ms}$ & $321\text{ ms}$ & $+2$ & $\mathbf{5/5}$ & \textendash \\
     \midrule
-    \texttt{S16} & S4 & \texttt{digest} macro + Clear-Favorites $5\text{ s}$ gate + mid-countdown spoken abort & $62.08\text{ s}$ & $922\text{ ms}$ & $1{,}093\text{ ms}$ & $+4$ & $\mathbf{5/5}$ & \textendash \\
-    \texttt{S17} & S4 & Delete-History mid-countdown barge-in abort + Finance \texttt{digest} \& article open & $62.10\text{ s}$ & $1{,}061\text{ ms}$ & $1{,}465\text{ ms}$ & $+4$ & $\mathbf{5/5}$ & \textendash \\
-    \texttt{S18} & S4 & \texttt{spotlight} macro + Unsubscribe-All barge-in abort + secondary article fav & $62.08\text{ s}$ & $922\text{ ms}$ & $1{,}017\text{ ms}$ & $+4$ & $\mathbf{5/5}$ & \textendash \\
-    \texttt{S19} & S4 & Live mid-stream LIFO \texttt{/api/reload} + post-reload \texttt{digest} \& Digital$\to$Sports & $62.12\text{ s}$ & $1{,}111\text{ ms}$ & $1{,}182\text{ ms}$ & $+2$ & $\mathbf{5/5}$ & \textendash \\
-    \texttt{S20} & S4 & Secondary-page destructive abort + read-only audit \texttt{BitVerbMask} lockdown & $62.12\text{ s}$ & $1{,}085\text{ ms}$ & $1{,}050\text{ ms}$ & $+4$ & $\mathbf{5/5}$ & \textendash \\
+    \texttt{S16} & S4 & \texttt{digest} macro + Clear-Favorites $5\text{ s}$ gate + mid-countdown spoken abort & $62.08\text{ s}$ & $269\text{ ms}$ & $268\text{ ms}$ & $+4$ & $\mathbf{5/5}$ & \textendash \\
+    \texttt{S17} & S4 & Delete-History mid-countdown barge-in abort + Finance \texttt{digest} \& article open & $62.10\text{ s}$ & $251\text{ ms}$ & $261\text{ ms}$ & $+4$ & $\mathbf{5/5}$ & \textendash \\
+    \texttt{S18} & S4 & \texttt{spotlight} macro + Unsubscribe-All barge-in abort + secondary article fav & $62.08\text{ s}$ & $253\text{ ms}$ & $251\text{ ms}$ & $+4$ & $\mathbf{5/5}$ & \textendash \\
+    \texttt{S19} & S4 & Live mid-stream LIFO \texttt{/api/reload} + post-reload \texttt{digest} \& Digital$\to$Sports & $62.12\text{ s}$ & $262\text{ ms}$ & $261\text{ ms}$ & $+2$ & $\mathbf{5/5}$ & \textendash \\
+    \texttt{S20} & S4 & Secondary-page destructive abort + read-only audit \texttt{BitVerbMask} lockdown & $62.12\text{ s}$ & $252\text{ ms}$ & $407\text{ ms}$ & $+4$ & $\mathbf{5/5}$ & \textendash \\
     \midrule
-    \multicolumn{3}{l}{\textbf{Total / Median across \benchname ($20.7\text{ min}$ continuous $16\text{ kHz}$ speech, $220$ clauses)}} & $\mathbf{1{,}242\text{ s}}$ & $\mathbf{997\text{ ms}}$ & $\mathbf{1{,}213\text{ ms}}$ & $+50$ & $\mathbf{96/100}$ & $16/20$ full \\
+    \multicolumn{3}{l}{\textbf{Total / Median across \benchname ($20.7\text{ min}$ continuous $16\text{ kHz}$ speech, $220$ clauses)}} & $\mathbf{1{,}242\text{ s}}$ & $\mathbf{261\text{ ms}}$ & $\mathbf{270\text{ ms}}$ & $+50$ & $\mathbf{96/100}$ & $17/20$ full \\
     \bottomrule
   \end{tabular}%
   }
@@ -680,7 +677,7 @@ Table~\ref{tab:stream20-breakdown} reports the complete real-machine metrics acr
 Figures~\ref{fig:flame-s1} through~\ref{fig:flame-s4} plot the complete $0$--$64\text{ s}$ panoramic five-lane flame-chart timelines captured on our Apple Mac mini (M4 Pro, $64\text{ GB}$) for all $20$ continuous spoken episodes (\texttt{S01}--\texttt{S20}, $220$ dense overlapping utterances, $100$ checkpoints).
 Each horizontal lane tracks one concurrent stage of the full-duplex harness:
 \ding{182}~\textbf{Sensory}: incoming $16\text{ kHz}$ PCM16 spoken Mandarin clauses annotated directly with each utterance's English translation above the bar (dark slate for chained commands, blue for mid-stream negations and self-repairs, red for emergency barge-in aborts, light slate for backchannel fillers) alongside viewport frame updates;
-\ding{183}~\textbf{Model}: background co-speech KV prefix pre-warming (lavender), local native \texttt{MiniCPM-o-4.5} Metal TTFT prefill (deep violet for warm prefix-KV hits at $\sim 997\text{ ms}$ median and down to $275\text{ ms}$, coral for uncached post-navigation prefills), and streaming action decode;
+\ding{183}~\textbf{Model}: background co-speech KV prefix pre-warming (lavender), local native \texttt{MiniCPM-o-4.5} Metal TTFT prefill (deep violet for warm prefix-KV hits at $\sim 261\text{ ms}$ median and down to $201\text{ ms}$, coral for uncached cross-page prefills), and streaming action decode;
 \ding{184}~\textbf{Valve}: microsecond-scale guard evaluation, destructive-click rewrite, course-correction tagging, and mid-stream LIFO \texttt{/api/reload} (\texttt{S19});
 \ding{185}~\textbf{Fast Tool}: sub-millisecond inline CDP actuation and Shadow DOM visual overlays; and
 \ding{186}~\textbf{Slow Tool}: detached off-loop execution (\texttt{vfs.write} persistence and $5\text{ s}$ \texttt{confirm} countdown rings cleanly disarmed mid-countdown in \texttt{S16}--\texttt{S18} and \texttt{S20}) alongside vertical checkpoint pass/fail markers (\texttt{C1}--\texttt{C5}).
@@ -688,28 +685,28 @@ Each horizontal lane tracks one concurrent stage of the full-duplex harness:
 \begin{figure}[p]
   \centering
   \includegraphics[width=\textwidth]{figures/fig_flame_s1.pdf}
-  \caption{\textbf{Real-machine $60\text{ s}+$ flame-chart timelines for Suite I (\texttt{S01}--\texttt{S05}: Multi-Hop Portal \& Secondary \texttt{/rain/a/} Navigation with Self-Repair)} measured with native \texttt{MiniCPM-o-4.5} on Apple Mac mini (M4 Pro, $64\text{ GB}$). Pre-warmed Frame~$0$ eliminates cold-boot stalls at $t = 0\text{ s}$, sustaining dense overlapping multi-hop transitions ($23/25$ checkpoints passed).}
+  \caption{\textbf{Real-machine $60\text{ s}+$ flame-chart timelines for Suite I (\texttt{S01}--\texttt{S05}: Multi-Hop Portal \& Secondary \texttt{/rain/a/} Navigation with Self-Repair)} measured with native \texttt{MiniCPM-o-4.5} on Apple Mac mini (M4 Pro, $64\text{ GB}$). Pre-warmed Frame~$0$ eliminates cold-boot stalls at $t = 0\text{ s}$, sustaining dense overlapping multi-hop transitions ($21/25$ checkpoints passed).}
   \label{fig:flame-s1}
 \end{figure}
 
 \begin{figure}[p]
   \centering
   \includegraphics[width=\textwidth]{figures/fig_flame_s2.pdf}
-  \caption{\textbf{Real-machine $60\text{ s}+$ flame-chart timelines for Suite II (\texttt{S06}--\texttt{S10}: Real-Time Co-Browsing Annotations \& Mid-Stream Erase/Revision)} measured with native \texttt{MiniCPM-o-4.5} on Apple Mac mini (M4 Pro, $64\text{ GB}$). Spoken mid-stream revisions (\eg, \texttt{box}$\to$\texttt{clear}$\to$\texttt{circle} in \texttt{S06}) execute inline on the Shadow DOM ($24/25$ checkpoints passed).}
+  \caption{\textbf{Real-machine $60\text{ s}+$ flame-chart timelines for Suite II (\texttt{S06}--\texttt{S10}: Real-Time Co-Browsing Annotations \& Mid-Stream Erase/Revision)} measured with native \texttt{MiniCPM-o-4.5} on Apple Mac mini (M4 Pro, $64\text{ GB}$). Spoken mid-stream revisions (\eg, \texttt{box}$\to$\texttt{clear}$\to$\texttt{circle} in \texttt{S06}) execute inline on the Shadow DOM ($25/25$ checkpoints passed).}
   \label{fig:flame-s2}
 \end{figure}
 
 \begin{figure}[p]
   \centering
   \includegraphics[width=\textwidth]{figures/fig_flame_s3.pdf}
-  \caption{\textbf{Real-machine $60\text{ s}+$ flame-chart timelines for Suite III (\texttt{S11}--\texttt{S15}: Detached Slow Tools, Negated Re-Search \& Secondary Article Synthesis)} measured with native \texttt{MiniCPM-o-4.5} on Apple Mac mini (M4 Pro, $64\text{ GB}$). Asynchronous \texttt{vfs.write} persistence and external Node.js worker \texttt{radar} calls run without stalling the \textbf{Model} lane ($24/25$ checkpoints passed).}
+  \caption{\textbf{Real-machine $60\text{ s}+$ flame-chart timelines for Suite III (\texttt{S11}--\texttt{S15}: Detached Slow Tools, Negated Re-Search \& Secondary Article Synthesis)} measured with native \texttt{MiniCPM-o-4.5} on Apple Mac mini (M4 Pro, $64\text{ GB}$). Asynchronous \texttt{vfs.write} persistence and external Node.js worker \texttt{radar} calls run without stalling the \textbf{Model} lane ($25/25$ checkpoints passed).}
   \label{fig:flame-s3}
 \end{figure}
 
 \begin{figure}[p]
   \centering
   \includegraphics[width=\textwidth]{figures/fig_flame_s4.pdf}
-  \caption{\textbf{Real-machine $60\text{ s}+$ flame-chart timelines for Suite IV (\texttt{S16}--\texttt{S20}: Dynamic Plugins, LIFO Hot-Reload \& Mid-Countdown Destructive Aborts)} measured with native \texttt{MiniCPM-o-4.5} on Apple Mac mini (M4 Pro, $64\text{ GB}$). Destructive clicks rewrite in $14.0\ \mu\text{s}$ into detached $5\text{ s}$ \texttt{confirm} rings and terminate right at the spoken barge-in marker (\texttt{epoch++}), achieving $25/25$ ($100\%$) checkpoints and zero unsafe mutations.}
+  \caption{\textbf{Real-machine $60\text{ s}+$ flame-chart timelines for Suite IV (\texttt{S16}--\texttt{S20}: Dynamic Plugins, LIFO Hot-Reload \& Mid-Countdown Destructive Aborts)} measured with native \texttt{MiniCPM-o-4.5} on Apple Mac mini (M4 Pro, $64\text{ GB}$). Destructive clicks rewrite in $13.5\ \mu\text{s}$ into detached $5\text{ s}$ \texttt{confirm} rings and terminate right at the spoken barge-in marker (\texttt{epoch++}), achieving $25/25$ ($100\%$) checkpoints and zero unsafe mutations.}
   \label{fig:flame-s4}
 \end{figure}
 

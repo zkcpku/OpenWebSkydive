@@ -2122,7 +2122,7 @@ async function main() {
           },
           { b64: silent20msB64, seq: audioSeq }
         );
-        await page.waitForTimeout(50);
+        await page.waitForTimeout(w === 0 ? 460 : 60);
       }
       const pwWaitStart = performance.now();
       while (performance.now() - pwWaitStart < 12000) {

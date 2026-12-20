@@ -22,7 +22,9 @@ import argparse
 import asyncio
 import atexit
 import base64
+import concurrent.futures
 import ctypes
+import concurrent.futures
 import ctypes.util
 import functools
 import hashlib
@@ -183,21 +185,21 @@ def sanitize_ui_grounding(raw: str) -> str:
             nx, ny = int(m.group(1)), int(m.group(2))
             if nx < 0 or nx > 1000 or ny < 0 or ny > 1000:
                 continue
-        s = re.sub(r'"([^"]{22})[^"]*"', r'"\1"', s)
+        s = re.sub(r'"([^"]{16})[^"]*"', r'"\1"', s)
         if s.startswith(("[nav]", "[textbox", "[combobox", "[carousel")):
             nav_and_ctrl.append(s)
         elif s.startswith("[button"):
-            if len(nav_and_ctrl) < 20:
+            if len(nav_and_ctrl) < 16 or "HIGH_RISK" in s:
                 nav_and_ctrl.append(s)
         elif s.startswith("[heading]"):
-            if heading_count < 2:
+            if heading_count < 1:
                 heading_count += 1
                 body_kept.append(s)
         elif s.startswith("[link"):
             if re.search(r"(首页|返回|上一|下一|归档)", s):
                 body_kept.append(s)
             elif "推荐" in s:
-                if rel_link_count < 2:
+                if rel_link_count < 1:
                     rel_link_count += 1
                     body_kept.append(s)
             elif post_link_count < 3:
@@ -296,15 +298,51 @@ def bias_asr_with_ui_vocabulary(transcript: str, ui_grounding: str) -> str:
     return re.sub(r"[\u4e00-\u9fff]{2,}", _replace_run, transcript)
 
 
-def enable_minicpmo_prefix_and_vision_cache(model: Any) -> None:
+def trim_pcm16_frames_to_f32(pcm_frames: List[bytes], sample_rate: int = 16000) -> np.ndarray:
+    """Converts PCM16 chunks to float32 in memory and trims dead leading/trailing silence (keeping 80ms pad)."""
+    if not pcm_frames:
+        return np.zeros((1600,), dtype=np.float32)
+    arr = np.frombuffer(b"".join(pcm_frames), dtype=np.int16).astype(np.float32) / 32768.0
+    if arr.size == 0:
+        return np.zeros((1600,), dtype=np.float32)
+    nz = np.where(np.abs(arr) > 0.014)[0]
+    if nz.size == 0:
+        return arr[: min(arr.size, sample_rate)]
+    pad = int(sample_rate * 0.08)
+    s_idx = max(0, int(nz[0]) - pad)
+    e_idx = min(int(arr.size), int(nz[-1]) + pad)
+    return np.ascontiguousarray(arr[s_idx:e_idx], dtype=np.float32)
+
+
+def enable_minicpmo_prefix_and_vision_cache(model: Any, processor: Any = None) -> None:
     """
-    Enables `VisionFeatureCache` + `PromptCacheState` prefix KV reuse + dynamic audio-frame
-    trimming on `mlx_vlm` `minicpmo`:
-      1. Memoizes `get_vision_embedding` directly by patch content hash (`4,850ms` -> `<1ms` on cached frame).
-      2. Trims Whisper `30s` (`3000`-frame) zero-padded mel tensors to 2s buckets (`200/400/600` frames)
-         and vectorizes `audio_pool_step` mean-pooling (eliminating 750 graph nodes & 15x padded attention).
+    Enables zero-I/O `PromptCacheState` prefix KV reuse (including cross-page System-KV preservation),
+    memoized PIL + SigLIP vision embeddings, and vectorized `audio_pool_step` pooling on `minicpmo`.
     """
     from collections import OrderedDict
+
+    if processor is not None and hasattr(processor, "image_processor") and hasattr(processor.image_processor, "_preprocess_single"):
+        _img_prep_lru: OrderedDict[tuple[ Any, ... ], Any] = OrderedDict()
+        orig_img_prep = processor.image_processor._preprocess_single
+
+        def _memoized_img_prep(image: Any) -> Any:
+            if isinstance(image, Image.Image):
+                raw_bytes = image.tobytes()
+                step = max(1, len(raw_bytes) // 4096)
+                key = (image.size, hashlib.blake2b(raw_bytes[::step], digest_size=8).digest())
+                hit = _img_prep_lru.get(key)
+                if hit is not None:
+                    _img_prep_lru.move_to_end(key)
+                    return hit
+                res = orig_img_prep(image)
+                _img_prep_lru[key] = res
+                if len(_img_prep_lru) > 64:
+                    _img_prep_lru.popitem(last=False)
+                return res
+            return orig_img_prep(image)
+
+        processor.image_processor._preprocess_single = _memoized_img_prep
+
     _vfeat_lru: OrderedDict[str, Any] = OrderedDict()
     orig_get_vision = model.get_vision_embedding
 
@@ -323,12 +361,62 @@ def enable_minicpmo_prefix_and_vision_cache(model: Any) -> None:
         mx.eval(*out)
         if h is not None:
             _vfeat_lru[h] = out
-            if len(_vfeat_lru) > 48:
+            if len(_vfeat_lru) > 64:
                 _vfeat_lru.popitem(last=False)
         return out
 
     model.get_vision_embedding = _memoized_vision_embedding
     model.encode_images = lambda pv, **kw: _memoized_vision_embedding(pv, kw.get("tgt_sizes"))
+    model._active_vfeat_holder = {"vfeat": None}
+
+    if hasattr(model, "audio_tower") and model.audio_tower is not None:
+        def _fast_get_audio_embedding(self: Any, audio_features: Any, audio_feature_lens: Any) -> Any:
+            if self.audio_tower is None or self.audio_projection_layer is None or audio_features is None:
+                return []
+            target_dtype = self.audio_tower.conv1.weight.dtype
+            af = (
+                mx.array(audio_features, dtype=target_dtype)
+                if not isinstance(audio_features, mx.array)
+                else audio_features.astype(target_dtype)
+            )
+            if af.size == 0:
+                return []
+            if not isinstance(audio_feature_lens, list):
+                arr_l = np.asarray(audio_feature_lens)
+                audio_feature_lens = [list(arr_l.tolist())]
+            flat_lens = [int(v) for sl in audio_feature_lens if sl is not None for v in sl]
+            if not flat_lens:
+                return [[] for _ in range(len(audio_feature_lens))]
+            t_a0 = time.perf_counter()
+            flat_lens_mx = mx.array(flat_lens, dtype=mx.int32)
+            audio_states = self.audio_tower(af, feature_lengths=flat_lens_mx)
+            audio_embeds = self.audio_projection_layer(audio_states)
+            pool_step = max(int(self.config.audio_pool_step), 1)
+            bsz, seq_t, dim = audio_embeds.shape
+            pooled_count = max((seq_t - pool_step) // pool_step + 1, 0)
+            if pooled_count == 0:
+                return [[] for _ in range(len(audio_feature_lens))]
+            usable_t = pooled_count * pool_step
+            pooled = mx.mean(audio_embeds[:, :usable_t, :].reshape(bsz, pooled_count, pool_step, dim), axis=2)
+            mx.eval(pooled)
+            self._last_audio_emb_ms = (time.perf_counter() - t_a0) * 1000.0
+            fl_np = np.asarray(flat_lens, dtype=np.int32)
+            fl_cnn = ((fl_np - 1) // 2) + 1
+            fl_pool = np.maximum(((fl_cnn - pool_step) // pool_step) + 1, 1)
+            outputs = []
+            idx = 0
+            for sl in audio_feature_lens:
+                if not sl:
+                    outputs.append([])
+                    continue
+                sample_embeds = []
+                for _ in sl:
+                    sample_embeds.append(pooled[idx, : int(fl_pool[idx]), :])
+                    idx += 1
+                outputs.append(sample_embeds)
+            return outputs
+
+        model.get_audio_embedding = types.MethodType(_fast_get_audio_embedding, model)
 
     if hasattr(model.config, "vision_config") and not hasattr(model.config.vision_config, "spatial_merge_size"):
         model.config.vision_config.spatial_merge_size = 1
@@ -343,12 +431,21 @@ def enable_minicpmo_prefix_and_vision_cache(model: Any) -> None:
         if full_pos is not None and input_ids is not None and full_pos.shape[-1] > input_ids.shape[1]:
             full_len = int(full_pos.shape[-1])
             prefix_offset = full_len - int(input_ids.shape[1])
+            kwargs = dict(kwargs)
             ab = kwargs.get("audio_bounds", None)
             if ab is not None:
-                shifted_ab = [np.asarray(b_ab, dtype=np.int32).reshape(-1, 2) - prefix_offset for b_ab in ab]
-                kwargs = dict(kwargs)
-                kwargs["audio_bounds"] = shifted_ab
-                kwargs["image_bound"] = None
+                kwargs["audio_bounds"] = [
+                    np.asarray(b_ab, dtype=np.int32).reshape(-1, 2) - prefix_offset for b_ab in ab
+                ]
+            ib = kwargs.get("image_bound", None)
+            if ib is not None:
+                shifted_ib = [np.asarray(b_ib, dtype=np.int32).reshape(-1, 2) - prefix_offset for b_ib in ib]
+                vfeat = getattr(self, "_active_vfeat_holder", {}).get("vfeat")
+                if vfeat is not None and any(b.size > 0 and np.all(b >= 0) for b in shifted_ib):
+                    kwargs["image_bound"] = shifted_ib
+                    kwargs["cached_image_features"] = vfeat
+                else:
+                    kwargs["image_bound"] = None
             res = orig_get_embeds(input_ids=input_ids, pixel_values=pixel_values, **kwargs)
             pos3d = mx.broadcast_to(
                 mx.arange(full_len, dtype=mx.int32).reshape(1, 1, -1),
@@ -438,9 +535,10 @@ def format_turn_prompt(
                 enable_thinking=False,
             )
             if native_audio_stage == "hit":
+                suffix_hint = f"\n{clause_text}" if clause_text else ""
                 return base_prompt.replace(
                     "<|im_end|>\n<|im_start|>assistant",
-                    "(<audio>./</audio>)<|im_end|>\n<|im_start|>assistant",
+                    f"<audio>./</audio>{suffix_hint}<|im_end|>\n<|im_start|>assistant",
                 )
             return base_prompt
 
@@ -553,7 +651,7 @@ class ProsodicClauseSlicer:
                 return self._emit("prosodic_pause")
             return None
 
-        while len(self.frames) > 22:
+        while len(self.frames) > 6:
             self.frames.pop(0)
         return None
 
@@ -574,7 +672,7 @@ class ProsodicClauseSlicer:
     def _emit(self, reason: str) -> tuple[int, List[bytes], str]:
         self.clause_seq += 1
         out = list(self.frames)
-        self.frames = out[-3:]
+        self.frames = out[-2:]
         self.speech_detected = False
         self.speech_ms = 0.0
         self.silence_ms = 0.0
@@ -587,8 +685,18 @@ class LocalMlxOmniEngine:
     def __init__(self, model_id: str, audio_mode: str, stt_model_id: str, stt_lang: str = "auto") -> None:
         self.model_id = model_id
         self.stt_lang = stt_lang
+        if mx.metal.is_available():
+            try:
+                mx.set_wired_limit(mx.device_info()["max_recommended_working_set_size"])
+            except Exception:
+                pass
         self.gpu_lock = threading.Lock()
+        self.gpu_executor = concurrent.futures.ThreadPoolExecutor(max_workers=1, thread_name_prefix="mlx_gpu")
         self.vision_cache = VisionFeatureCache(max_size=24)
+        self.pil_cache: dict[str, Image.Image] = {}
+        self._boost_mat = mx.ones((2048, 2048), dtype=mx.float16)
+        self.last_gpu_active_mono = time.monotonic()
+        self._boosting_pstate = False
         self.frame_cache_dir = tempfile.mkdtemp(prefix="openskydive_vcache_")
         atexit.register(shutil.rmtree, self.frame_cache_dir, True)
 
@@ -598,7 +706,7 @@ class LocalMlxOmniEngine:
         model_cfg = self.model.config if isinstance(self.model.config, dict) else self.model.config.__dict__
         self.model_type = str(model_cfg.get("model_type", "")).lower()
         if self.model_type == "minicpmo":
-            enable_minicpmo_prefix_and_vision_cache(self.model)
+            enable_minicpmo_prefix_and_vision_cache(self.model, self.processor)
             tok = getattr(self.processor, "tokenizer", None)
             if tok is not None and hasattr(tok, "stopping_criteria"):
                 try:
@@ -634,15 +742,20 @@ class LocalMlxOmniEngine:
 
                 self.whisper = WhisperModel("mobiuslabsgmbh/faster-whisper-large-v3-turbo", device="cpu", compute_type="int8")
 
-        self._warmup()
+        self.gpu_executor.submit(self._warmup).result()
 
     def normalize_and_cache_frame(self, jpeg_bytes: bytes) -> tuple[str, tuple[int, int]]:
-        """Resizes screenshot to crisp 1120px (28px patch-aligned LANCZOS HD) and caches for VisionFeatureCache."""
+        """Resizes screenshot to crisp 448px/1120px patch-aligned RGB and caches PIL image in RAM."""
         digest = hashlib.blake2b(jpeg_bytes, digest_size=8).hexdigest()
         cached_path = os.path.join(self.frame_cache_dir, f"f_{digest}.jpg")
+        mem_im = self.pil_cache.get(cached_path)
+        if mem_im is not None:
+            return cached_path, mem_im.size
         if os.path.exists(cached_path):
             with Image.open(cached_path) as im:
-                return cached_path, im.size
+                loaded = im.convert("RGB")
+                self.pil_cache[cached_path] = loaded
+                return cached_path, loaded.size
 
         with Image.open(io.BytesIO(jpeg_bytes)) as im:
             rgb = im.convert("RGB")
@@ -654,7 +767,95 @@ class LocalMlxOmniEngine:
                 new_size = (target_w, max(align, int(round(orig_h * scale / align) * align)))
                 rgb = rgb.resize(new_size, Image.Resampling.LANCZOS)
             rgb.save(cached_path, format="JPEG", quality=90)
+            if len(self.pil_cache) >= 64:
+                self.pil_cache.pop(next(iter(self.pil_cache)), None)
+            self.pil_cache[cached_path] = rgb
             return cached_path, rgb.size
+
+    def get_pil_image(self, img_path: Optional[str]) -> Optional[Image.Image]:
+        if not img_path:
+            return None
+        hit = self.pil_cache.get(img_path)
+        if hit is not None:
+            return hit
+        if os.path.exists(img_path):
+            with Image.open(img_path) as im:
+                loaded = im.convert("RGB")
+                self.pil_cache[img_path] = loaded
+                return loaded
+        return None
+
+    def prepare_minicpmo_fast_inputs(
+        self,
+        prompt: str,
+        img_path: Optional[str],
+        audio_f32: Optional[np.ndarray] = None,
+    ) -> dict[str, Any]:
+        """Runs CPU tokenizer + STFT mel extraction + cached PIL preprocessing without touching disk or GPU lock."""
+        pil_img = self.get_pil_image(img_path)
+        return self.processor(
+            text=prompt,
+            images=[[pil_img]] if pil_img is not None else None,
+            audios=[[audio_f32]] if audio_f32 is not None else None,
+            padding=False,
+        )
+
+    def sync_minicpmo_kv_for_image(
+        self,
+        prompt_cache_state: PromptCacheState,
+        kv_cached_img_path: Optional[str],
+        img_path: Optional[str],
+    ) -> None:
+        """
+        Ensures `PromptCacheState` stays consistent after mid-stream barge-in aborts, and when
+        navigating to a new screenshot (`img_path != kv_cached_img_path`), truncates `token_ids`
+        right before `<image>` so the ~1,140-token System Prompt KV stays 100% resident in GPU SRAM!
+        """
+        if self.model_type != "minicpmo":
+            return
+        if prompt_cache_state.cache and prompt_cache_state.token_ids:
+            try:
+                kv_off = int(getattr(prompt_cache_state.cache[0], "offset", len(prompt_cache_state.token_ids)))
+                if 0 < kv_off < len(prompt_cache_state.token_ids):
+                    prompt_cache_state.token_ids = prompt_cache_state.token_ids[:kv_off]
+            except Exception:
+                pass
+        need_new_vfeat = (img_path != kv_cached_img_path) or not bool(prompt_cache_state.token_ids)
+        if need_new_vfeat:
+            pil_img = self.get_pil_image(img_path)
+            if pil_img is not None:
+                img_d = self.processor.image_processor.preprocess([[pil_img]])
+                self.model._active_vfeat_holder["vfeat"] = self.model.get_vision_embedding(
+                    img_d["pixel_values"], img_d["tgt_sizes"]
+                )
+        if img_path != kv_cached_img_path and prompt_cache_state.token_ids:
+            im_start_id = getattr(self.processor.tokenizer, "im_start_id", None)
+            if im_start_id is not None and im_start_id in prompt_cache_state.token_ids:
+                im_idx = prompt_cache_state.token_ids.index(im_start_id)
+                prompt_cache_state.token_ids = prompt_cache_state.token_ids[:im_idx]
+
+    def boost_metal_pstate(self) -> None:
+        """
+        Pre-ramps macOS Apple Silicon `AGX` GPU DVFS from 338 MHz idle to 1,398 MHz boost P-state
+        during active human speech (>0.8s before prosodic pause!), so both `SenseVoiceSmall` (~65ms)
+        and `MiniCPM-o-4.5` (~245ms) execute at peak boost clock with 0ms lock contention!
+        """
+        try:
+            if time.monotonic() - self.last_gpu_active_mono < 0.65:
+                return
+            if self.gpu_lock.acquire(blocking=False):
+                try:
+                    x = self._boost_mat
+                    for _ in range(6):
+                        x = x @ self._boost_mat
+                    mx.eval(x)
+                    self.last_gpu_active_mono = time.monotonic()
+                except Exception:
+                    pass
+                finally:
+                    self.gpu_lock.release()
+        finally:
+            self._boosting_pstate = False
 
     def _warmup(self) -> None:
         """
@@ -667,63 +868,133 @@ class LocalMlxOmniEngine:
         warm_pcache = PromptCacheState()
         with self.gpu_lock:
             if self.sensevoice is not None:
-                dummy_pcm = mx.zeros((8000,), dtype=mx.float32)
-                _ = self.sensevoice.generate(dummy_pcm, language=self.stt_lang, use_itn=True)
+                for n_samp in (16000, 32000, 48000):
+                    dummy_pcm = mx.zeros((n_samp,), dtype=mx.float32)
+                    _ = self.sensevoice.generate(dummy_pcm, language=self.stt_lang, use_itn=True)
 
             warm_dims = (448, 280) if self.model_type == "minicpmo" else (1120, 728)
             warm_img = os.path.join(self.frame_cache_dir, f"warmup_{warm_dims[0]}x{warm_dims[1]}.jpg")
-            Image.new("RGB", warm_dims, (11, 17, 32)).save(warm_img, quality=90)
+            warm_pil = Image.new("RGB", warm_dims, (11, 17, 32))
+            warm_pil.save(warm_img, quality=90)
+            self.pil_cache[warm_img] = warm_pil
 
             use_native = self.audio_mode == "native-omni" and self.supports_native_audio
+            warm_ui = "\n".join(
+                [f"[nav] 频道{i} @({180+i*40},33) rect={160+i*40},18,{200+i*40},48" for i in range(9)]
+                + [f"[link #{i}] 预热新闻标题测试条目内容摘要 @(144,{150+i*36}) rect=73,{135+i*36},627,{170+i*36}" for i in range(18)]
+            )
             pre_prompt = format_turn_prompt(
                 self.processor,
                 self.model.config,
                 self.model_type,
-                [],
+                ["click 315,33"],
                 "",
+                ui_grounding=warm_ui,
                 has_image=True,
                 native_audio_stage="prefix" if use_native else None,
             )
-            for _ in stream_generate(
-                self.model,
-                self.processor,
-                pre_prompt,
-                image=[warm_img],
-                vision_cache=self.vision_cache,
-                prompt_cache_state=warm_pcache,
-                max_tokens=1,
-                temperature=0.0,
-                enable_thinking=False,
-            ):
-                pass
-
-            warm_wav: Optional[str] = None
-            if use_native:
-                warm_wav = os.path.join(self.frame_cache_dir, "warmup_16k.wav")
-                write_pcm16_wav(warm_wav, [b"\x00\x00" * 8000], 16000)
-
-            hit_prompt = format_turn_prompt(
-                self.processor,
-                self.model.config,
-                self.model_type,
-                [],
-                "idle",
-                has_image=True,
-                native_audio_stage="hit" if use_native else None,
-            )
-            for _ in stream_generate(
-                self.model,
-                self.processor,
-                hit_prompt,
-                image=[warm_img],
-                audio=[warm_wav] if warm_wav else None,
-                vision_cache=self.vision_cache,
-                prompt_cache_state=warm_pcache,
-                max_tokens=2,
-                temperature=0.0,
-                enable_thinking=False,
-            ):
-                pass
+            if self.model_type == "minicpmo" and use_native:
+                self.sync_minicpmo_kv_for_image(warm_pcache, None, warm_img)
+                inp_pre = self.prepare_minicpmo_fast_inputs(pre_prompt, warm_img, None)
+                for _ in stream_generate(
+                    self.model,
+                    self.processor,
+                    pre_prompt,
+                    input_ids=mx.array(inp_pre["input_ids"]),
+                    mask=mx.array(inp_pre["attention_mask"]),
+                    image_bound=inp_pre["image_bound"],
+                    prompt_cache_state=warm_pcache,
+                    prefill_step_size=None,
+                    max_tokens=1,
+                    temperature=0.0,
+                    enable_thinking=False,
+                ):
+                    pass
+                hit_prompt = format_turn_prompt(
+                    self.processor,
+                    self.model.config,
+                    self.model_type,
+                    ["click 315,33"],
+                    "",
+                    ui_grounding=warm_ui,
+                    has_image=True,
+                    native_audio_stage="hit",
+                )
+                for warm_sec in (1.4, 2.5):
+                    # Re-prime prefix before each bucket warmup
+                    for _ in stream_generate(
+                        self.model,
+                        self.processor,
+                        pre_prompt,
+                        input_ids=mx.array(inp_pre["input_ids"]),
+                        mask=mx.array(inp_pre["attention_mask"]),
+                        image_bound=inp_pre["image_bound"],
+                        prompt_cache_state=warm_pcache,
+                        prefill_step_size=None,
+                        max_tokens=1,
+                        temperature=0.0,
+                        enable_thinking=False,
+                    ):
+                        pass
+                    warm_f32 = np.zeros((int(16000 * warm_sec),), dtype=np.float32)
+                    inp_hit = self.prepare_minicpmo_fast_inputs(hit_prompt, warm_img, warm_f32)
+                    for _ in stream_generate(
+                        self.model,
+                        self.processor,
+                        hit_prompt,
+                        input_ids=mx.array(inp_hit["input_ids"]),
+                        mask=mx.array(inp_hit["attention_mask"]),
+                        audio_features=inp_hit["audio_features"],
+                        audio_feature_lens=inp_hit["audio_feature_lens"],
+                        audio_bounds=inp_hit["audio_bounds"],
+                        image_bound=inp_hit["image_bound"],
+                        prompt_cache_state=warm_pcache,
+                        prefill_step_size=None,
+                        max_tokens=2,
+                        temperature=0.0,
+                        enable_thinking=False,
+                    ):
+                        pass
+            else:
+                for _ in stream_generate(
+                    self.model,
+                    self.processor,
+                    pre_prompt,
+                    image=[warm_img],
+                    vision_cache=self.vision_cache,
+                    prompt_cache_state=warm_pcache,
+                    max_tokens=1,
+                    temperature=0.0,
+                    enable_thinking=False,
+                ):
+                    pass
+                warm_wav: Optional[str] = None
+                if use_native:
+                    warm_wav = os.path.join(self.frame_cache_dir, "warmup_16k.wav")
+                    write_pcm16_wav(warm_wav, [b"\x00\x00" * 8000], 16000)
+                hit_prompt = format_turn_prompt(
+                    self.processor,
+                    self.model.config,
+                    self.model_type,
+                    ["click 315,33"],
+                    "idle",
+                    ui_grounding=warm_ui,
+                    has_image=True,
+                    native_audio_stage="hit" if use_native else None,
+                )
+                for _ in stream_generate(
+                    self.model,
+                    self.processor,
+                    hit_prompt,
+                    image=[warm_img],
+                    audio=[warm_wav] if warm_wav else None,
+                    vision_cache=self.vision_cache,
+                    prompt_cache_state=warm_pcache,
+                    max_tokens=2,
+                    temperature=0.0,
+                    enable_thinking=False,
+                ):
+                    pass
 
         print(
             f"[mlx-omni] 2-stage Metal ViT + Prefix-KV + STT shader warmup complete in {(time.perf_counter() - t0) * 1000:.1f}ms",
@@ -737,38 +1008,66 @@ class LocalMlxOmniEngine:
         ui_grounding: str,
         prompt_cache_state: PromptCacheState,
         extra_system_block: str = "",
-    ) -> float:
+        kv_cached_img_path: Optional[str] = None,
+        abort_check: Any = None,
+    ) -> tuple[float, bool]:
         """
         Pre-computes ViT image features + `[System + Image + UI Map + Prior Actions]` KV cache
-        WHILE the user is actively speaking, cutting post-pause TTFT to ~170-330ms across both engines!
+        during silence or early speech onset, cutting post-pause TTFT to ~190-260ms!
         """
-        t0 = time.perf_counter()
         use_native = self.audio_mode == "native-omni" and self.supports_native_audio
+        prefix_prompt = format_turn_prompt(
+            self.processor,
+            self.model.config,
+            self.model_type,
+            prior_actions,
+            "",
+            ui_grounding=ui_grounding,
+            has_image=True,
+            native_audio_stage="prefix" if use_native else None,
+            extra_system_block=extra_system_block,
+        )
+        fast_inp = (
+            self.prepare_minicpmo_fast_inputs(prefix_prompt, img_path, None)
+            if self.model_type == "minicpmo"
+            else None
+        )
         with self.gpu_lock:
-            prefix_prompt = format_turn_prompt(
-                self.processor,
-                self.model.config,
-                self.model_type,
-                prior_actions,
-                "",
-                ui_grounding=ui_grounding,
-                has_image=True,
-                native_audio_stage="prefix" if use_native else None,
-                extra_system_block=extra_system_block,
-            )
-            for _ in stream_generate(
-                self.model,
-                self.processor,
-                prefix_prompt,
-                image=[img_path],
-                vision_cache=self.vision_cache,
-                prompt_cache_state=prompt_cache_state,
-                max_tokens=1,
-                temperature=0.0,
-                enable_thinking=False,
-            ):
-                pass
-        return (time.perf_counter() - t0) * 1000.0
+            if callable(abort_check) and abort_check():
+                return 0.0, False
+            t_gpu = time.perf_counter()
+            if self.model_type == "minicpmo" and fast_inp is not None:
+                self.sync_minicpmo_kv_for_image(prompt_cache_state, kv_cached_img_path, img_path)
+                for _ in stream_generate(
+                    self.model,
+                    self.processor,
+                    prefix_prompt,
+                    input_ids=mx.array(fast_inp["input_ids"]),
+                    mask=mx.array(fast_inp["attention_mask"]),
+                    image_bound=fast_inp["image_bound"],
+                    prompt_cache_state=prompt_cache_state,
+                    prefill_step_size=512,
+                    max_tokens=1,
+                    temperature=0.0,
+                    enable_thinking=False,
+                ):
+                    pass
+            else:
+                for _ in stream_generate(
+                    self.model,
+                    self.processor,
+                    prefix_prompt,
+                    image=[img_path],
+                    vision_cache=self.vision_cache,
+                    prompt_cache_state=prompt_cache_state,
+                    max_tokens=1,
+                    temperature=0.0,
+                    enable_thinking=False,
+                ):
+                    pass
+            gpu_ms = (time.perf_counter() - t_gpu) * 1000.0
+            self.last_gpu_active_mono = time.monotonic()
+        return gpu_ms, True
 
     def transcribe_pcm(self, pcm_frames: List[bytes]) -> str:
         if not pcm_frames:
@@ -777,6 +1076,7 @@ class LocalMlxOmniEngine:
         if self.sensevoice is not None:
             with self.gpu_lock:
                 res = self.sensevoice.generate(mx.array(audio_np), language=self.stt_lang, use_itn=True)
+                self.last_gpu_active_mono = time.monotonic()
                 txt = res.text if hasattr(res, "text") else str(res)
                 return re.sub(r"<\|[^|>]+\|>", "", txt).strip()
         if self.whisper is not None:
@@ -804,6 +1104,8 @@ class DuplexClientSession:
     prompt_cache_state: PromptCacheState = field(default_factory=PromptCacheState)
     latest_jpeg: Optional[bytes] = None
     latest_img_path: Optional[str] = None
+    latest_thumb: Optional[np.ndarray] = None
+    kv_cached_img_path: Optional[str] = None
     ui_grounding: str = ""
     warmed_img_path: Optional[str] = None
     warmed_ui_grounding: str = ""
@@ -811,9 +1113,12 @@ class DuplexClientSession:
     completed_turn_seq: int = 0
     prewarming: bool = False
     clause_busy: bool = False
+    awaiting_post_dom_frame: bool = False
     sample_rate: int = 16000
     last_abort_mono: float = 0.0
     last_prewarm_mono: float = 0.0
+    settle_until_mono: float = 0.0
+    deferred_prewarm_handle: Optional[asyncio.TimerHandle] = None
     clause_queue: asyncio.Queue = field(default_factory=asyncio.Queue)
     cancel_event: threading.Event = field(default_factory=threading.Event)
     prior_actions: List[str] = field(default_factory=list)
@@ -826,10 +1131,42 @@ class DuplexClientSession:
             pass
 
 
+DOM_MUTATING_VERBS = (
+    "click",
+    "double_click",
+    "right_click",
+    "scroll",
+    "drag",
+    "press",
+    "hotkey",
+    "select",
+    "back",
+    "forward",
+    "reload",
+    "goto",
+)
+
+
+def schedule_deferred_prewarm(sess: DuplexClientSession, delay_s: float) -> None:
+    try:
+        loop = asyncio.get_running_loop()
+    except RuntimeError:
+        return
+    if sess.deferred_prewarm_handle is not None:
+        sess.deferred_prewarm_handle.cancel()
+        sess.deferred_prewarm_handle = None
+
+    def _cb() -> None:
+        sess.deferred_prewarm_handle = None
+        schedule_speculative_prewarm(sess)
+
+    sess.deferred_prewarm_handle = loop.call_later(max(0.01, delay_s), _cb)
+
+
 def schedule_speculative_prewarm(sess: DuplexClientSession, on_speech_onset: bool = False) -> None:
     """
-    Launches background ViT + KV prefix pre-warming at most once per `completed_turn_seq`,
-    plus once on `on_speech_onset` if the page changed — never looping on idle animated GIFs!
+    Launches background ViT + Prefix-KV pre-warming during inter-clause silence (after DOM settle)
+    or within the first 650ms of speech onset — never colliding with end-of-clause inference!
     """
     if (
         sess.prewarming
@@ -838,43 +1175,69 @@ def schedule_speculative_prewarm(sess: DuplexClientSession, on_speech_onset: boo
         or sess.latest_img_path is None
     ):
         return
-    if sess.engine.model_type == "minicpmo" and sess.slicer.speech_detected:
-        return
     now_mono = time.monotonic()
-    if sess.warmed_turn_seq == sess.completed_turn_seq:
-        if (
-            sess.warmed_img_path == sess.latest_img_path
-            and sess.warmed_ui_grounding == sess.ui_grounding
-        ):
+    if sess.slicer.speech_detected:
+        max_speech_ms = 1150.0 if sess.kv_cached_img_path != sess.latest_img_path else 650.0
+        if sess.slicer.speech_ms > max_speech_ms or sess.slicer.silence_ms > 0.0:
             return
-        if now_mono - sess.last_prewarm_mono < 1.85:
+    else:
+        if now_mono < sess.settle_until_mono:
+            schedule_deferred_prewarm(sess, sess.settle_until_mono - now_mono + 0.01)
             return
+
+    already_warm = (
+        sess.warmed_turn_seq == sess.completed_turn_seq
+        and sess.warmed_img_path == sess.latest_img_path
+        and sess.warmed_ui_grounding == sess.ui_grounding
+        and sess.kv_cached_img_path == sess.latest_img_path
+    )
+    if already_warm:
+        return
+    if sess.warmed_turn_seq == sess.completed_turn_seq and now_mono - sess.last_prewarm_mono < 0.28:
+        if not sess.slicer.speech_detected:
+            schedule_deferred_prewarm(sess, 0.29 - (now_mono - sess.last_prewarm_mono))
+        return
+
+    if sess.deferred_prewarm_handle is not None:
+        sess.deferred_prewarm_handle.cancel()
+        sess.deferred_prewarm_handle = None
 
     target_img = sess.latest_img_path
     target_ui = sess.ui_grounding
     target_turn_seq = sess.completed_turn_seq
     prior_snapshot = list(sess.prior_actions)
+    prev_kv_img = sess.kv_cached_img_path
     sess.prewarming = True
     sess.last_prewarm_mono = now_mono
+
+    def _should_abort_prewarm() -> bool:
+        return (
+            sess.clause_busy
+            or not sess.clause_queue.empty()
+            or (sess.slicer.speech_detected and sess.slicer.silence_ms >= 80.0)
+        )
 
     async def _run() -> None:
         loop = asyncio.get_running_loop()
         try:
-            ms = await loop.run_in_executor(
-                None,
+            ms, ok = await loop.run_in_executor(
+                sess.engine.gpu_executor,
                 sess.engine.speculative_prefill_prefix,
                 target_img,
                 prior_snapshot,
                 target_ui,
                 sess.prompt_cache_state,
                 extract_extension_verbs_block(sess.instructions),
+                prev_kv_img,
+                _should_abort_prewarm,
             )
-            if sess.completed_turn_seq == target_turn_seq:
+            if ok and sess.completed_turn_seq == target_turn_seq:
+                sess.kv_cached_img_path = target_img
                 sess.warmed_img_path = target_img
                 sess.warmed_ui_grounding = target_ui
                 sess.warmed_turn_seq = target_turn_seq
                 print(
-                    f"[mlx-omni] ⚡ Speculative Prefix-KV prewarmed during speech in {ms:.1f}ms (turn_seq={target_turn_seq})",
+                    f"[mlx-omni] ⚡ Speculative Prefix-KV prewarmed in {ms:.1f}ms (turn_seq={target_turn_seq})",
                     flush=True,
                 )
                 await sess.send_json(
@@ -888,6 +1251,19 @@ def schedule_speculative_prewarm(sess: DuplexClientSession, on_speech_onset: boo
             print(f"[mlx-omni] Speculative prewarm skipped: {exc}", flush=True)
         finally:
             sess.prewarming = False
+            needs_followup = (
+                sess.latest_img_path is not None
+                and not sess.clause_busy
+                and sess.clause_queue.empty()
+                and not sess.slicer.speech_detected
+                and (
+                    sess.warmed_turn_seq != sess.completed_turn_seq
+                    or sess.warmed_img_path != sess.latest_img_path
+                    or sess.warmed_ui_grounding != sess.ui_grounding
+                )
+            )
+            if needs_followup:
+                schedule_deferred_prewarm(sess, 0.08)
 
     asyncio.create_task(_run())
 
@@ -900,21 +1276,60 @@ async def run_clause_worker(sess: DuplexClientSession) -> None:
             break
 
         sess.clause_busy = True
+        dom_mutated = False
+        prior_mutated = False
         kind, payload = item
         sess.cancel_event.clear()
 
         try:
-            with tempfile.TemporaryDirectory(prefix="openskydive_turn_") as tmpdir:
-                wav_path: Optional[str] = None
-                img_path: Optional[str] = None
-                transcript_text = ""
+            img_path: Optional[str] = sess.latest_img_path
+            active_ui: str = sess.ui_grounding
+            prior_snap: List[str] = list(sess.prior_actions)
+            ext_block: str = extract_extension_verbs_block(sess.instructions)
+            transcript_text = ""
+            trimmed_audio_f32: Optional[np.ndarray] = None
+            prebuilt_minicpmo_inp: Optional[dict[str, Any]] = None
+            prebuilt_prompt: Optional[str] = None
+            wav_path: Optional[str] = None
+            tmpdir_obj: Optional[tempfile.TemporaryDirectory[str]] = None
 
+            try:
                 if kind == "audio":
                     clause_seq, pcm_frames, slice_reason = payload
+                    is_minicpmo_native = (
+                        sess.engine.model_type == "minicpmo"
+                        and sess.engine.audio_mode == "native-omni"
+                        and sess.engine.supports_native_audio
+                    )
                     t_asr = time.perf_counter()
-                    raw_asr = await loop.run_in_executor(None, sess.engine.transcribe_pcm, pcm_frames)
+                    if is_minicpmo_native:
+                        trimmed_audio_f32 = trim_pcm16_frames_to_f32(pcm_frames, sess.sample_rate)
+                        prebuilt_prompt = format_turn_prompt(
+                            sess.engine.processor,
+                            sess.engine.model.config,
+                            sess.engine.model_type,
+                            prior_snap,
+                            "",
+                            ui_grounding=active_ui,
+                            has_image=bool(img_path),
+                            native_audio_stage="hit",
+                            extra_system_block=ext_block,
+                        )
+                        raw_asr, prebuilt_minicpmo_inp = await asyncio.gather(
+                            loop.run_in_executor(sess.engine.gpu_executor, sess.engine.transcribe_pcm, pcm_frames),
+                            loop.run_in_executor(
+                                None,
+                                sess.engine.prepare_minicpmo_fast_inputs,
+                                prebuilt_prompt,
+                                img_path,
+                                trimmed_audio_f32,
+                            ),
+                        )
+                    else:
+                        raw_asr = await loop.run_in_executor(sess.engine.gpu_executor, sess.engine.transcribe_pcm, pcm_frames)
+
                     raw_asr = re.sub(r"RE频道", "AI频道", raw_asr, flags=re.IGNORECASE)
-                    transcript_text = bias_asr_with_ui_vocabulary(raw_asr, sess.ui_grounding)
+                    transcript_text = bias_asr_with_ui_vocabulary(raw_asr, active_ui)
                     asr_ms = (time.perf_counter() - t_asr) * 1000.0
                     bias_note = f" (biased from {raw_asr!r})" if transcript_text != raw_asr else ""
                     print(
@@ -932,7 +1347,6 @@ async def run_clause_worker(sess: DuplexClientSession) -> None:
                         raw_transcript_for_event = transcript_text
                         is_course_correction = False
                         if ABORT_REGEX.search(transcript_text) and not re.search(r"(移到|悬停|指一下).*不要点", transcript_text):
-                            # Distinguish pure stop/cancel barge-in from mid-stream course correction ("不对，说错了，改成打开科技频道")
                             rep_match = REPLACEMENT_ACTION_REGEX.search(transcript_text)
                             if rep_match is None:
                                 await sess.send_json(
@@ -954,7 +1368,6 @@ async def run_clause_worker(sess: DuplexClientSession) -> None:
                                 await sess.send_json({"type": "response.done", "aborted": True})
                                 continue
                             else:
-                                # Self-correction / negation of prior command: strip negation preamble so client does NOT fire response.cancel!
                                 sess.cancel_event.clear()
                                 tail_clause = re.sub(
                                     r"^(?:[哎哦呃嗯，,、。！？\s]+|不对|不兑|说错了|看错了|点错了|搜错了|错了|算了|等一下|等等|先停下|先别发|别搜那个|换一篇|换个频道|改成|换成|重新)+",
@@ -975,6 +1388,32 @@ async def run_clause_worker(sess: DuplexClientSession) -> None:
                             )
                             await sess.send_json({"type": "response.done", "aborted": True})
                             continue
+                        need_suffix_hint = is_course_correction or ("AI" in transcript_text)
+                        if prebuilt_minicpmo_inp is not None and (
+                            need_suffix_hint
+                            or sess.latest_img_path != img_path
+                            or sess.ui_grounding != active_ui
+                        ):
+                            img_path = sess.latest_img_path
+                            active_ui = sess.ui_grounding
+                            prebuilt_prompt = format_turn_prompt(
+                                sess.engine.processor,
+                                sess.engine.model.config,
+                                sess.engine.model_type,
+                                prior_snap,
+                                f"(Spoken: {transcript_text})" if need_suffix_hint else "",
+                                ui_grounding=active_ui,
+                                has_image=bool(img_path),
+                                native_audio_stage="hit",
+                                extra_system_block=ext_block,
+                            )
+                            prebuilt_minicpmo_inp = await loop.run_in_executor(
+                                None,
+                                sess.engine.prepare_minicpmo_fast_inputs,
+                                prebuilt_prompt,
+                                img_path,
+                                trimmed_audio_f32,
+                            )
                         await sess.send_json(
                             {
                                 "type": "conversation.item.input_audio_transcription.completed",
@@ -989,8 +1428,9 @@ async def run_clause_worker(sess: DuplexClientSession) -> None:
                         await sess.send_json({"type": "response.listen"})
                         continue
 
-                    if sess.engine.audio_mode == "native-omni":
-                        wav_path = os.path.join(tmpdir, f"clause_{clause_seq}.wav")
+                    if sess.engine.audio_mode == "native-omni" and prebuilt_minicpmo_inp is None:
+                        tmpdir_obj = tempfile.TemporaryDirectory(prefix="openskydive_turn_")
+                        wav_path = os.path.join(tmpdir_obj.name, f"clause_{clause_seq}.wav")
                         write_pcm16_wav(wav_path, pcm_frames, sess.sample_rate)
                 else:
                     transcript_text = str(payload).strip()
@@ -998,22 +1438,34 @@ async def run_clause_worker(sess: DuplexClientSession) -> None:
                         await sess.send_json({"type": "response.listen"})
                         continue
 
-                # Only reuse speculatively pre-warmed KV when BOTH screenshot AND UI grounding match current page!
-                if (
-                    sess.warmed_img_path is not None
-                    and sess.warmed_turn_seq == sess.completed_turn_seq
-                    and sess.warmed_img_path == sess.latest_img_path
-                    and sess.warmed_ui_grounding == sess.ui_grounding
+                # If prebuilt inputs encountered a newer frame during ASR, rebuild cleanly on CPU (~15ms)
+                if prebuilt_minicpmo_inp is not None and (
+                    sess.latest_img_path != img_path or sess.ui_grounding != active_ui
                 ):
-                    img_path = sess.warmed_img_path
-                    active_ui = sess.warmed_ui_grounding
-                else:
                     img_path = sess.latest_img_path
                     active_ui = sess.ui_grounding
+                    prebuilt_prompt = format_turn_prompt(
+                        sess.engine.processor,
+                        sess.engine.model.config,
+                        sess.engine.model_type,
+                        prior_snap,
+                        "",
+                        ui_grounding=active_ui,
+                        has_image=bool(img_path),
+                        native_audio_stage="hit",
+                        extra_system_block=ext_block,
+                    )
+                    prebuilt_minicpmo_inp = await loop.run_in_executor(
+                        None,
+                        sess.engine.prepare_minicpmo_fast_inputs,
+                        prebuilt_prompt,
+                        img_path,
+                        trimmed_audio_f32,
+                    )
 
                 use_native_audio = (
                     sess.engine.audio_mode == "native-omni"
-                    and wav_path is not None
+                    and (prebuilt_minicpmo_inp is not None or wav_path is not None)
                     and sess.engine.supports_native_audio
                 )
 
@@ -1022,42 +1474,81 @@ async def run_clause_worker(sess: DuplexClientSession) -> None:
                 def gpu_stream_worker() -> None:
                     t_start = time.perf_counter()
                     first_tok_ms: Optional[float] = None
+                    lock_ms = 0.0
+                    sync_ms = 0.0
                     full_out = ""
+                    aborted_mid_stream = False
                     try:
                         with sess.engine.gpu_lock:
-                            formatted = format_turn_prompt(
-                                sess.engine.processor,
-                                sess.engine.model.config,
-                                sess.engine.model_type,
-                                sess.prior_actions,
-                                transcript_text,
-                                ui_grounding=active_ui,
-                                has_image=bool(img_path),
-                                native_audio_stage="hit" if use_native_audio else None,
-                                extra_system_block=extract_extension_verbs_block(sess.instructions),
-                            )
+                            lock_ms = (time.perf_counter() - t_start) * 1000.0
+                            sess.engine.model._last_audio_emb_ms = 0.0
                             raw_stream_buf = ""
                             emitted_len = 0
                             last_cached = 0
                             last_prompt = 0
-                            for res in stream_generate(
-                                sess.engine.model,
-                                sess.engine.processor,
-                                formatted,
-                                image=[img_path] if img_path else None,
-                                audio=[wav_path] if use_native_audio and wav_path else None,
-                                vision_cache=sess.engine.vision_cache,
-                                prompt_cache_state=sess.prompt_cache_state,
-                                max_tokens=48,
-                                temperature=0.0,
-                                enable_thinking=False,
-                            ):
+                            if prebuilt_minicpmo_inp is not None and prebuilt_prompt is not None:
+                                t_sy = time.perf_counter()
+                                sess.engine.sync_minicpmo_kv_for_image(
+                                    sess.prompt_cache_state,
+                                    sess.kv_cached_img_path,
+                                    img_path,
+                                )
+                                sync_ms = (time.perf_counter() - t_sy) * 1000.0
+                                gen_iter = stream_generate(
+                                    sess.engine.model,
+                                    sess.engine.processor,
+                                    prebuilt_prompt,
+                                    input_ids=mx.array(prebuilt_minicpmo_inp["input_ids"]),
+                                    mask=mx.array(prebuilt_minicpmo_inp["attention_mask"]),
+                                    audio_features=prebuilt_minicpmo_inp["audio_features"],
+                                    audio_feature_lens=prebuilt_minicpmo_inp["audio_feature_lens"],
+                                    audio_bounds=prebuilt_minicpmo_inp["audio_bounds"],
+                                    image_bound=prebuilt_minicpmo_inp["image_bound"],
+                                    prompt_cache_state=sess.prompt_cache_state,
+                                    prefill_step_size=32,
+                                    max_tokens=48,
+                                    temperature=0.0,
+                                    enable_thinking=False,
+                                )
+                            else:
+                                formatted = format_turn_prompt(
+                                    sess.engine.processor,
+                                    sess.engine.model.config,
+                                    sess.engine.model_type,
+                                    sess.prior_actions,
+                                    transcript_text,
+                                    ui_grounding=active_ui,
+                                    has_image=bool(img_path),
+                                    native_audio_stage="hit" if use_native_audio else None,
+                                    extra_system_block=ext_block,
+                                )
+                                if sess.engine.model_type == "minicpmo":
+                                    sess.engine.sync_minicpmo_kv_for_image(
+                                        sess.prompt_cache_state,
+                                        sess.kv_cached_img_path,
+                                        img_path,
+                                    )
+                                gen_iter = stream_generate(
+                                    sess.engine.model,
+                                    sess.engine.processor,
+                                    formatted,
+                                    image=[img_path] if img_path else None,
+                                    audio=[wav_path] if use_native_audio and wav_path else None,
+                                    vision_cache=sess.engine.vision_cache,
+                                    prompt_cache_state=sess.prompt_cache_state,
+                                    prefill_step_size=32,
+                                    max_tokens=48,
+                                    temperature=0.0,
+                                    enable_thinking=False,
+                                )
+
+                            for res in gen_iter:
                                 last_cached = getattr(res, "cached_tokens", 0)
                                 last_prompt = getattr(res, "prompt_tokens", 0)
                                 if sess.cancel_event.is_set():
+                                    aborted_mid_stream = True
                                     break
                                 raw_stream_buf += res.text or ""
-                                # Hold any incomplete trailing `<|...` or `<think` tag across BPE chunks
                                 cleaned_buf = re.sub(r"(?:<\|[^|>]+\|>|</?think>)", "", raw_stream_buf)
                                 partial_tag = re.search(r"(?:<\||</?thin?k?[^>]*)$", cleaned_buf)
                                 safe_upto = partial_tag.start() if partial_tag else len(cleaned_buf)
@@ -1068,9 +1559,13 @@ async def run_clause_worker(sess: DuplexClientSession) -> None:
                                         first_tok_ms = (time.perf_counter() - t_start) * 1000.0
                                     full_out += seg
                                     loop.call_soon_threadsafe(token_queue.put_nowait, seg)
+                            if not aborted_mid_stream and sess.engine.model_type == "minicpmo":
+                                sess.kv_cached_img_path = img_path
+                            sess.engine.last_gpu_active_mono = time.monotonic()
                         total_ms = (time.perf_counter() - t_start) * 1000.0
+                        aud_ms = getattr(sess.engine.model, "_last_audio_emb_ms", 0.0)
                         print(
-                            f"[mlx-omni] GPU stream done: cached={last_cached}/{last_prompt} TTFT={first_tok_ms or 0:.1f}ms Total={total_ms:.1f}ms Out={full_out.strip()!r}",
+                            f"[mlx-omni] GPU stream done: cached={last_cached}/{last_prompt} lock={lock_ms:.1f}ms sync={sync_ms:.1f}ms aud={aud_ms:.1f}ms TTFT={first_tok_ms or 0:.1f}ms Total={total_ms:.1f}ms Out={full_out.strip()!r}",
                             flush=True,
                         )
                     except Exception as exc:
@@ -1078,7 +1573,7 @@ async def run_clause_worker(sess: DuplexClientSession) -> None:
                     finally:
                         loop.call_soon_threadsafe(token_queue.put_nowait, None)
 
-                threading.Thread(target=gpu_stream_worker, daemon=True).start()
+                sess.engine.gpu_executor.submit(gpu_stream_worker)
 
                 wants_down = bool(re.search(r"(往下|向下|下翻|下滑|下滚|看下面|再下|scroll\s*down|page\s*down)", transcript_text, re.I))
                 wants_up = bool(re.search(r"(往上|向上|上翻|上滑|上滚|回到顶|scroll\s*up|page\s*up)", transcript_text, re.I))
@@ -1117,45 +1612,90 @@ async def run_clause_worker(sess: DuplexClientSession) -> None:
                         return f"scroll up {mag}"
                     return line
 
+                # Zero-buffering first-token streaming: emit leading verb token ("scroll", "drag", "click")
+                # immediately on arrival (0ms TTFT penalty!) while normalizing only argument tails before '\n'.
                 collected_turn = ""
                 pending_line = ""
-                buffering_line = False
+                emitted_verb_prefix = ""
+                guarded_verbs = ("scroll", "drag", "click") if sm_q else ("scroll", "drag")
+
                 while True:
                     tok = await token_queue.get()
                     if tok is None:
                         if pending_line:
                             fixed = fix_line_slips(pending_line)
-                            collected_turn += fixed
-                            await sess.send_json({"type": "response.output_text.delta", "delta": fixed})
+                            tail = (
+                                fixed[len(emitted_verb_prefix) :]
+                                if (emitted_verb_prefix and fixed.lower().startswith(emitted_verb_prefix.lower()))
+                                else fixed
+                            )
+                            if tail:
+                                collected_turn += tail
+                                await sess.send_json({"type": "response.output_text.delta", "delta": tail})
                             pending_line = ""
+                            emitted_verb_prefix = ""
                         break
+
                     pending_line += tok
-                    probe = pending_line.lstrip().lower()
-                    if not buffering_line and len(probe) < 6 and ("scroll".startswith(probe) or "drag".startswith(probe) or (sm_q and ("click".startswith(probe) or "text".startswith(probe)))):
-                        continue
-                    if probe.startswith("scroll") or probe.startswith("drag") or (sm_q and (probe.startswith("click") or probe.startswith("text"))):
-                        buffering_line = True
-                        if "\n" in pending_line:
-                            first, rest = pending_line.split("\n", 1)
-                            fixed = fix_line_slips(first) + "\n"
-                            collected_turn += fixed
-                            await sess.send_json({"type": "response.output_text.delta", "delta": fixed})
-                            pending_line = rest
-                            rprobe = rest.lstrip().lower()
-                            buffering_line = rprobe.startswith("scroll") or rprobe.startswith("drag") or bool(sm_q and (rprobe.startswith("click") or rprobe.startswith("text")))
-                        continue
-                    # Non-scroll/drag command: stream immediately with 0ms buffering!
-                    collected_turn += pending_line
-                    await sess.send_json({"type": "response.output_text.delta", "delta": pending_line})
-                    pending_line = ""
-                    buffering_line = False
+                    while pending_line:
+                        probe = pending_line.lstrip().lower()
+                        if not probe:
+                            collected_turn += pending_line
+                            await sess.send_json({"type": "response.output_text.delta", "delta": pending_line})
+                            pending_line = ""
+                            break
+
+                        # Search shortcut when model starts directly with `text ...` without focusing search box
+                        if sm_q and not emitted_verb_prefix and "click " not in collected_turn.lower():
+                            if len(probe) < 4 and "text".startswith(probe):
+                                break
+                            if probe.startswith("text"):
+                                tb_m = re.search(r"\[textbox\][^\n]*搜索[^\n]*@\((\d+),(\d+)\)", active_ui)
+                                if tb_m:
+                                    pre_click = f"click {tb_m.group(1)},{tb_m.group(2)}\nhotkey Meta+a\n"
+                                    collected_turn += pre_click
+                                    await sess.send_json({"type": "response.output_text.delta", "delta": pre_click})
+                                collected_turn += pending_line
+                                await sess.send_json({"type": "response.output_text.delta", "delta": pending_line})
+                                pending_line = ""
+                                break
+
+                        if not emitted_verb_prefix and len(probe) < 6 and any(v.startswith(probe) for v in guarded_verbs) and not any(probe.startswith(v) for v in guarded_verbs):
+                            break
+
+                        if emitted_verb_prefix or any(probe.startswith(v) for v in guarded_verbs):
+                            if not emitted_verb_prefix:
+                                mv = re.match(r"^\s*(scroll|drag|click)", pending_line, re.I)
+                                if mv:
+                                    emitted_verb_prefix = mv.group(0)
+                                    collected_turn += emitted_verb_prefix
+                                    await sess.send_json({"type": "response.output_text.delta", "delta": emitted_verb_prefix})
+                            if "\n" in pending_line:
+                                first, rest = pending_line.split("\n", 1)
+                                fixed = fix_line_slips(first) + "\n"
+                                tail = (
+                                    fixed[len(emitted_verb_prefix) :]
+                                    if (emitted_verb_prefix and fixed.lower().startswith(emitted_verb_prefix.lower()))
+                                    else ("\n" + fixed)
+                                )
+                                collected_turn += tail
+                                await sess.send_json({"type": "response.output_text.delta", "delta": tail})
+                                pending_line = rest
+                                emitted_verb_prefix = ""
+                                continue
+                            break
+
+                        # Non-guarded verb: stream immediately with 0ms buffering!
+                        collected_turn += pending_line
+                        await sess.send_json({"type": "response.output_text.delta", "delta": pending_line})
+                        pending_line = ""
+                        emitted_verb_prefix = ""
+                        break
 
                 if not collected_turn.endswith("\n"):
                     await sess.send_json({"type": "response.output_text.delta", "delta": "\n"})
                     collected_turn += "\n"
 
-                # Auto-repair or complete search queries when hearing "搜索 <query>"
-                sm_q = re.search(r"(?:改成|换成|重新)?(?:搜索|搜一下|查一下)\s*([A-Za-z0-9\u4e00-\u9fff]{1,12})", transcript_text)
                 if sm_q:
                     q_word = sm_q.group(1).strip()
                     lines_lower = [ln.strip().lower() for ln in collected_turn.splitlines() if ln.strip()]
@@ -1171,7 +1711,6 @@ async def run_clause_worker(sess: DuplexClientSession) -> None:
                         await sess.send_json({"type": "response.output_text.delta", "delta": "press Enter\n"})
                         collected_turn += "press Enter\n"
 
-                mutated = False
                 spoken_replies: List[str] = []
                 for raw_line in collected_turn.splitlines():
                     clean = raw_line.strip()
@@ -1181,9 +1720,12 @@ async def run_clause_worker(sess: DuplexClientSession) -> None:
                             spoken_replies.append(parts[1].strip())
                     if clean and clean not in ("idle", "stop") and not clean.startswith("<think"):
                         sess.prior_actions.append(clean)
-                        mutated = True
+                        prior_mutated = True
+                        first_word = clean.split()[0].lower()
+                        if first_word in DOM_MUTATING_VERBS:
+                            dom_mutated = True
 
-                if mutated:
+                if prior_mutated:
                     sess.completed_turn_seq += 1
 
                 if sess.audio_output and spoken_replies and not sess.cancel_event.is_set():
@@ -1205,13 +1747,23 @@ async def run_clause_worker(sess: DuplexClientSession) -> None:
                         )
 
                 await sess.send_json({"type": "response.done"})
-                await asyncio.sleep(0.035)
+                await asyncio.sleep(0.025)
+            finally:
+                if tmpdir_obj is not None:
+                    tmpdir_obj.cleanup()
         finally:
             sess.clause_busy = False
-            # Only immediately prewarm if the turn did NOT mutate the DOM; when it mutated the DOM,
-            # wait ~200ms for Chrome's post-action `video_frames` + `ui_grounding` to arrive and prewarm ONCE!
-            if not locals().get("mutated", False) and sess.clause_queue.empty() and sess.latest_img_path is not None:
-                schedule_speculative_prewarm(sess)
+            if sess.clause_queue.empty() and sess.latest_img_path is not None:
+                if dom_mutated:
+                    # Wait up to 480ms for Chrome's 400ms `attachVideo` cadence to deliver the settled post-action frame;
+                    # as soon as that frame arrives in `input_audio_buffer.append`, it triggers prewarm immediately!
+                    sess.awaiting_post_dom_frame = True
+                    sess.settle_until_mono = time.monotonic() + 0.48
+                    schedule_deferred_prewarm(sess, 0.50)
+                else:
+                    # Overlay/VFS/speech/idle turn: prewarm updated `prior_actions` immediately (~140ms)!
+                    sess.awaiting_post_dom_frame = False
+                    schedule_speculative_prewarm(sess)
 
 
 async def handle_ws_client(ws: Any, engine: LocalMlxOmniEngine) -> None:
@@ -1232,8 +1784,26 @@ async def handle_ws_client(ws: Any, engine: LocalMlxOmniEngine) -> None:
         }
     )
 
-    def update_session_frame(jpeg_bytes: bytes) -> bool:
+    def update_session_frame(jpeg_bytes: bytes, ui_changed: bool = False) -> bool:
         sess.latest_jpeg = jpeg_bytes
+        if not ui_changed and sess.latest_img_path is not None and sess.latest_thumb is not None:
+            try:
+                with Image.open(io.BytesIO(jpeg_bytes)) as raw_im:
+                    thumb = np.asarray(raw_im.convert("L").resize((40, 26), Image.Resampling.BILINEAR), dtype=np.float32)
+                if float(np.mean(np.abs(thumb - sess.latest_thumb))) < 8.5:
+                    # Pure cursor move or thin annotation overlay on identical DOM: keep `<image>` KV cached!
+                    return False
+                sess.latest_thumb = thumb
+            except Exception:
+                pass
+        else:
+            try:
+                with Image.open(io.BytesIO(jpeg_bytes)) as raw_im:
+                    sess.latest_thumb = np.asarray(
+                        raw_im.convert("L").resize((40, 26), Image.Resampling.BILINEAR), dtype=np.float32
+                    )
+            except Exception:
+                pass
         img_path, _ = engine.normalize_and_cache_frame(jpeg_bytes)
         if img_path != sess.latest_img_path:
             sess.latest_img_path = img_path
@@ -1280,17 +1850,21 @@ async def handle_ws_client(ws: Any, engine: LocalMlxOmniEngine) -> None:
                 )
 
             elif etype == "input_audio_buffer.append":
-                percept_changed = False
-                vframes = evt.get("video_frames") or []
-                if vframes:
-                    if update_session_frame(base64.b64decode(vframes[-1])):
-                        percept_changed = True
+                ui_changed = False
                 if evt.get("ui_grounding"):
                     next_ui = sanitize_ui_grounding(str(evt["ui_grounding"]))
                     if next_ui != sess.ui_grounding:
                         sess.ui_grounding = next_ui
-                        percept_changed = True
-                if percept_changed:
+                        ui_changed = True
+                frame_changed = False
+                vframes = evt.get("video_frames") or []
+                if vframes:
+                    if update_session_frame(base64.b64decode(vframes[-1]), ui_changed=ui_changed):
+                        frame_changed = True
+                if ui_changed or frame_changed:
+                    if sess.awaiting_post_dom_frame:
+                        sess.awaiting_post_dom_frame = False
+                        sess.settle_until_mono = time.monotonic() + 0.05
                     schedule_speculative_prewarm(sess)
 
                 audio_b64 = evt.get("audio")
@@ -1301,6 +1875,17 @@ async def handle_ws_client(ws: Any, engine: LocalMlxOmniEngine) -> None:
                     rms = compute_pcm16_rms(pcm)
                     was_speaking = sess.slicer.speech_detected
                     sliced = sess.slicer.push(pcm, dur_ms, rms)
+                    if (
+                        sess.slicer.speech_detected
+                        and sess.slicer.silence_ms == 0.0
+                        and sess.slicer.speech_ms >= 320.0
+                        and not sess.prewarming
+                        and not sess.clause_busy
+                        and not engine._boosting_pstate
+                        and time.monotonic() - engine.last_gpu_active_mono >= 0.72
+                    ):
+                        engine._boosting_pstate = True
+                        engine.gpu_executor.submit(engine.boost_metal_pstate)
                     if not was_speaking and sess.slicer.speech_detected:
                         schedule_speculative_prewarm(sess, on_speech_onset=True)
                         await sess.send_json(
@@ -1348,6 +1933,9 @@ async def handle_ws_client(ws: Any, engine: LocalMlxOmniEngine) -> None:
                     except Exception:
                         break
     finally:
+        if sess.deferred_prewarm_handle is not None:
+            sess.deferred_prewarm_handle.cancel()
+            sess.deferred_prewarm_handle = None
         sess.cancel_event.set()
         await sess.clause_queue.put(None)
         if sess.worker_task:
