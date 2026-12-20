@@ -1,0 +1,39 @@
+{
+  "id": "devhub-issue-copilot",
+  "description": "URL-reactive DevHub docs & issue tracker plugin unmasking triage and gating destructive ticket deletion",
+  "url_glob": "*/devhub*",
+  "verb_mask": {
+    "restrict_core": false,
+    "allow_only": [],
+    "unmask_deferred": ["triage"]
+  },
+  "custom_verbs": [
+    {
+      "verb": "triage",
+      "syntax": "triage X1,Y1,X2,Y2 : <priority & issue note>",
+      "description": "Highlight an issue row on DevHub and record a triage entry in devhub/triage.md",
+      "expand_lines": [
+        "box {bbox} #38bdf8",
+        "label {x2},{y1} #38bdf8 : {note}",
+        "vfs.write devhub/triage.md : {note}"
+      ],
+      "vfs_record_path": "devhub/triage.md"
+    }
+  ],
+  "prompt_rules": [
+    "When asked to archive/triage an issue row into the triage log ('归档工单简报' / '标记排障简报'), output ONLY: triage X1,Y1,X2,Y2 : <concise issue title> using the row's exact rect=X1,Y1,X2,Y2."
+  ],
+  "action_guards": [
+    {
+      "id": "rewrite-delete-issue",
+      "match_verb": "click",
+      "when_grounding_contains": "删除工单",
+      "effect": "rewrite_confirm",
+      "confirm_timeout_ms": 5000,
+      "reason": "删除工单操作已由实时安全阀转为5秒可打断确认"
+    }
+  ],
+  "commands": {
+    "/devhub-triage": "Inspect recorded DevHub issue triage notes"
+  }
+}

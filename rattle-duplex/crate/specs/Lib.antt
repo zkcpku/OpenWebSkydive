@@ -9,9 +9,11 @@ from Rattle.duplex_kernel.types use
 pub record EpochModel : Type 0 where
   pub epoch : ℕ
   pub generation : ℕ
+  pub nav_seq : ℕ
+  pub awaiting_fresh_frame : Bool
 
-abbrev pub mk_epoch : ℕ → ℕ → EpochModel
-mk_epoch e g = record { epoch = e; generation = g }
+abbrev pub mk_epoch : ℕ → ℕ → ℕ → Bool → EpochModel
+mk_epoch e g n f = record { epoch = e; generation = g; nav_seq = n; awaiting_fresh_frame = f }
 
 abbrev pub clamp1000 : ℕ → ℕ
 clamp1000 raw = cond (leb raw 1000) raw 1000

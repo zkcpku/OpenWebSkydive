@@ -30,8 +30,12 @@ from .protocol import (
     SleepCreditCalculator,
     VFSFileEntry,
     VirtualFileSystem,
+    classify_action_nav_and_coords,
+    classify_reflex_intent,
     compile_declarative_extension,
     compute_pointer_move_duration_ms,
+    is_semantic_abort_utterance,
+    is_tts_acoustic_echo,
     map_dsl_coord,
     parse_coord_pair,
 )

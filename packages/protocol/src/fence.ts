@@ -5,13 +5,76 @@
 export type FenceRejectionCode =
   | "stale_input_context"
   | "missing_display_picture"
+  | "stale_post_nav_coords"
   | "lag_circuit_breaker";
+
+const COORD_BEARING_VERBS = new Set([
+  "click",
+  "c",
+  "tap",
+  "double_click",
+  "dc",
+  "triple_click",
+  "move",
+  "m",
+  "hover",
+  "drag",
+  "select",
+  "box",
+  "rect",
+  "fill",
+  "platter",
+  "draw",
+  "bg",
+  "circle",
+  "arc",
+  "line",
+  "polyline",
+  "label",
+  "ink",
+  "pen",
+  "confirm",
+]);
+
+const NAV_TRIGGERING_VERBS = new Set([
+  "goto",
+  "back",
+  "click",
+  "c",
+  "tap",
+  "double_click",
+  "dc",
+]);
+
+export function classifyActionNavAndCoords(verbOrLine: string): {
+  verb: string;
+  requiresFreshCoords: boolean;
+  triggersNav: boolean;
+} {
+  const trimmed = verbOrLine.trim();
+  const head = (trimmed.split(/[\s:]+/, 1)[0] ?? "").toLowerCase();
+  return {
+    verb: head,
+    requiresFreshCoords: COORD_BEARING_VERBS.has(head),
+    triggersNav: NAV_TRIGGERING_VERBS.has(head),
+  };
+}
 
 export class DisplayFrameFence {
   private retiredPictureTs = 0;
   private currentTabGeneration = 1;
+  private currentNavSeq = 0;
+  private staleNavDropCount = 0;
   private awaitingFreshPicture = false;
   private latestObservedFrameTs = 0;
+
+  get navSeq(): number {
+    return this.currentNavSeq;
+  }
+
+  get staleNavDrops(): number {
+    return this.staleNavDropCount;
+  }
 
   get retiredTs(): number {
     return this.retiredPictureTs;
@@ -135,6 +198,35 @@ export class DisplayFrameFence {
       };
     }
     return { stale: false };
+  }
+
+  /**
+   * Post-Navigation Stale-Coordinate Fence (`Concurrency.antt` Theorem 21):
+   * When a fast action (`click`, `goto`, `back`) triggers page/DOM navigation, `navSeq` advances
+   * and `awaitingFreshPicture` becomes `true`. Any trailing coordinate-bearing action grounded on
+   * pre-navigation coordinates in the same burst is dropped (`stale_post_nav_coords`), whereas
+   * non-coordinate keyboard/effect follow-ups (`text`, `press`, `hotkey`, `say`, `vfs.write`) pass.
+   */
+  stepActionCoordinateFence(
+    verbOrLine: string,
+    explicitFlags?: { requiresFreshCoords?: boolean; triggersNav?: boolean }
+  ): { allowed: boolean; navSeq: number; code?: FenceRejectionCode } {
+    const inferred = classifyActionNavAndCoords(verbOrLine);
+    const reqCoords = explicitFlags?.requiresFreshCoords ?? inferred.requiresFreshCoords;
+    const trigNav = explicitFlags?.triggersNav ?? inferred.triggersNav;
+    if (reqCoords && this.awaitingFreshPicture) {
+      this.staleNavDropCount += 1;
+      return {
+        allowed: false,
+        navSeq: this.currentNavSeq,
+        code: "stale_post_nav_coords",
+      };
+    }
+    if (trigNav) {
+      this.currentNavSeq += 1;
+      this.awaitingFreshPicture = true;
+    }
+    return { allowed: true, navSeq: this.currentNavSeq };
   }
 }
 

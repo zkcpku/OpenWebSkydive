@@ -1,0 +1,475 @@
+\begin{thebibliography}{70}
+\expandafter\ifx\csname natexlab\endcsname\relax\def\natexlab#1{#1}\fi
+
+\bibitem[{An et~al.(2024)An, Chen, Deng, Du, Gao, Gao, Gu, He, Hu, Hu
+  et~al.}]{an2024funaudiollm}
+Keyu An, Qian Chen, Chong Deng, Zhihao Du, Changfeng Gao, Zhifu Gao, Yue Gu,
+  Ting He, Hangrui Hu, Kai Hu, et~al. 2024.
+\newblock {FunAudioLLM}: Voice understanding and generation foundation models
+  for natural interaction between humans and {LLMs}.
+\newblock \emph{arXiv preprint arXiv:2407.04051}.
+
+\bibitem[{Angiuli et~al.(2021)Angiuli, Brunerie, Coquand, Harper, Hou, and
+  Licata}]{angiuli2021syntax}
+Carlo Angiuli, Guillaume Brunerie, Thierry Coquand, Robert Harper, Kuen-Bang
+  Hou, and Daniel~R. Licata. 2021.
+\newblock Syntax and models of cartesian cubical type theory.
+\newblock \emph{Math. Struct. Comput. Sci.}
+
+\bibitem[{{Anthropic}(2024)}]{anthropic2024mcp}
+{Anthropic}. 2024.
+\newblock Model context protocol specification.
+\newblock \url{https://modelcontextprotocol.io}.
+
+\bibitem[{{Anthropic}(2026)}]{anthropic2026rattle}
+{Anthropic}. 2026.
+\newblock Rattle and {AnTT}: Verified systems programming in a dependently
+  typed {Rust} dialect.
+\newblock \url{https://github.com/anthropics/rattle}.
+
+\bibitem[{Astrauskas et~al.(2019)Astrauskas, M{\"u}ller, Poli, and
+  Summers}]{astrauskas2019leveraging}
+Vytautas Astrauskas, Peter M{\"u}ller, Federico Poli, and Alexander~J. Summers.
+  2019.
+\newblock Leveraging {Rust} types for modular specification and verification.
+\newblock In \emph{OOPSLA}.
+
+\bibitem[{Bai et~al.(2025)Bai, Chen, Liu, Wang, Ge, Song, Dang, Wang, Wang,
+  Tang et~al.}]{bai2025qwen25vl}
+Shuai Bai, Keqin Chen, Xuejing Liu, Jialin Wang, Wenbin Ge, Sibo Song, Kai
+  Dang, Peng Wang, Shijie Wang, Jun Tang, et~al. 2025.
+\newblock {Qwen2.5-VL} technical report.
+\newblock \emph{arXiv preprint arXiv:2502.13923}.
+
+\bibitem[{Bauer and Pretnar(2015)}]{bauer2015programming}
+Andrej Bauer and Matija Pretnar. 2015.
+\newblock Programming with algebraic effects and handlers.
+\newblock \emph{J. Log. Algebraic Methods Program.}
+
+\bibitem[{Cheng et~al.(2024)Cheng, Sun, Chu, Xu, Li, Zhang, and
+  Wu}]{cheng2024seeclick}
+Kanzhi Cheng, Qiushi Sun, Yougang Chu, Fangzhi Xu, Yantao Li, Jianbing Zhang,
+  and Zhiyong Wu. 2024.
+\newblock {SeeClick}: Harnessing {GUI} grounding for advanced visual {GUI}
+  agents.
+\newblock In \emph{ACL}.
+
+\bibitem[{Czaplicki and Chong(2013)}]{czaplicki2013asynchronous}
+Evan Czaplicki and Stephen Chong. 2013.
+\newblock Asynchronous functional reactive programming for {GUIs}.
+\newblock In \emph{PLDI}.
+
+\bibitem[{de~Chezelles et~al.(2025)de~Chezelles, Gasse, Drouin, Caccia,
+  Boisvert, Thakkar, Marty, Assouel, Shayegan, Jang
+  et~al.}]{chezelles2025browsergym}
+Thibault Le~Sellier de~Chezelles, Maxime Gasse, Alexandre Drouin, Massimo
+  Caccia, L{\'e}o Boisvert, Megh Thakkar, Tom Marty, Rim Assouel, Sahar~Omidi
+  Shayegan, Lawrence~K. Jang, et~al. 2025.
+\newblock The {BrowserGym} ecosystem for web agent research.
+\newblock \emph{TMLR}.
+
+\bibitem[{de~Moura and Ullrich(2021)}]{moura2021lean4}
+Leonardo de~Moura and Sebastian Ullrich. 2021.
+\newblock The {Lean 4} theorem prover and programming language.
+\newblock In \emph{CADE}.
+
+\bibitem[{D{\'e}fossez et~al.(2024)D{\'e}fossez, Mazar{\'e}, Orsini, Royer,
+  P{\'e}rez, J{\'e}gou, Grave, and Zeghidour}]{defossez2024moshi}
+Alexandre D{\'e}fossez, Laurent Mazar{\'e}, Manu Orsini, Am{\'e}lie Royer,
+  Patrick P{\'e}rez, Herv{\'e} J{\'e}gou, Edouard Grave, and Neil Zeghidour.
+  2024.
+\newblock Moshi: A speech-text foundation model for real-time dialogue.
+\newblock \emph{arXiv preprint arXiv:2410.00037}.
+
+\bibitem[{Deng et~al.(2023)Deng, Gu, Zheng, Chen, Stevens, Wang, Sun, and
+  Su}]{deng2023mind2web}
+Xiang Deng, Yu~Gu, Boyuan Zheng, Shijie Chen, Sam Stevens, Boshi Wang, Huan
+  Sun, and Yu~Su. 2023.
+\newblock {Mind2Web}: Towards a generalist agent for the web.
+\newblock In \emph{NeurIPS}.
+
+\bibitem[{Denis et~al.(2022)Denis, Jourdan, and March{\'e}}]{denis2022creusot}
+Xavier Denis, Jacques-Henri Jourdan, and Claude March{\'e}. 2022.
+\newblock Creusot: A foundry for the deductive verification of {Rust} programs.
+\newblock In \emph{ICFEM}.
+
+\bibitem[{Dong et~al.(2024)Dong, Ruan, Cai, Lai, Xu, Zhao, and
+  Chen}]{dong2024xgrammar}
+Yixin Dong, Charlie~F. Ruan, Yaxing Cai, Ruihang Lai, Ziyi Xu, Yilong Zhao, and
+  Tianqi Chen. 2024.
+\newblock {XGrammar}: Flexible and efficient structured generation engine for
+  large language models.
+\newblock \emph{arXiv preprint arXiv:2411.15100}.
+
+\bibitem[{{Earendil Works}(2026)}]{pi2026harness}
+{Earendil Works}. 2026.
+\newblock {Pi Agent Harness}: Self-extensible agent runtime and hook
+  architecture.
+\newblock \url{https://pi.dev}.
+
+\bibitem[{Elliott and Hudak(1997)}]{elliott1997functional}
+Conal Elliott and Paul Hudak. 1997.
+\newblock Functional reactive animation.
+\newblock In \emph{ICFP}.
+
+\bibitem[{Fang et~al.(2025)Fang, Guo, Zhou, Ma, Zhang, and
+  Feng}]{fang2025llamaomni}
+Qingkai Fang, Shoutao Guo, Yan Zhou, Zhengrui Ma, Shaolei Zhang, and Yang Feng.
+  2025.
+\newblock {LLaMA-Omni}: Seamless speech interaction with large language models.
+\newblock In \emph{ICLR}.
+
+\bibitem[{Foster et~al.(2007)Foster, Greenwald, Moore, Pierce, and
+  Schmitt}]{foster2007combinators}
+J.~Nathan Foster, Michael~B. Greenwald, Jonathan~T. Moore, Benjamin~C. Pierce,
+  and Alan Schmitt. 2007.
+\newblock Combinators for bidirectional tree transformations: A linguistic
+  approach to the view-update problem.
+\newblock \emph{TOPLAS}.
+
+\bibitem[{Gamma et~al.(1994)Gamma, Helm, Johnson, and
+  Vlissides}]{gamma1994design}
+Erich Gamma, Richard Helm, Ralph Johnson, and John Vlissides. 1994.
+\newblock \emph{Design Patterns: Elements of Reusable Object-Oriented
+  Software}.
+\newblock Addison-Wesley.
+
+\bibitem[{Garcia-Molina and Salem(1987)}]{garciamolina1987sagas}
+Hector Garcia-Molina and Kenneth Salem. 1987.
+\newblock Sagas.
+\newblock In \emph{SIGMOD}.
+
+\bibitem[{{Gemma Team, Google DeepMind}(2025)}]{gemma3n2025}
+{Gemma Team, Google DeepMind}. 2025.
+\newblock {Gemma 3n}: Efficient multimodal models with {MatFormer} and
+  per-layer embeddings.
+\newblock \url{https://ai.google.dev/gemma/docs/gemma-3n}.
+
+\bibitem[{Gou et~al.(2025)Gou, Wang, Zheng, Xie, Chang, Shu, Sun, and
+  Su}]{gou2025uground}
+Boyu Gou, Ruohan Wang, Boyuan Zheng, Yanan Xie, Cheng Chang, Yiheng Shu, Huan
+  Sun, and Yu~Su. 2025.
+\newblock Navigating the digital world as humans do: Universal visual grounding
+  for {GUI} agents.
+\newblock In \emph{ICLR}.
+
+\bibitem[{Gratzer et~al.(2025)Gratzer, Sterling, and
+  Birkedal}]{gratzer2025controlled}
+Daniel Gratzer, Jonathan Sterling, and Lars Birkedal. 2025.
+\newblock Controlling unfolding in type theory.
+\newblock \emph{Math. Struct. Comput. Sci.}
+
+\bibitem[{Gray(1981)}]{gray1981transaction}
+Jim Gray. 1981.
+\newblock The transaction concept: Virtues and limitations.
+\newblock In \emph{VLDB}.
+
+\bibitem[{Gur et~al.(2024)Gur, Furuta, Huang, Safdari, Matsuo, Eck, and
+  Faust}]{gur2024realworld}
+Izzeddin Gur, Hiroki Furuta, Austin~V. Huang, Mustafa Safdari, Yutaka Matsuo,
+  Douglas Eck, and Aleksandra Faust. 2024.
+\newblock A real-world {WebAgent} with planning, long context understanding,
+  and program synthesis.
+\newblock In \emph{ICLR}.
+
+\bibitem[{He et~al.(2024)He, Yao, Ma, Yu, Dai, Zhang, Lan, and
+  Yu}]{he2024webvoyager}
+Hongliang He, Wenlin Yao, Kaixin Ma, Wenhao Yu, Yong Dai, Hongming Zhang,
+  Zhenzhong Lan, and Dong Yu. 2024.
+\newblock {WebVoyager}: Building an end-to-end web agent with large multimodal
+  models.
+\newblock In \emph{ACL}.
+
+\bibitem[{Herlihy and Moss(1993)}]{herlihy1993transactional}
+Maurice Herlihy and J.~Eliot~B. Moss. 1993.
+\newblock Transactional memory: Architectural support for lock-free data
+  structures.
+\newblock In \emph{ISCA}.
+
+\bibitem[{Ho and Protzenko(2022)}]{ho2022aeneas}
+Son Ho and Jonathan Protzenko. 2022.
+\newblock Aeneas: {Rust} verification by functional translation.
+\newblock In \emph{ICFP}.
+
+\bibitem[{Hong et~al.(2024)Hong, Wang, Lv, Xu, Yu, Ji, Wang, Wang, Dong, Ding,
+  and Tang}]{hong2024cogagent}
+Wenyi Hong, Weihan Wang, Qingsong Lv, Jiazheng Xu, Wenmeng Yu, Junhui Ji, Yan
+  Wang, Zihan Wang, Yuxiao Dong, Ming Ding, and Jie Tang. 2024.
+\newblock {CogAgent}: A visual language model for {GUI} agents.
+\newblock In \emph{CVPR}.
+
+\bibitem[{Jung et~al.(2018{\natexlab{a}})Jung, Jourdan, Krebbers, and
+  Dreyer}]{jung2018rustbelt}
+Ralf Jung, Jacques-Henri Jourdan, Robbert Krebbers, and Derek Dreyer.
+  2018{\natexlab{a}}.
+\newblock {RustBelt}: Securing the foundations of the {Rust} programming
+  language.
+\newblock In \emph{POPL}.
+
+\bibitem[{Jung et~al.(2018{\natexlab{b}})Jung, Krebbers, Jourdan, Bizjak,
+  Birkedal, and Dreyer}]{jung2018iris}
+Ralf Jung, Robbert Krebbers, Jacques-Henri Jourdan, Ale{\v{s}} Bizjak, Lars
+  Birkedal, and Derek Dreyer. 2018{\natexlab{b}}.
+\newblock Iris from the ground up: A modular foundation for higher-order
+  concurrent separation logic.
+\newblock \emph{J. Funct. Program.}
+
+\bibitem[{Klein et~al.(2009)Klein, Elphinstone, Heiser, Andronick, Cock,
+  Derrin, Elkaduwe, Engelhardt, Kolanski, Norrish et~al.}]{klein2009sel4}
+Gerwin Klein, Kevin Elphinstone, Gernot Heiser, June Andronick, David Cock,
+  Philip Derrin, Dhammika Elkaduwe, Kai Engelhardt, Rafal Kolanski, Michael
+  Norrish, et~al. 2009.
+\newblock {seL4}: Formal verification of an {OS} kernel.
+\newblock In \emph{SOSP}.
+
+\bibitem[{Koh et~al.(2024)Koh, Lo, Jang, Duvvur, Lim, Huang, Neubig, Zhou,
+  Salakhutdinov, and Fried}]{koh2024visualwebarena}
+Jing~Yu Koh, Robert Lo, Lawrence Jang, Vikram Duvvur, Ming~Chong Lim, Po-Yu
+  Huang, Graham Neubig, Shuyan Zhou, Ruslan Salakhutdinov, and Daniel Fried.
+  2024.
+\newblock {VisualWebArena}: Evaluating multimodal agents on realistic visual
+  web tasks.
+\newblock In \emph{ACL}.
+
+\bibitem[{Kwon et~al.(2023)Kwon, Li, Zhuang, Sheng, Zheng, Yu, Gonzalez, Zhang,
+  and Stoica}]{kwon2023vllm}
+Woosuk Kwon, Zhuohan Li, Siyuan Zhuang, Ying Sheng, Lianmin Zheng, Cody~Hao Yu,
+  Joseph Gonzalez, Hao Zhang, and Ion Stoica. 2023.
+\newblock Efficient memory management for large language model serving with
+  {PagedAttention}.
+\newblock In \emph{SOSP}.
+
+\bibitem[{Lamport(1978)}]{lamport1978time}
+Leslie Lamport. 1978.
+\newblock Time, clocks, and the ordering of events in a distributed system.
+\newblock \emph{CACM}.
+
+\bibitem[{Lattuada et~al.(2023)Lattuada, Hance, Cho, Brun, Subasinghe, Zhou,
+  Howell, Parno, and Hawblitzel}]{lattuada2023verus}
+Andrea Lattuada, Travis Hance, Chanhee Cho, Matthias Brun, Isitha Subasinghe,
+  Yi~Zhou, Jon Howell, Bryan Parno, and Chris Hawblitzel. 2023.
+\newblock Verus: Verifying {Rust} programs using linear ghost types.
+\newblock In \emph{OOPSLA}.
+
+\bibitem[{Leijen(2014)}]{leijen2014koka}
+Daan Leijen. 2014.
+\newblock Koka: Programming with row polymorphic effect types.
+\newblock In \emph{MSFP}.
+
+\bibitem[{Leroy(2009)}]{leroy2009formal}
+Xavier Leroy. 2009.
+\newblock Formal verification of a realistic compiler.
+\newblock \emph{CACM}.
+
+\bibitem[{Leviathan et~al.(2023)Leviathan, Kalman, and
+  Matias}]{leviathan2023fast}
+Yaniv Leviathan, Matan Kalman, and Yossi Matias. 2023.
+\newblock Fast inference from transformers via speculative decoding.
+\newblock In \emph{ICML}.
+
+\bibitem[{{MiniMax}(2026)}]{minimax2026code}
+{MiniMax}. 2026.
+\newblock {MiniMax Code}: Harness engineering for agent efficiency.
+\newblock \emph{arXiv preprint arXiv:2612.13801}.
+
+\bibitem[{Moggi(1991)}]{moggi1991notions}
+Eugenio Moggi. 1991.
+\newblock Notions of computation and monads.
+\newblock \emph{Inf. Comput.}
+
+\bibitem[{Nakano et~al.(2021)Nakano, Hilton, Balaji, Wu, Ouyang, Kim, Hesse,
+  Jain, Kosaraju, Saunders et~al.}]{nakano2021webgpt}
+Reiichiro Nakano, Jacob Hilton, Suchir Balaji, Jeff Wu, Long Ouyang, Christina
+  Kim, Christopher Hesse, Shantanu Jain, Vineet Kosaraju, William Saunders,
+  et~al. 2021.
+\newblock {WebGPT}: Browser-assisted question-answering with human feedback.
+\newblock \emph{arXiv preprint arXiv:2112.09332}.
+
+\bibitem[{Nguyen et~al.(2023)Nguyen, Kharitonov, Copet, Adi, Hsu, Elkahky,
+  Tomasello, Algayres, Sagot, Mohamed, and Dupoux}]{nguyen2023generative}
+Tu~Anh Nguyen, Eugene Kharitonov, Jade Copet, Yossi Adi, Wei-Ning Hsu, Ali
+  Elkahky, Paden Tomasello, Robin Algayres, Beno{\^\i}t Sagot, Abdelrahman
+  Mohamed, and Emmanuel Dupoux. 2023.
+\newblock Generative spoken dialogue language modeling.
+\newblock \emph{TACL}.
+
+\bibitem[{Packer et~al.(2023)Packer, Wooders, Lin, Fang, Patil, Stoica, and
+  Gonzalez}]{packer2023memgpt}
+Charles Packer, Sarah Wooders, Kevin Lin, Vivian Fang, Shishir~G. Patil, Ion
+  Stoica, and Joseph~E. Gonzalez. 2023.
+\newblock {MemGPT}: Towards {LLMs} as operating systems.
+\newblock \emph{arXiv preprint arXiv:2310.08560}.
+
+\bibitem[{Parnas(1972)}]{parnas1972criteria}
+David~L. Parnas. 1972.
+\newblock On the criteria to be used in decomposing systems into modules.
+\newblock \emph{CACM}.
+
+\bibitem[{Petricek et~al.(2014)Petricek, Orchard, and
+  Mycroft}]{petricek2014coeffects}
+Tomas Petricek, Dominic Orchard, and Alan Mycroft. 2014.
+\newblock Coeffects: A calculus of context-dependent computation.
+\newblock In \emph{ICFP}.
+
+\bibitem[{Plotkin and Power(2003)}]{plotkin2003algebraic}
+Gordon~D. Plotkin and John Power. 2003.
+\newblock Algebraic operations and generic effects.
+\newblock \emph{Appl. Categor. Struct.}
+
+\bibitem[{Plotkin and Pretnar(2009)}]{plotkin2009handlers}
+Gordon~D. Plotkin and Matija Pretnar. 2009.
+\newblock Handlers of algebraic effects.
+\newblock In \emph{ESOP}.
+
+\bibitem[{Qin et~al.(2025)Qin, Ye, Fang, Wang, Liang, Tian, Zhang, Li, Li,
+  Huang et~al.}]{qin2025uitars}
+Yujia Qin, Yining Ye, Junjie Fang, Haoming Wang, Shihao Liang, Shizuo Tian,
+  Junda Zhang, Jiahao Li, Yunxin Li, Shijue Huang, et~al. 2025.
+\newblock {UI-TARS}: Pioneering automated {GUI} interaction with native agents.
+\newblock \emph{arXiv preprint arXiv:2501.12326}.
+
+\bibitem[{Sacks et~al.(1974)Sacks, Schegloff, and
+  Jefferson}]{sacks1974simplest}
+Harvey Sacks, Emanuel~A. Schegloff, and Gail Jefferson. 1974.
+\newblock A simplest systematics for the organization of turn-taking for
+  conversation.
+\newblock \emph{Language}.
+
+\bibitem[{Schick et~al.(2023)Schick, Dwivedi-Yu, Dess{\`i}, Raileanu, Lomeli,
+  Hambro, Zettlemoyer, Cancedda, and Scialom}]{schick2023toolformer}
+Timo Schick, Jane Dwivedi-Yu, Roberto Dess{\`i}, Roberta Raileanu, Maria
+  Lomeli, Eric Hambro, Luke Zettlemoyer, Nicola Cancedda, and Thomas Scialom.
+  2023.
+\newblock Toolformer: Language models can teach themselves to use tools.
+\newblock In \emph{NeurIPS}.
+
+\bibitem[{Shi et~al.(2026)Shi, Zhang, and Cui}]{shi2026spatiotemporal}
+Yifan Shi, Wei Zhang, and Tianyi Cui. 2026.
+\newblock A programming paradigm for spatiotemporal composability.
+\newblock \emph{arXiv preprint arXiv:2608.25512}.
+
+\bibitem[{Stivers et~al.(2009)Stivers, Enfield, Brown, Englert, Hayashi,
+  Heinemann, Hoymann, Rossano, de~Ruiter, Yoon, and
+  Levinson}]{stivers2009universals}
+Tanya Stivers, Nicholas~J. Enfield, Penelope Brown, Christina Englert, Makoto
+  Hayashi, Trine Heinemann, Gunter Hoymann, Federico Rossano, Jan~Peter
+  de~Ruiter, Kyung-Eun Yoon, and Stephen~C. Levinson. 2009.
+\newblock Universals and cultural variation in turn-taking in conversation.
+\newblock \emph{PNAS}.
+
+\bibitem[{Vezzosi et~al.(2019)Vezzosi, M{\"o}rtberg, and
+  Abel}]{vezzosi2019cubical}
+Andrea Vezzosi, Anders M{\"o}rtberg, and Andreas Abel. 2019.
+\newblock Cubical {Agda}: A dependently typed programming language with
+  univalence and higher inductive types.
+\newblock In \emph{ICFP}.
+
+\bibitem[{Wang et~al.(2024)Wang, Chen, Yuan, Zhang, Li, Peng, and
+  Ji}]{wang2024executable}
+Xingyao Wang, Yangyi Chen, Lifan Yuan, Yizhe Zhang, Yunzhu Li, Hao Peng, and
+  Heng Ji. 2024.
+\newblock Executable code actions elicit better {LLM} agents.
+\newblock In \emph{ICML}.
+
+\bibitem[{Wang et~al.(2025)Wang, Li, Song, Xu, Tang, Zhuge, Pan, Song, Li,
+  Singh et~al.}]{wang2025openhands}
+Xingyao Wang, Boxuan Li, Yufan Song, Frank~F. Xu, Xiangru Tang, Mingchen Zhuge,
+  Jiayi Pan, Yueqi Song, Bowen Li, Jaskirat Singh, et~al. 2025.
+\newblock {OpenHands}: An open platform for {AI} software developers as
+  generalist agents.
+\newblock In \emph{ICLR}.
+
+\bibitem[{Willard and Louf(2023)}]{willard2023outlines}
+Brandon~T. Willard and R{\'e}mi Louf. 2023.
+\newblock Efficient guided generation for large language models.
+\newblock \emph{arXiv preprint arXiv:2307.09702}.
+
+\bibitem[{Wu et~al.(2024)Wu, Bansal, Zhang, Wu, Li, Zhu, Jiang, Zhang, Zhang,
+  Liu et~al.}]{wu2024autogen}
+Qingyun Wu, Gagan Bansal, Jieyu Zhang, Yiran Wu, Beibin Li, Erkang Zhu,
+  Li~Jiang, Xiaoyun Zhang, Shaokun Zhang, Jiale Liu, et~al. 2024.
+\newblock {AutoGen}: Enabling next-gen {LLM} applications via multi-agent
+  conversation.
+\newblock In \emph{COLM}.
+
+\bibitem[{Wu et~al.(2025)Wu, Wu, Xu, Wang, Sun, Jia, Cheng, Ding, Chen, Liang,
+  and Qiao}]{wu2025osatlas}
+Zhiyong Wu, Zhenyu Wu, Fangzhi Xu, Yian Wang, Qiushi Sun, Chengyou Jia, Kanzhi
+  Cheng, Zichen Ding, Liheng Chen, Paul~Pu Liang, and Yu~Qiao. 2025.
+\newblock {OS-Atlas}: A foundation action model for generalist {GUI} agents.
+\newblock In \emph{ICLR}.
+
+\bibitem[{Xie et~al.(2024)Xie, Zhang, Chen, Li, Zhao, Cao, Hua, Cheng, Shin,
+  Lei et~al.}]{xie2024osworld}
+Tianbao Xie, Danyang Zhang, Jixuan Chen, Xiaochuan Li, Siheng Zhao, Ruisheng
+  Cao, Toh~Jing Hua, Zhoujun Cheng, Dongchan Shin, Fangyu Lei, et~al. 2024.
+\newblock {OSWorld}: Benchmarking multimodal agents for open-ended tasks in
+  real computer environments.
+\newblock In \emph{NeurIPS}.
+
+\bibitem[{Xu et~al.(2025)Xu, Guo, He, Hu, He, Bai, Chen, Wang, Fan, Dang
+  et~al.}]{xu2025qwen25omni}
+Jin Xu, Zhifang Guo, Jinzheng He, Hangrui Hu, Ting He, Shuai Bai, Keqin Chen,
+  Jialin Wang, Yang Fan, Kai Dang, et~al. 2025.
+\newblock {Qwen2.5-Omni} technical report.
+\newblock \emph{arXiv preprint arXiv:2503.20215}.
+
+\bibitem[{Yang et~al.(2024)Yang, Jimenez, Wettig, Lieret, Yao, Narasimhan, and
+  Press}]{yang2024sweagent}
+John Yang, Carlos~E. Jimenez, Alexander Wettig, Kilian Lieret, Shunyu Yao,
+  Karthik Narasimhan, and Ofir Press. 2024.
+\newblock {SWE-agent}: Agent-computer interfaces enable automated software
+  engineering.
+\newblock In \emph{NeurIPS}.
+
+\bibitem[{Yao et~al.(2022)Yao, Chen, Yang, and Narasimhan}]{yao2022webshop}
+Shunyu Yao, Howard Chen, John Yang, and Karthik Narasimhan. 2022.
+\newblock {WebShop}: Towards scalable real-world web interaction with grounded
+  language agents.
+\newblock In \emph{NeurIPS}.
+
+\bibitem[{Yao et~al.(2023)Yao, Zhao, Yu, Du, Shafran, Narasimhan, and
+  Cao}]{yao2023react}
+Shunyu Yao, Jeffrey Zhao, Dian Yu, Nan Du, Izhak Shafran, Karthik Narasimhan,
+  and Yuan Cao. 2023.
+\newblock {ReAct}: Synergizing reasoning and acting in language models.
+\newblock In \emph{ICLR}.
+
+\bibitem[{Yao et~al.(2024)Yao, Yu, Zhang, Wang, Cui, Zhu, Cai, Li, Zhao, He
+  et~al.}]{yao2024minicpmv}
+Yuan Yao, Tianyu Yu, Ao~Zhang, Chongyi Wang, Junbo Cui, Hongji Zhu, Tianchi
+  Cai, Haoyu Li, Weilin Zhao, Zhihui He, et~al. 2024.
+\newblock {MiniCPM-V}: A {GPT-4V} level {MLLM} on your phone.
+\newblock \emph{arXiv preprint arXiv:2408.01800}.
+
+\bibitem[{Zhang et~al.(2023)Zhang, Li, Zhang, Zhan, Wang, Zhou, and
+  Qiu}]{zhang2023speechgpt}
+Dong Zhang, Shimin Li, Xin Zhang, Jun Zhan, Pengyu Wang, Yaqian Zhou, and
+  Xipeng Qiu. 2023.
+\newblock {SpeechGPT}: Empowering large language models with intrinsic
+  cross-modal conversational abilities.
+\newblock In \emph{EMNLP}.
+
+\bibitem[{Zheng et~al.(2024{\natexlab{a}})Zheng, Gou, Kil, Sun, and
+  Su}]{zheng2024seeact}
+Boyuan Zheng, Boyu Gou, Jihyung Kil, Huan Sun, and Yu~Su. 2024{\natexlab{a}}.
+\newblock {GPT-4V(ision)} is a generalist web agent, if grounded.
+\newblock In \emph{ICML}.
+
+\bibitem[{Zheng et~al.(2024{\natexlab{b}})Zheng, Yin, Xie, Sun, Huang, Yu, Cao,
+  Kozyrakis, Stoica, Gonzalez et~al.}]{zheng2024sglang}
+Lianmin Zheng, Liangsheng Yin, Zhiqiang Xie, Chuyue Sun, Jeff Huang, Cody~Hao
+  Yu, Shiyi Cao, Christos Kozyrakis, Ion Stoica, Joseph~E. Gonzalez, et~al.
+  2024{\natexlab{b}}.
+\newblock {SGLang}: Efficient execution of structured language model programs.
+\newblock In \emph{NeurIPS}.
+
+\bibitem[{Zhou et~al.(2024)Zhou, Xu, Zhu, Zhou, Lo, Sridhar, Cheng, Ou, Bisk,
+  Fried et~al.}]{zhou2024webarena}
+Shuyan Zhou, Frank~F. Xu, Hao Zhu, Xuhui Zhou, Robert Lo, Abishek Sridhar,
+  Xianyi Cheng, Tianyue Ou, Yonatan Bisk, Daniel Fried, et~al. 2024.
+\newblock {WebArena}: A realistic web environment for building autonomous
+  agents.
+\newblock In \emph{ICLR}.
+
+\end{thebibliography}

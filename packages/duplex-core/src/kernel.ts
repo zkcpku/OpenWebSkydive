@@ -116,6 +116,12 @@ export interface RegisteredVerbMetadata {
   owner: ExtensionSourceMeta;
 }
 
+export type ConcurrentWatermarkVerdict =
+  | "accepted"
+  | "stale_epoch"
+  | "unloaded_generation"
+  | "future_watermark";
+
 export interface DuplexKernelEngineOptions {
   ui?: DuplexUIBindings;
   modelController?: DuplexModelController;
@@ -217,6 +223,28 @@ export class DuplexKernelEngine<
   private currentEpoch = 1;
   private currentGeneration = 1;
   readonly sharedState = new Map<string, unknown>();
+
+  /**
+   * Unified concurrent watermark admission gate (`Concurrency.antt` Theorems 18-20):
+   * Deterministically rejects late receipts or orphaned worker callbacks when either
+   * `eventEpoch < currentEpoch` or `eventGeneration < currentGeneration`, even if an
+   * external plugin teardown partially failed during hot-reload.
+   */
+  admitConcurrentEvent(
+    eventEpoch: number,
+    eventGeneration: number
+  ): ConcurrentWatermarkVerdict {
+    if (eventEpoch < this.currentEpoch) {
+      return "stale_epoch";
+    }
+    if (eventGeneration < this.currentGeneration) {
+      return "unloaded_generation";
+    }
+    if (eventEpoch === this.currentEpoch && eventGeneration === this.currentGeneration) {
+      return "accepted";
+    }
+    return "future_watermark";
+  }
   readonly ledger: TimelineLedger;
   readonly events: DuplexEventBus;
 

@@ -47,13 +47,17 @@ pub enum MotorDecision {
     Accepted(String),
     DroppedStale { event_epoch: u64, current_epoch: u64 },
     DroppedFuture { event_epoch: u64, current_epoch: u64 },
+    DroppedStaleNav { nav_seq: u64 },
 }
 
-/// Monotonic Causal Epoch & Frame Fence (`Epoch.antt` + `EpochFence` in `lib.rt`).
+/// Monotonic Causal Epoch, Navigation Coordinate Fence & Frame Fence
+/// (`Epoch.antt`, `Concurrency.antt` + `EpochFence` in `lib.rt`).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct EpochFence {
     pub epoch: u64,
     pub generation: u64,
+    pub nav_seq: u64,
+    pub awaiting_fresh_frame: bool,
     pub frame_seq: u64,
     pub last_frame_sig: u64,
     pub frames_received: u64,
@@ -61,6 +65,7 @@ pub struct EpochFence {
     pub committed_ledger: Vec<String>,
     pub speculative_buffer: Vec<String>,
     pub stale_drops: u64,
+    pub stale_nav_drops: u64,
     pub steer_preemptions: u64,
 }
 
@@ -75,6 +80,8 @@ impl EpochFence {
         Self {
             epoch: 1,
             generation: 0,
+            nav_seq: 0,
+            awaiting_fresh_frame: false,
             frame_seq: 0,
             last_frame_sig: 0,
             frames_received: 0,
@@ -82,6 +89,7 @@ impl EpochFence {
             committed_ledger: Vec::new(),
             speculative_buffer: Vec::new(),
             stale_drops: 0,
+            stale_nav_drops: 0,
             steer_preemptions: 0,
         }
     }
@@ -111,6 +119,20 @@ impl EpochFence {
 
     /// Commits a newline-delimited motor action (`Theorem 2` & `Theorem 4`).
     pub fn step_motor(&mut self, event_epoch: u64, line: impl Into<String>) -> MotorDecision {
+        self.step_motor_fenced(event_epoch, line, false, false)
+    }
+
+    /// Commits a motor action with post-navigation coordinate fencing (`Concurrency.antt`):
+    /// if an earlier action in the same burst triggered page navigation/scroll (`awaiting_fresh_frame`),
+    /// subsequent coordinate-bearing actions from the pre-navigation viewport are dropped cleanly
+    /// while non-coordinate keyboard/control follow-ups (`text`, `hotkey`, `press`, `say`) proceed.
+    pub fn step_motor_fenced(
+        &mut self,
+        event_epoch: u64,
+        line: impl Into<String>,
+        requires_fresh_coords: bool,
+        triggers_nav: bool,
+    ) -> MotorDecision {
         if event_epoch < self.epoch {
             self.stale_drops += 1;
             return MotorDecision::DroppedStale {
@@ -124,10 +146,25 @@ impl EpochFence {
                 current_epoch: self.epoch,
             };
         }
+        if requires_fresh_coords && self.awaiting_fresh_frame {
+            self.stale_nav_drops += 1;
+            return MotorDecision::DroppedStaleNav {
+                nav_seq: self.nav_seq,
+            };
+        }
         let committed_line = line.into();
         self.speculative_buffer.clear();
         self.committed_ledger.push(committed_line.clone());
+        if triggers_nav {
+            self.nav_seq = self.nav_seq.saturating_add(1);
+            self.awaiting_fresh_frame = true;
+        }
         MotorDecision::Accepted(committed_line)
+    }
+
+    /// Clears the post-navigation coordinate fence once a settled post-navigation viewport arrives.
+    pub fn clear_nav_fence(&mut self) {
+        self.awaiting_fresh_frame = false;
     }
 
     /// User `steer` barge-in (`Theorem 5: preempt_rollback_exact`):
@@ -163,6 +200,7 @@ impl EpochFence {
             self.frame_seq += 1;
         }
         self.last_frame_sig = sig;
+        self.awaiting_fresh_frame = false;
         true
     }
 }
@@ -408,6 +446,14 @@ impl ThreeTierContext {
         self.clean_history.push(turn.into());
     }
 
+    /// Appends an immutable supersede tombstone without rolling back or mutating prior `clean_history`
+    /// entries, preserving 100% of cached prefix KV blocks while marking prior intent superseded.
+    pub fn append_supersede_marker(&mut self, new_epoch: u64, replacement_clause: &str) {
+        self.clean_history.push(format!(
+            "system: [epoch {new_epoch} supersedes prior turn -> {replacement_clause}]"
+        ));
+    }
+
     pub fn write_vfs(&mut self, path: impl Into<String>, content: impl Into<String>, append: bool) {
         let p = path.into();
         let c = content.into();
@@ -553,10 +599,48 @@ mod tests {
         let mut ctx = ThreeTierContext::default();
         ctx.append_clean_turn("user: 打开英雄联盟");
         ctx.append_clean_turn("assistant: click 214,18");
-        let (p1, full1) = ctx.project_outbound("[Frame seq=1 url=https://www.hupu.com]");
-        let (p2, full2) = ctx.project_outbound("[Frame seq=2 url=https://www.hupu.com/nba]");
+        let (p1, full1) = ctx.project_outbound("[Frame seq=1 url=https://news.qq.com]");
+        let (p2, full2) = ctx.project_outbound("[Frame seq=2 url=https://news.qq.com/ch/tech]");
         assert_eq!(p1, p2);
         assert!(full1.starts_with(&p1));
         assert!(full2.starts_with(&p2));
+
+        // Append-only supersede marker preserves all earlier prefix bytes
+        ctx.append_supersede_marker(2, "打开科技频道");
+        let (p3, _) = ctx.project_outbound("[Frame seq=3 url=https://news.qq.com/ch/tech]");
+        assert!(p3.starts_with(&p1));
+    }
+
+    #[test]
+    fn post_navigation_coordinate_fence_blocks_stale_coords_allows_typing() {
+        let mut fence = EpochFence::boot();
+        // Navigating click commits and raises `awaiting_fresh_frame` (`nav_seq = 1`)
+        assert_eq!(
+            fence.step_motor_fenced(1, "click 144,177", true, true),
+            MotorDecision::Accepted("click 144,177".to_string())
+        );
+        assert_eq!(fence.nav_seq, 1);
+        assert!(fence.awaiting_fresh_frame);
+
+        // Trailing pre-navigation coordinate click in the same burst is dropped!
+        assert_eq!(
+            fence.step_motor_fenced(1, "click 539,236", true, true),
+            MotorDecision::DroppedStaleNav { nav_seq: 1 }
+        );
+        assert_eq!(fence.stale_nav_drops, 1);
+
+        // Non-coordinate follow-up (`say` / `text`) is still accepted
+        assert_eq!(
+            fence.step_motor_fenced(1, "say : 正在打开文章", false, false),
+            MotorDecision::Accepted("say : 正在打开文章".to_string())
+        );
+
+        // Once fresh post-navigation frame settles, coordinate actions resume
+        assert!(fence.observe_frame(1, b"fresh_article_jpeg"));
+        assert!(!fence.awaiting_fresh_frame);
+        assert_eq!(
+            fence.step_motor_fenced(1, "click 539,236", true, false),
+            MotorDecision::Accepted("click 539,236".to_string())
+        );
     }
 }

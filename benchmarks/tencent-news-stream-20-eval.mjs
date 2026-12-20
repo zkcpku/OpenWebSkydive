@@ -37,7 +37,18 @@ const RUST_GATEWAY_BIN = path.join(
   "release",
   "rattle-duplex-gateway"
 );
+for (let _i = 2; _i < process.argv.length; _i++) {
+  if (process.argv[_i] === "--model" && process.argv[_i + 1]) {
+    process.env.MODEL = process.argv[++_i];
+  } else if (process.argv[_i] === "--strategy" && process.argv[_i + 1]) {
+    process.env.SPEECH_STRATEGY = process.argv[++_i];
+    process.env.FORCE_SPEECH_STRATEGY = process.env.SPEECH_STRATEGY;
+  } else if (process.argv[_i] === "--out" && process.argv[_i + 1]) {
+    process.env.OUT_FILE = process.argv[++_i];
+  }
+}
 const MODEL = process.env.MODEL || "mlx-community/MiniCPM-o-4_5-4bit";
+const SPEECH_STRATEGY = process.env.SPEECH_STRATEGY || "co-speech";
 
 fs.mkdirSync(OUT_DIR, { recursive: true });
 fs.mkdirSync(TTS_CACHE_DIR, { recursive: true });
@@ -1999,7 +2010,8 @@ async function main() {
     summary: null,
     telemetryFinal: null,
   };
-  const outJsonPath = path.join(OUT_DIR, "tencent-news-stream-20-results.json");
+  const outJsonPath =
+    process.env.OUT_FILE || path.join(OUT_DIR, "tencent-news-stream-20-results.json");
   if (patch && fs.existsSync(outJsonPath)) {
     try {
       const prev = JSON.parse(fs.readFileSync(outJsonPath, "utf8"));
@@ -2045,7 +2057,7 @@ async function main() {
     await page.bringToFront();
 
     await panel.evaluate(
-      ({ wsUrl, model }) => {
+      ({ wsUrl, model, speechStrategy }) => {
         window.__OPENSKYDIVE_PANEL_API__.setOptions({
           mode: "direct-vllm-omni",
           omniEndpoint: wsUrl,
@@ -2053,10 +2065,14 @@ async function main() {
           coordSpace: "norm1000",
           visionScale: "turbo",
           cursorPreset: "fast",
-          speechStrategy: "co-speech",
+          speechStrategy,
         });
       },
-      { wsUrl: `ws://127.0.0.1:${gatewayPort}/v1/realtime?duplex=1`, model: MODEL }
+      {
+        wsUrl: `ws://127.0.0.1:${gatewayPort}/v1/realtime?duplex=1`,
+        model: MODEL,
+        speechStrategy: SPEECH_STRATEGY,
+      }
     );
     await page.waitForTimeout(300);
 

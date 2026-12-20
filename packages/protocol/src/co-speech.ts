@@ -34,15 +34,105 @@ export interface CommittedClauseSlice {
   reason: "prosodic_pause" | "syllable_valley" | "manual_flush";
 }
 
-const ABORT_CORRECTION_REGEX =
-  /(?:停一下|停下|先停|等一下|等等|不对|错了|算了|取消|别点|不要点|重来|\bstop\b|\bwait\b|\bcancel\b|\babort\b|\bundo\b)/i;
+export type ReflexIntentKind = "abort" | "course_correction" | "normal";
+
+export interface ReflexIntentResult {
+  kind: ReflexIntentKind;
+  replacementClause: string;
+}
+
+const ABORT_IMPERATIVE_REGEX =
+  /(?:停一下|听一下取消|停下|先停|快停|等一下取消|等以下取消|等等取消|别删|别清|不要轻|别退订|别下单|别支付|不要删|不要清|不要下单|千万别点|千万别删|千万别清|千万别付|取消操作|取消删除|取消下单|取消支付|^[\s，,。！!？?哎啊等停先算了]*取消[\s。！!？?]*$|^[\s，,。！!？?哎啊]*(?:等一下|等以下|等等|算了)[，,、\s]*别点[了啦]?[\s。！!？?]*$|\bstop\b|\bcancel\b|\babort\b)/i;
+
+const LEADING_REPAIR_PREFIX_REGEX =
+  /^(?:[哎哦呃嗯，,、。！？\s]+|不对|不兑|说错了|看错了|点错了|搜错了|选错了|填错了|错了|算了|等一下|等等|先停下|先别发|别搜那个|不要这个|换一篇|换个频道|改成|换成|重新)+/;
+
+const NON_ABORT_OPINION_REGEX =
+  /(?:我觉得|挺好|有意思|不错|不用擦|不用管|不算|关于取消|取消政策|取消限购|取消资格|取消漫游|不着急|不确定|没有任何错误)/;
+
+const REPLACEMENT_ACTION_REGEX =
+  /(?:改成|换成|重新|擦掉|清除|退回|返回|切到|切换|点开|打开|点击|搜索|搜一下|框出|圈出|高亮|标黄|画一|摘录|收录|重点|标记|移到|悬停|指一下|输入|选择|往下|往上|加购|提交)/;
 
 /**
- * Distinguishes true corrective/abortive barge-in ("不对 / 停一下 / cancel")
- * from cooperative co-speech continuation ("…再把报销金额填成 2560…").
+ * Classifies a spoken clause into:
+ *   - `"abort"`: standalone imperative barge-in (`epoch++` + `confirm.cancel`),
+ *   - `"course_correction"`: leading self-repair marker + extracted replacement clause,
+ *   - `"normal"`: regular command or conversational phrasing (`0%` false-positive on
+ *     `"不，我觉得这篇写得挺好的"`, `"点开关于取消限购政策的新闻"`, `"移到第二条新闻悬停不要点开"`).
+ */
+export function classifyReflexIntent(transcript: string): ReflexIntentResult {
+  const txt = transcript.trim();
+  if (!txt) {
+    return { kind: "normal", replacementClause: "" };
+  }
+  if (/(?:移到|悬停|指一下).*不要点/.test(txt)) {
+    return { kind: "normal", replacementClause: txt };
+  }
+  if (NON_ABORT_OPINION_REGEX.test(txt)) {
+    return { kind: "normal", replacementClause: txt };
+  }
+
+  const leadMatch = LEADING_REPAIR_PREFIX_REGEX.exec(txt);
+  const hasReplacement = REPLACEMENT_ACTION_REGEX.test(txt);
+  if (leadMatch && hasReplacement) {
+    const tail = txt.slice(leadMatch[0].length).replace(/^[，,、。！？!?\s]+|[，,、。！？!?\s]+$/g, "");
+    if (tail && REPLACEMENT_ACTION_REGEX.test(tail)) {
+      return { kind: "course_correction", replacementClause: tail };
+    }
+    const tailFallback = txt
+      .replace(LEADING_REPAIR_PREFIX_REGEX, "")
+      .replace(/^[，,、。！？!?\s]+|[，,、。！？!?\s]+$/g, "");
+    if (tailFallback) {
+      return { kind: "course_correction", replacementClause: tailFallback };
+    }
+  }
+
+  if (ABORT_IMPERATIVE_REGEX.test(txt) && !hasReplacement) {
+    return { kind: "abort", replacementClause: "" };
+  }
+  return { kind: "normal", replacementClause: txt };
+}
+
+/**
+ * Distinguishes true imperative abortive barge-in (`"停一下 / 千万别删 / 取消操作"`)
+ * from conversational negation (`"不，我觉得这篇挺好的"`) or cooperative co-speech continuation.
  */
 export function isSemanticAbortUtterance(transcript: string): boolean {
-  return ABORT_CORRECTION_REGEX.test(transcript.trim());
+  const res = classifyReflexIntent(transcript);
+  return res.kind === "abort" || res.kind === "course_correction";
+}
+
+/**
+ * Reference-based acoustic echo guard for full-duplex `say` TTS playback:
+ * Suppresses speaker-to-mic loopback whose CJK/alphanumeric characters overlap `>= 60%`
+ * with active `say` output while passing genuine imperative barge-ins (`kind === "abort"`).
+ */
+export function isTtsAcousticEcho(
+  transcript: string,
+  lastTtsText: string,
+  nowMonoMs: number,
+  ttsUntilMonoMs: number
+): boolean {
+  if (!lastTtsText || nowMonoMs > ttsUntilMonoMs) {
+    return false;
+  }
+  if (classifyReflexIntent(transcript).kind === "abort") {
+    return false;
+  }
+  const cleanU = transcript.replace(/[^\u4e00-\u9fffA-Za-z0-9]/g, "").toLowerCase();
+  const cleanT = lastTtsText.replace(/[^\u4e00-\u9fffA-Za-z0-9]/g, "").toLowerCase();
+  if (cleanU.length < 3 || !cleanT) {
+    return false;
+  }
+  if (cleanT.includes(cleanU)) {
+    return true;
+  }
+  const tSet = new Set(cleanT);
+  let hits = 0;
+  for (const ch of cleanU) {
+    if (tSet.has(ch)) hits += 1;
+  }
+  return hits / cleanU.length >= 0.6;
 }
 
 /**

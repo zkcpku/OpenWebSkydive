@@ -249,6 +249,16 @@ class DuplexKernelEngine(Generic[TPercept, TAction, TPreview]):
         if not meta.active or meta.generation != self.generation:
             raise StaleExtensionContextError(meta.name, meta.generation, self.generation)
 
+    def admit_concurrent_event(self, event_epoch: int, event_generation: int) -> str:
+        """Unified concurrent watermark admission gate (`Concurrency.antt` Theorems 18-20)."""
+        if event_epoch < self.epoch:
+            return "stale_epoch"
+        if event_generation < self.generation:
+            return "unloaded_generation"
+        if event_epoch == self.epoch and event_generation == self.generation:
+            return "accepted"
+        return "future_watermark"
+
     def extension_state(self, name: str) -> Dict[str, Any]:
         return self._ext_states.setdefault(name, {})
 

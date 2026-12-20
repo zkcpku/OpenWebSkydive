@@ -227,6 +227,7 @@ export type VisionScalePreset = "turbo" | "hd";
 export type BatchTruncationReason =
   | "stale_input_context"
   | "missing_display_picture"
+  | "stale_post_nav_coords"
   | "review_cancelled"
   | "queue_full"
   | "command_before_typing_completed"

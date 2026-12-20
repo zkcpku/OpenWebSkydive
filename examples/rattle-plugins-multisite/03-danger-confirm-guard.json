@@ -1,0 +1,31 @@
+{
+  "id": "universal-danger-guard",
+  "description": "Inline synchronous safety valve rewriting destructive clicks across portals",
+  "url_glob": "*",
+  "verb_mask": {
+    "restrict_core": false,
+    "allow_only": [],
+    "unmask_deferred": []
+  },
+  "custom_verbs": [],
+  "prompt_rules": [],
+  "action_guards": [
+    {
+      "id": "rewrite-clear",
+      "match_verb": "click",
+      "when_grounding_contains": "清空",
+      "effect": "rewrite_confirm",
+      "confirm_timeout_ms": 5000,
+      "reason": "高危清空操作拦截确认"
+    },
+    {
+      "id": "rewrite-delete",
+      "match_verb": "click",
+      "when_grounding_contains": "删除",
+      "effect": "rewrite_confirm",
+      "confirm_timeout_ms": 5000,
+      "reason": "高危删除操作拦截确认"
+    }
+  ],
+  "commands": {}
+}

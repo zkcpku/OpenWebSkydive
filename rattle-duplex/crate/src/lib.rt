@@ -19,24 +19,31 @@ pub const PINNED_SAFETY_MASK: u64 = 0x0F;
 pub const MAX_NORM_COORD: u32 = 1000;
 pub const MAX_VIEWPORT_SPAN: u32 = 65535;
 
-/// Monotonic causal epoch fence (`S_in(t) || S_out(t)`).
+/// Monotonic causal epoch, plugin reload generation, and post-navigation coordinate fence (`S_in(t) || S_out(t)`).
 #[derive(Copy, Clone, Drop)]
 pub struct EpochFence {
     pub epoch: u64,
     pub generation: u64,
+    pub nav_seq: u64,
+    pub awaiting_fresh_frame: bool,
     ghost positive_epoch: { 1 ≤ epoch },
 }
 
 impl Model for EpochFence {
     ghost Value = { specs.EpochModel };
-    ghost EpochFence = { λ epoch generation. specs.mk_epoch epoch generation };
+    ghost EpochFence = { λ epoch generation nav_seq awaiting_fresh_frame. specs.mk_epoch epoch generation nav_seq awaiting_fresh_frame };
 }
 
 impl EpochFence {
     pub fn boot() -> EpochFence
-        ensures { result ≡ specs.mk_epoch 1 0 }
+        ensures { result ≡ specs.mk_epoch 1 0 0 false }
     {
-        EpochFence { epoch: 1, generation: 0 }
+        EpochFence {
+            epoch: 1,
+            generation: 0,
+            nav_seq: 0,
+            awaiting_fresh_frame: false,
+        }
     }
 
     pub fn is_stale(&self, event_epoch: u64) -> bool
@@ -51,10 +58,46 @@ impl EpochFence {
         event_epoch == self.epoch
     }
 
+    /// Unified concurrent admission gate over `(event_epoch, event_generation, requires_fresh_coords)`.
+    pub fn admits_concurrent_action(
+        &self,
+        event_epoch: u64,
+        event_generation: u64,
+        requires_fresh_coords: bool,
+    ) -> bool {
+        if event_epoch != self.epoch || event_generation != self.generation {
+            return false;
+        }
+        if requires_fresh_coords && self.awaiting_fresh_frame {
+            return false;
+        }
+        true
+    }
+
+    pub fn record_navigation(&mut self) -> u64
+        requires { self.old.nav_seq < 18446744073709551615 }
+        ensures {
+            self.new ≡ specs.mk_epoch self.old.epoch self.old.generation (self.old.nav_seq + 1) true
+            × result ≡ self.new.nav_seq
+        }
+    {
+        self.nav_seq += 1;
+        self.awaiting_fresh_frame = true;
+        self.nav_seq
+    }
+
+    pub fn settle_fresh_frame(&mut self)
+        ensures {
+            self.new ≡ specs.mk_epoch self.old.epoch self.old.generation self.old.nav_seq false
+        }
+    {
+        self.awaiting_fresh_frame = false;
+    }
+
     pub fn preempt_steer(&mut self) -> u64
         requires { self.old.epoch < 18446744073709551615 }
         ensures {
-            self.new ≡ specs.mk_epoch (self.old.epoch + 1) self.old.generation
+            self.new ≡ specs.mk_epoch (self.old.epoch + 1) self.old.generation self.old.nav_seq self.old.awaiting_fresh_frame
             × result ≡ self.new.epoch
             × self.old.epoch < result
         }
@@ -66,7 +109,7 @@ impl EpochFence {
     pub fn reload_generation(&mut self) -> u64
         requires { self.old.generation < 18446744073709551615 }
         ensures {
-            self.new ≡ specs.mk_epoch self.old.epoch (self.old.generation + 1)
+            self.new ≡ specs.mk_epoch self.old.epoch (self.old.generation + 1) self.old.nav_seq self.old.awaiting_fresh_frame
             × result ≡ self.new.generation
             × self.old.generation < result
         }

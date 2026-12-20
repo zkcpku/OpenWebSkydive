@@ -25,6 +25,7 @@ TimelineItemRole = Literal[
     "assistant_dsl",
     "tool_receipt",
     "nack_receipt",
+    "supersede_marker",
     "ax_inspect",
     "window_reset",
 ]
@@ -203,6 +204,23 @@ class TimelineLedger:
             confirmed_text = "\n".join(confirmed_command_lines) + "\n"
             ep = preempted_epoch if preempted_epoch is not None else (removed[0].epoch if removed else 1)
             self.append_text("assistant_dsl", confirmed_text, epoch=ep)
+
+    def append_supersede_marker(
+        self,
+        new_epoch: int,
+        replacement_clause: Optional[str] = None,
+    ) -> Dict[str, Optional[TimelineEntry]]:
+        """Append-only course-correction marker (`Concurrency.antt` Theorem 22): preserves all prior prefix tokens."""
+        marker = self.append_text(
+            "supersede_marker",
+            f"[superseded@e{new_epoch}: prior clause overridden by user self-repair]",
+            epoch=new_epoch,
+        )
+        clean_rep = (replacement_clause or "").strip()
+        replacement = (
+            self.append_text("user_text", clean_rep, epoch=new_epoch) if clean_rep else None
+        )
+        return {"marker": marker, "replacement": replacement}
 
     def reset_window(
         self,

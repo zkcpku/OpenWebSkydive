@@ -40,8 +40,101 @@ from .types import (
     VerbTier,
 )
 
-FenceRejectionCode = Literal["stale_input_context", "missing_display_picture", "lag_circuit_breaker"]
+FenceRejectionCode = Literal[
+    "stale_input_context",
+    "missing_display_picture",
+    "stale_post_nav_coords",
+    "lag_circuit_breaker",
+]
 CursorSpeedPreset = Literal["deliberate", "balanced", "fast"]
+ReflexIntentKind = Literal["abort", "course_correction", "normal"]
+
+_COORD_BEARING_VERBS = frozenset({
+    "click", "c", "tap", "double_click", "dc", "triple_click",
+    "move", "m", "hover", "drag", "select",
+    "box", "rect", "fill", "platter", "draw", "bg",
+    "circle", "arc", "line", "polyline", "label", "ink", "pen", "confirm",
+})
+
+_NAV_TRIGGERING_VERBS = frozenset({
+    "goto", "back", "click", "c", "tap", "double_click", "dc",
+})
+
+_ABORT_IMPERATIVE_REGEX = re.compile(
+    r"(?:停一下|听一下取消|停下|先停|快停|等一下取消|等以下取消|等等取消|别删|别清|不要轻|别退订|别下单|别支付|不要删|不要清|不要下单|千万别点|千万别删|千万别清|千万别付|取消操作|取消删除|取消下单|取消支付|^[\s，,。！!？?哎啊等停先算了]*取消[\s。！!？?]*$|^[\s，,。！!？?哎啊]*(?:等一下|等以下|等等|算了)[，,、\s]*别点[了啦]?[\s。！!？?]*$|\bstop\b|\bcancel\b|\babort\b)",
+    re.IGNORECASE,
+)
+_LEADING_REPAIR_PREFIX_REGEX = re.compile(
+    r"^(?:[哎哦呃嗯，,、。！？\s]+|不对|不兑|说错了|看错了|点错了|搜错了|选错了|填错了|错了|算了|等一下|等等|先停下|先别发|别搜那个|不要这个|换一篇|换个频道|改成|换成|重新)+"
+)
+_NON_ABORT_OPINION_REGEX = re.compile(
+    r"(?:我觉得|挺好|有意思|不错|不用擦|不用管|不算|关于取消|取消政策|取消限购|取消资格|取消漫游|不着急|不确定|没有任何错误)"
+)
+_REPLACEMENT_ACTION_REGEX = re.compile(
+    r"(?:改成|换成|重新|擦掉|清除|退回|返回|切到|切换|点开|打开|点击|搜索|搜一下|框出|圈出|高亮|标黄|画一|摘录|收录|重点|标记|移到|悬停|指一下|输入|选择|往下|往上|加购|提交)"
+)
+
+
+def classify_action_nav_and_coords(verb_or_line: str) -> Dict[str, Any]:
+    trimmed = verb_or_line.strip()
+    head = re.split(r"[\s:]+", trimmed, maxsplit=1)[0].lower() if trimmed else ""
+    return {
+        "verb": head,
+        "requires_fresh_coords": head in _COORD_BEARING_VERBS,
+        "triggers_nav": head in _NAV_TRIGGERING_VERBS,
+    }
+
+
+def classify_reflex_intent(transcript: str) -> Tuple[ReflexIntentKind, str]:
+    """Classifies spoken clauses into `('abort', '')`, `('course_correction', tail)`, or `('normal', txt)`."""
+    txt = transcript.strip()
+    if not txt:
+        return ("normal", "")
+    if re.search(r"(?:移到|悬停|指一下).*不要点", txt):
+        return ("normal", txt)
+    if _NON_ABORT_OPINION_REGEX.search(txt):
+        return ("normal", txt)
+
+    m_lead = _LEADING_REPAIR_PREFIX_REGEX.match(txt)
+    has_rep = bool(_REPLACEMENT_ACTION_REGEX.search(txt))
+    if m_lead and has_rep:
+        tail = txt[m_lead.end():].strip(" ，,、。！？!?")
+        if tail and _REPLACEMENT_ACTION_REGEX.search(tail):
+            return ("course_correction", tail)
+        tail_fb = _LEADING_REPAIR_PREFIX_REGEX.sub("", txt).strip(" ，,、。！？!?")
+        if tail_fb:
+            return ("course_correction", tail_fb)
+
+    if _ABORT_IMPERATIVE_REGEX.search(txt) and not has_rep:
+        return ("abort", "")
+    return ("normal", txt)
+
+
+def is_semantic_abort_utterance(transcript: str) -> bool:
+    kind, _ = classify_reflex_intent(transcript)
+    return kind in ("abort", "course_correction")
+
+
+def is_tts_acoustic_echo(
+    transcript: str,
+    last_tts_text: str,
+    now_mono_ms: float,
+    tts_until_mono_ms: float,
+) -> bool:
+    """Reference-based speaker-to-mic `say` echo guard passing genuine imperative barge-ins."""
+    if not last_tts_text or now_mono_ms > tts_until_mono_ms:
+        return False
+    if classify_reflex_intent(transcript)[0] == "abort":
+        return False
+    clean_u = re.sub(r"[^\u4e00-\u9fffA-Za-z0-9]", "", transcript).lower()
+    clean_t = re.sub(r"[^\u4e00-\u9fffA-Za-z0-9]", "", last_tts_text).lower()
+    if len(clean_u) < 3 or not clean_t:
+        return False
+    if clean_u in clean_t:
+        return True
+    t_set = set(clean_t)
+    hits = sum(1 for ch in clean_u if ch in t_set)
+    return (hits / len(clean_u)) >= 0.60
 
 
 @dataclass(frozen=True)
@@ -184,8 +277,18 @@ class DisplayFrameFence:
     def __init__(self) -> None:
         self._retired_ts: float = 0.0
         self._tab_generation: int = 1
+        self._nav_seq: int = 0
+        self._stale_nav_drops: int = 0
         self._awaiting_fresh_picture: bool = False
         self._latest_frame_ts: float = 0.0
+
+    @property
+    def nav_seq(self) -> int:
+        return self._nav_seq
+
+    @property
+    def stale_nav_drops(self) -> int:
+        return self._stale_nav_drops
 
     @property
     def retired_ts(self) -> float:
@@ -278,6 +381,28 @@ class DisplayFrameFence:
                 f"Model fell behind live video ({lag:.0f}ms > {max_model_lag_ms:.0f}ms).",
             )
         return FenceVerdict(False)
+
+    def step_action_coordinate_fence(
+        self,
+        verb_or_line: str,
+        requires_fresh_coords: Optional[bool] = None,
+        triggers_nav: Optional[bool] = None,
+    ) -> Dict[str, Any]:
+        """Post-Navigation Stale-Coordinate Fence (`Concurrency.antt` Theorem 21)."""
+        inferred = classify_action_nav_and_coords(verb_or_line)
+        req_c = inferred["requires_fresh_coords"] if requires_fresh_coords is None else requires_fresh_coords
+        trig_n = inferred["triggers_nav"] if triggers_nav is None else triggers_nav
+        if req_c and self._awaiting_fresh_picture:
+            self._stale_nav_drops += 1
+            return {
+                "allowed": False,
+                "nav_seq": self._nav_seq,
+                "code": "stale_post_nav_coords",
+            }
+        if trig_n:
+            self._nav_seq += 1
+            self._awaiting_fresh_picture = True
+        return {"allowed": True, "nav_seq": self._nav_seq}
 
 
 class SleepCreditCalculator:
@@ -1111,8 +1236,12 @@ class DuplexAgent:
         self.latest_frame = frame
         self.harness.latest_frame = frame  # type: ignore[attr-defined]
         res = self.harness.co_speak(frame)
-        if res.accepted and not frame.deduped:
-            self.ledger.append_media_span(frame_seq=frame.frame_seq, epoch=self.epoch)
+        if res.accepted:
+            if isinstance(res.percept, StreamVideoFrame):
+                self.latest_frame = res.percept
+                self.harness.latest_frame = res.percept  # type: ignore[attr-defined]
+            if not self.latest_frame.deduped:
+                self.ledger.append_media_span(frame_seq=self.latest_frame.frame_seq, epoch=self.epoch)
         return res
 
     def co_speak(self, percept: Any) -> DuplexDeliverResult[Any]:

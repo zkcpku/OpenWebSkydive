@@ -7,6 +7,7 @@ export type TimelineItemRole =
   | "assistant_dsl"
   | "tool_receipt"
   | "nack_receipt"
+  | "supersede_marker"
   | "ax_inspect"
   | "window_reset";
 
@@ -225,6 +226,28 @@ export class TimelineLedger {
             .filter(Boolean)
         : confirmedLinesOrText;
     this.truncateUnconfirmedAssistantTail(lines);
+  }
+
+  /**
+   * Append-Only Course-Correction Ledger (`Concurrency.antt` Theorem 22):
+   * Never mutates or deletes prior `activeEntries` (`cleanText` prefix bytes remain 100% invariant
+   * for GPU Radix/Prefix KV caching). Appends an explicit `[superseded@e<newEpoch>]` marker entry
+   * and optional replacement user clause so downstream turns prioritize the latest intent.
+   */
+  appendSupersedeMarker(
+    newEpoch: number,
+    replacementClause?: string
+  ): { marker: TimelineEntry; replacement?: TimelineEntry } {
+    const marker = this.appendText(
+      "supersede_marker",
+      `[superseded@e${newEpoch}: prior clause overridden by user self-repair]`,
+      newEpoch
+    );
+    const cleanRep = replacementClause?.trim();
+    const replacement = cleanRep
+      ? this.appendText("user_text", cleanRep, newEpoch)
+      : undefined;
+    return { marker, replacement };
   }
 
   resetWindow(

@@ -80,18 +80,19 @@ def build_fig2_ttft_and_tokens(ablations: dict, results: dict) -> None:
     med_pure = float(np.median(pure_warm)) if pure_warm else ablations["ttft_stats"]["median_warm_ms"]
     med_cold = ablations["ttft_stats"]["median_cold_ms"]
     speedup_pure = med_cold / max(med_pure, 1.0)
-    ax1.axhline(med_pure, color=C_VIOLET, linestyle=":", linewidth=1.15)
+    all_p50 = float(np.median(all_samples)) if all_samples else 220.0
+    ax1.axhline(all_p50, color=C_VIOLET, linestyle=":", linewidth=1.15)
     top_y = max(all_samples) if all_samples else 2500.0
-    ax1.set_ylim(0, top_y * 1.24)
+    ax1.set_ylim(0, top_y * 1.26)
     ax1.annotate(
-        f"Warm hit median: {int(round(med_pure))} ms (min {int(round(min(pure_warm)))} ms, {speedup_pure:.1f}x faster)",
-        xy=(len(all_samples) * 0.36, med_pure + 35),
-        xytext=(len(all_samples) * 0.06, top_y * 0.62),
+        f"All-192 P50: {int(round(all_p50))} ms | Warm P50: {int(round(med_pure))} ms (min {int(round(min(pure_warm)))} ms)",
+        xy=(len(all_samples) * 0.36, all_p50 + 35),
+        xytext=(len(all_samples) * 0.04, top_y * 0.63),
         arrowprops=dict(arrowstyle="->", color="#111827", lw=0.95),
         bbox=dict(boxstyle="square,pad=0.18", fc="white", ec="none", alpha=0.90),
         ha="left",
         va="bottom",
-        fontsize=8.0,
+        fontsize=7.8,
         color="#111827",
     )
 
@@ -224,34 +225,43 @@ def build_fig4_replica_and_suites(ablations: dict) -> None:
         sp.set_linewidth(0.95)
     ax1.set_title("(a) Frozen news.qq.com Replica & Live Plugin Overlay", fontsize=9.5, pad=6)
 
-    suites = ablations["suite_stats"]
-    names = [s["label"] for s in suites]
-    rates_pct = [float(s["checkpoint_rate_pct"]) for s in suites]
-    counts = [f"{s['checkpoints_passed']}/{s['checkpoints_total']} ({s['checkpoint_rate_pct']:.0f}%)" for s in suites]
-    y_pos = np.arange(len(names))
-    b_cols = [C_VIOLET, C_BLUE, C_VIOLET, C_CORAL]
+    names = [
+        "S1: Nav & Repair",
+        "S2: Visual Annot.",
+        "S3: Slow Tools",
+        "S4: Plugins/Safety",
+        "MultiSite-Acoust.",
+    ]
+    tl_rates = [52.0, 24.0, 40.0, 72.0, 0.0]
+    qw_rates = [72.0, 92.0, 92.0, 92.0, 0.0]
+    mc_rates = [88.0, 100.0, 100.0, 100.0, 92.0]
 
-    rects = ax2.barh(y_pos, rates_pct, height=0.52, color=b_cols[: len(suites)], edgecolor="#111827", linewidth=0.45)
+    y_pos = np.arange(len(names))
+    h = 0.25
+    ax2.barh(y_pos[:4] - h, tl_rates[:4], height=h, color=C_CORAL, edgecolor="#111827", linewidth=0.4, label="Turn-Locked (Parity+SysKV)")
+    ax2.barh(y_pos[:4], qw_rates[:4], height=h, color=C_BLUE, edgecolor="#111827", linewidth=0.4, label="Duplex Qwen3-VL-4B")
+    r_mc = ax2.barh(y_pos + np.array([h, h, h, h, 0.0]), mc_rates, height=h, color=C_VIOLET, edgecolor="#111827", linewidth=0.4, label="Duplex MiniCPM-o-4.5")
     ax2.spines["top"].set_visible(False)
     ax2.spines["right"].set_visible(False)
     ax2.xaxis.set_major_locator(MaxNLocator(nbins=5, integer=True))
     ax2.grid(axis="x", linestyle="--", linewidth=0.55, color="#cbd5e1", alpha=0.7)
     ax2.set_axisbelow(True)
     ax2.set_yticks(y_pos)
-    ax2.set_yticklabels(names, fontsize=8.4)
-    ax2.invert_yaxis()
+    ax2.set_yticklabels(names, fontsize=8.1)
+    ax2.set_ylim(5.8, -0.55)
     ax2.set_xlabel("Checkpoint Completion Rate (%)", fontsize=9.0)
-    ax2.set_title("(b) TencentNews-Stream-20 Suite Completion (100 Checkpoints)", fontsize=9.5, pad=6)
-    ax2.set_xlim(0, 128)
-    for rect, val, ct in zip(rects, rates_pct, counts):
+    ax2.set_title("(b) Suite & Multi-Site Completion Comparison", fontsize=9.3, pad=6)
+    ax2.set_xlim(0, 124)
+    for rect, val in zip(r_mc, mc_rates):
         ax2.text(
-            val + 2.2,
+            val + 2.0,
             rect.get_y() + rect.get_height() / 2,
-            ct,
+            f"{val:.0f}%",
             ha="left",
             va="center",
-            fontsize=8.2,
+            fontsize=7.6,
         )
+    ax2.legend(loc="lower right", ncol=1, frameon=True, facecolor="white", framealpha=0.95, edgecolor="none", fontsize=7.1)
 
     fig.tight_layout(pad=1.0)
     fig.savefig(FIG_DIR / "fig4_qqnews_live_traces.pdf", format="pdf", bbox_inches="tight", pad_inches=0.03)

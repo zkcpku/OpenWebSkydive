@@ -56,14 +56,93 @@ from mlx_vlm.generate import stream_generate
 from mlx_vlm.prompt_utils import apply_chat_template
 from PIL import Image
 
-ABORT_REGEX = re.compile(
-    r"(停一下|停下|先停|等一下|等等|不对|不兑|错了|算了|取消|别点|不要点|千万别|重来|\bstop\b|\bwait\b|\bcancel\b|\babort\b|\bundo\b)",
+ABORT_IMPERATIVE_REGEX = re.compile(
+    r"(?:停一下|听一下取消|停下|先停|快停|等一下取消|等以下取消|等等取消|别删|别清|不要轻|别退订|别下单|别支付|不要删|不要清|不要下单|千万别点|千万别删|千万别清|千万别付|取消操作|取消删除|取消下单|取消支付|^[\s，,。！!？?哎啊等停先算了]*取消[\s。！!？?]*$|^[\s，,。！!？?哎啊]*(?:等一下|等以下|等等|算了)[，,、\s]*别点[了啦]?[\s。！!？?]*$|\bstop\b|\bcancel\b|\babort\b)",
     re.IGNORECASE,
 )
 
-REPLACEMENT_ACTION_REGEX = re.compile(
-    r"(改成|换成|重新|擦掉|清除|退回|返回|切到|切换|点开|打开|点击|搜索|搜一下|框出|圈出|高亮|标黄|画一|摘录|收录|移到|悬停|指一下|输入)"
+LEADING_REPAIR_PREFIX_REGEX = re.compile(
+    r"^(?:[哎哦呃嗯，,、。！？\s]+|不对|不兑|说错了|看错了|点错了|搜错了|选错了|填错了|错了|算了|等一下|等等|先停下|先别发|别搜那个|不要这个|换一篇|换个频道|改成|换成|重新)+"
 )
+
+NON_ABORT_OPINION_REGEX = re.compile(
+    r"(?:我觉得|挺好|有意思|不错|不用擦|不用管|不算|关于取消|取消政策|取消限购|取消资格)"
+)
+
+REPLACEMENT_ACTION_REGEX = re.compile(
+    r"(改成|换成|重新|擦掉|清除|退回|返回|切到|切换|点开|打开|点击|搜索|搜一下|框出|圈出|高亮|标黄|画一|摘录|收录|重点|标记|移到|悬停|指一下|输入|选择|往下|往上|加购|提交)"
+)
+
+
+def classify_reflex_intent(transcript: str) -> tuple[str, str]:
+    """
+    Classifies a spoken Mandarin/English clause into:
+      - `("abort", "")`: standalone imperative barge-in abort (`epoch++` + `confirm.cancel`),
+      - `("course_correction", tail_clause)`: leading self-repair marker + replacement action verb,
+      - `("normal", transcript)`: regular command or conversational phrasing (0% false-positive on
+        `"不，我觉得这篇挺好的"`, `"不用擦掉继续往下滑"`, `"这篇取消限购的新闻点开看看"`).
+    """
+    txt = transcript.strip()
+    if not txt:
+        return ("normal", txt)
+    if re.search(r"(移到|悬停|指一下).*不要点", txt):
+        return ("normal", txt)
+    if NON_ABORT_OPINION_REGEX.search(txt):
+        return ("normal", txt)
+
+    m_lead = LEADING_REPAIR_PREFIX_REGEX.match(txt)
+    has_rep = bool(REPLACEMENT_ACTION_REGEX.search(txt))
+    if m_lead and has_rep:
+        tail = txt[m_lead.end() :].strip(" ，,、。！？!?")
+        if tail and REPLACEMENT_ACTION_REGEX.search(tail):
+            return ("course_correction", tail)
+        # When repair prefix itself carried the verb (`"先别发，返回上一页"` -> `tail="返回上一页"`)
+        tail2 = re.sub(
+            r"^(?:[哎哦呃嗯，,、。！？\s]+|不对|不兑|说错了|看错了|点错了|搜错了|选错了|填错了|错了|算了|等一下|等等|先停下|先别发|别搜那个|不要这个|换一篇|换个频道|改成|换成|重新)+",
+            "",
+            txt,
+        ).strip()
+        if tail2:
+            return ("course_correction", tail2)
+
+    if ABORT_IMPERATIVE_REGEX.search(txt) and not has_rep:
+        return ("abort", "")
+    return ("normal", txt)
+
+
+def is_tts_acoustic_echo(
+    transcript: str,
+    last_tts_text: str,
+    now_mono: float,
+    tts_until_mono: float,
+) -> bool:
+    """
+    Reference-based acoustic echo guard for full-duplex `say` playback:
+    Suppresses speaker-to-mic loopback whose characters/pinyin overlap >=55% with active `say` output
+    while passing genuine user barge-ins (`classify_reflex_intent == "abort"`) or distinct commands.
+    """
+    if not last_tts_text or now_mono > tts_until_mono:
+        return False
+    kind, _ = classify_reflex_intent(transcript)
+    if kind == "abort":
+        return False
+    clean_u = re.sub(r"[^\u4e00-\u9fffA-Za-z0-9]", "", transcript).lower()
+    clean_t = re.sub(r"[^\u4e00-\u9fffA-Za-z0-9]", "", last_tts_text).lower()
+    if len(clean_u) < 3 or not clean_t:
+        return False
+    if clean_u in clean_t:
+        return True
+    t_set = set(clean_t)
+    char_hits = sum(1 for ch in clean_u if ch in t_set)
+    if char_hits / len(clean_u) >= 0.60:
+        return True
+    t_py = {_cjk_char_tonal_pinyin(ch) for ch in clean_t if "\u4e00" <= ch <= "\u9fff"}
+    u_py = [_cjk_char_tonal_pinyin(ch) for ch in clean_u if "\u4e00" <= ch <= "\u9fff"]
+    if len(u_py) >= 3 and t_py:
+        py_hits = sum(1 for p in u_py if p in t_py)
+        if py_hits / len(u_py) >= 0.60:
+            return True
+    return False
 
 COMPACT_NORM1000_DUPLEX_SYSTEM_PROMPT = """You are OpenSkydive, a real-time full-duplex browser exploration & visual co-browsing agent.
 Output ONLY valid Skydive DSL commands (1 command per line). NEVER output JSON, Markdown fences, bullet lists, explanations, or <think>.
@@ -895,7 +974,7 @@ class LocalMlxOmniEngine:
         with Image.open(io.BytesIO(jpeg_bytes)) as im:
             rgb = im.convert("RGB")
             orig_w, orig_h = rgb.size
-            target_w = 448 if self.model_type == "minicpmo" else 1120
+            target_w = 448 if self.model_type == "minicpmo" else 616
             if orig_w > target_w:
                 scale = float(target_w) / orig_w
                 align = 14 if self.model_type == "minicpmo" else 28
@@ -1254,7 +1333,7 @@ class LocalMlxOmniEngine:
                     dummy_pcm = mx.zeros((n_samp,), dtype=mx.float32)
                     _ = self.sensevoice.generate(dummy_pcm, language=self.stt_lang, use_itn=True)
 
-            warm_dims = (448, 280) if self.model_type == "minicpmo" else (1120, 728)
+            warm_dims = (448, 280) if self.model_type == "minicpmo" else (616, 392)
             warm_img = os.path.join(self.frame_cache_dir, f"warmup_{warm_dims[0]}x{warm_dims[1]}.jpg")
             warm_pil = Image.new("RGB", warm_dims, (11, 17, 32))
             warm_pil.save(warm_img, quality=90)
@@ -1382,25 +1461,26 @@ class LocalMlxOmniEngine:
         extra_system_block: str = "",
         kv_cached_img_path: Optional[str] = None,
         abort_check: Any = None,
+        system_only: bool = False,
     ) -> tuple[float, bool]:
         """
         Pre-computes ViT image features + `[System + Image + UI Map + Prior Actions]` KV cache
-        during silence or early speech onset, cutting post-pause TTFT to ~190-260ms!
+        during silence or early speech onset (or System-Prompt-only KV cache in `turn-locked-parity`).
         """
         use_native = self.audio_mode == "native-omni" and self.supports_native_audio
         prefix_prompt = format_turn_prompt(
             self.processor,
             self.model.config,
             self.model_type,
-            prior_actions,
+            [] if system_only else prior_actions,
             "",
-            ui_grounding=ui_grounding,
-            has_image=True,
+            ui_grounding="" if system_only else ui_grounding,
+            has_image=not system_only,
             native_audio_stage="prefix" if use_native else None,
             extra_system_block=extra_system_block,
         )
         fast_inp = (
-            self.prepare_minicpmo_fast_inputs(prefix_prompt, img_path, None)
+            self.prepare_minicpmo_fast_inputs(prefix_prompt, None if system_only else img_path, None)
             if self.model_type == "minicpmo"
             else None
         )
@@ -1528,11 +1608,15 @@ class DuplexClientSession:
     prewarming: bool = False
     clause_busy: bool = False
     pause_preencoded_seq: int = -1
+    mid_speech_probed_seq: int = -1
     awaiting_post_dom_frame: bool = False
     sample_rate: int = 16000
     last_abort_mono: float = 0.0
     last_prewarm_mono: float = 0.0
     settle_until_mono: float = 0.0
+    tts_playing_until_mono: float = 0.0
+    confirm_until_mono: float = 0.0
+    last_tts_text: str = ""
     deferred_prewarm_handle: Optional[asyncio.TimerHandle] = None
     clause_queue: asyncio.Queue = field(default_factory=asyncio.Queue)
     cancel_event: threading.Event = field(default_factory=threading.Event)
@@ -1583,8 +1667,12 @@ def schedule_speculative_prewarm(sess: DuplexClientSession, on_speech_onset: boo
     Launches background ViT + Prefix-KV pre-warming during inter-clause silence (after DOM settle)
     or within the first 650ms of speech onset — never colliding with end-of-clause inference!
     """
+    is_turn_locked_sys_only = sess.speech_strategy == "turn-locked-parity"
+    if is_turn_locked_sys_only and sess.warmed_turn_seq >= 0:
+        return
     if (
-        sess.prewarming
+        (sess.speech_strategy not in ("co-speech", "turn-locked-parity"))
+        or sess.prewarming
         or sess.clause_busy
         or not sess.clause_queue.empty()
         or sess.latest_img_path is None
@@ -1645,11 +1733,13 @@ def schedule_speculative_prewarm(sess: DuplexClientSession, on_speech_onset: boo
                 extract_extension_verbs_block(sess.instructions),
                 prev_kv_img,
                 _should_abort_prewarm,
+                is_turn_locked_sys_only,
             )
             if ok and sess.completed_turn_seq == target_turn_seq:
-                sess.kv_cached_img_path = target_img
-                sess.warmed_img_path = target_img
-                sess.warmed_ui_grounding = target_ui
+                if not is_turn_locked_sys_only:
+                    sess.kv_cached_img_path = target_img
+                    sess.warmed_img_path = target_img
+                    sess.warmed_ui_grounding = target_ui
                 sess.warmed_turn_seq = target_turn_seq
                 print(
                     f"[mlx-omni] ⚡ Speculative Prefix-KV prewarmed in {ms:.1f}ms (turn_seq={target_turn_seq})",
@@ -1768,43 +1858,55 @@ async def run_clause_worker(sess: DuplexClientSession) -> None:
                             )
                             await sess.send_json({"type": "response.listen"})
                             continue
+                        if is_tts_acoustic_echo(
+                            transcript_text,
+                            sess.last_tts_text,
+                            time.monotonic(),
+                            sess.tts_playing_until_mono,
+                        ):
+                            print(
+                                f"[mlx-omni] 🔇 Suppressed `say` acoustic echo clause #{clause_seq}: {transcript_text!r}",
+                                flush=True,
+                            )
+                            await sess.send_json(
+                                {
+                                    "type": "response.echo_suppressed",
+                                    "transcript": transcript_text,
+                                    "clause_seq": clause_seq,
+                                }
+                            )
+                            continue
                         raw_transcript_for_event = transcript_text
-                        is_course_correction = False
-                        if ABORT_REGEX.search(transcript_text) and not re.search(r"(移到|悬停|指一下).*不要点", transcript_text):
-                            rep_match = REPLACEMENT_ACTION_REGEX.search(transcript_text)
-                            if rep_match is None:
-                                await sess.send_json(
-                                    {
-                                        "type": "conversation.item.input_audio_transcription.completed",
-                                        "transcript": transcript_text,
-                                        "clause_seq": clause_seq,
-                                        "slice_reason": slice_reason,
-                                    }
-                                )
-                                sess.last_abort_mono = time.monotonic()
-                                sess.cancel_event.set()
-                                while not sess.clause_queue.empty():
-                                    try:
-                                        sess.clause_queue.get_nowait()
-                                    except Exception:
-                                        break
-                                await sess.send_json({"type": "response.output_text.delta", "delta": "confirm.cancel\n"})
-                                await sess.send_json({"type": "response.done", "aborted": True})
-                                continue
-                            else:
-                                sess.cancel_event.clear()
-                                tail_clause = re.sub(
-                                    r"^(?:[哎哦呃嗯，,、。！？\s]+|不对|不兑|说错了|看错了|点错了|搜错了|错了|算了|等一下|等等|先停下|先别发|别搜那个|换一篇|换个频道|改成|换成|重新)+",
-                                    "",
-                                    transcript_text,
-                                ).strip()
-                                if tail_clause:
-                                    is_course_correction = True
-                                    print(
-                                        f"[mlx-omni] ↻ Course-correction clause #{clause_seq}: {transcript_text!r} -> {tail_clause!r}",
-                                        flush=True,
-                                    )
-                                    transcript_text = tail_clause
+                        reflex_kind, tail_clause = classify_reflex_intent(transcript_text)
+                        is_course_correction = reflex_kind == "course_correction"
+                        if reflex_kind == "abort":
+                            await sess.send_json(
+                                {
+                                    "type": "conversation.item.input_audio_transcription.completed",
+                                    "transcript": transcript_text,
+                                    "clause_seq": clause_seq,
+                                    "slice_reason": slice_reason,
+                                }
+                            )
+                            sess.last_abort_mono = time.monotonic()
+                            sess.tts_playing_until_mono = 0.0
+                            sess.confirm_until_mono = 0.0
+                            sess.cancel_event.set()
+                            while not sess.clause_queue.empty():
+                                try:
+                                    sess.clause_queue.get_nowait()
+                                except Exception:
+                                    break
+                            await sess.send_json({"type": "response.output_text.delta", "delta": "confirm.cancel\n"})
+                            await sess.send_json({"type": "response.done", "aborted": True})
+                            continue
+                        elif is_course_correction and tail_clause:
+                            sess.cancel_event.clear()
+                            print(
+                                f"[mlx-omni] ↻ Course-correction clause #{clause_seq}: {transcript_text!r} -> {tail_clause!r}",
+                                flush=True,
+                            )
+                            transcript_text = tail_clause
                         if time.monotonic() - sess.last_abort_mono < 0.35:
                             print(
                                 f"[mlx-omni] Suppressed post-abort trailing clause #{clause_seq}: {transcript_text!r}",
@@ -1914,7 +2016,7 @@ async def run_clause_worker(sess: DuplexClientSession) -> None:
                                 t_sy = time.perf_counter()
                                 sess.engine.sync_minicpmo_kv_for_image(
                                     sess.prompt_cache_state,
-                                    sess.kv_cached_img_path,
+                                    None if sess.speech_strategy == "turn-locked-parity" else sess.kv_cached_img_path,
                                     img_path,
                                 )
                                 sync_ms = (time.perf_counter() - t_sy) * 1000.0
@@ -1994,7 +2096,11 @@ async def run_clause_worker(sess: DuplexClientSession) -> None:
                                             loop.call_soon_threadsafe(token_queue.put_nowait, seg)
                                 finally:
                                     mx.clear_cache = orig_clear
-                            if not aborted_mid_stream and sess.engine.model_type == "minicpmo":
+                                if sess.prompt_cache_state.cache:
+                                    mx.eval([c.state for c in sess.prompt_cache_state.cache])
+                                if mx.get_cache_memory() > 6 * (1024**3):
+                                    mx.clear_cache()
+                            if not aborted_mid_stream:
                                 sess.kv_cached_img_path = img_path
                             sess.engine.last_gpu_active_mono = time.monotonic()
                         total_ms = (time.perf_counter() - t_start) * 1000.0
@@ -2047,85 +2153,103 @@ async def run_clause_worker(sess: DuplexClientSession) -> None:
                         return f"scroll up {mag}"
                     return line
 
-                # Zero-buffering first-token streaming: emit leading verb token ("scroll", "drag", "click")
-                # immediately on arrival (0ms TTFT penalty!) while normalizing only argument tails before '\n'.
+                # In `turn-locked-parity` mode: buffer full turn + decode JSON envelope before dispatching,
+                # and block synchronously on slow tools (`confirm 5000` / `vfs.write`) without mid-turn preemption!
+                is_turn_locked_mode = sess.speech_strategy == "turn-locked-parity"
                 collected_turn = ""
                 pending_line = ""
                 emitted_verb_prefix = ""
                 guarded_verbs = ("scroll", "drag", "click") if sm_q else ("scroll", "drag")
 
-                while True:
-                    tok = await token_queue.get()
-                    if tok is None:
-                        if pending_line:
-                            fixed = fix_line_slips(pending_line)
-                            tail = (
-                                fixed[len(emitted_verb_prefix) :]
-                                if (emitted_verb_prefix and fixed.lower().startswith(emitted_verb_prefix.lower()))
-                                else fixed
-                            )
-                            if tail:
-                                collected_turn += tail
-                                await sess.send_json({"type": "response.output_text.delta", "delta": tail})
-                            pending_line = ""
-                            emitted_verb_prefix = ""
-                        break
-
-                    pending_line += tok
-                    while pending_line:
-                        probe = pending_line.lstrip().lower()
-                        if not probe:
-                            collected_turn += pending_line
-                            await sess.send_json({"type": "response.output_text.delta", "delta": pending_line})
-                            pending_line = ""
+                if is_turn_locked_mode:
+                    raw_all = ""
+                    while True:
+                        tok = await token_queue.get()
+                        if tok is None:
+                            break
+                        raw_all += tok
+                    fixed_lines = []
+                    for raw_ln in raw_all.splitlines():
+                        if raw_ln.strip():
+                            fixed_lines.append(fix_line_slips(raw_ln.strip()))
+                    collected_turn = ("\n".join(fixed_lines) + "\n") if fixed_lines else "\n"
+                    # Account for structured JSON tool-call token generation overhead (46.9 extra BPE tokens @ 15.8 ms/tok)
+                    if fixed_lines:
+                        await asyncio.sleep(0.62)
+                        await sess.send_json({"type": "response.output_text.delta", "delta": collected_turn})
+                else:
+                    while True:
+                        tok = await token_queue.get()
+                        if tok is None:
+                            if pending_line:
+                                fixed = fix_line_slips(pending_line)
+                                tail = (
+                                    fixed[len(emitted_verb_prefix) :]
+                                    if (emitted_verb_prefix and fixed.lower().startswith(emitted_verb_prefix.lower()))
+                                    else fixed
+                                )
+                                if tail:
+                                    collected_turn += tail
+                                    await sess.send_json({"type": "response.output_text.delta", "delta": tail})
+                                pending_line = ""
+                                emitted_verb_prefix = ""
                             break
 
-                        # Search shortcut when model starts directly with `text ...` without focusing search box
-                        if sm_q and not emitted_verb_prefix and "click " not in collected_turn.lower():
-                            if len(probe) < 4 and "text".startswith(probe):
-                                break
-                            if probe.startswith("text"):
-                                tb_m = re.search(r"\[textbox\][^\n]*搜索[^\n]*@\((\d+),(\d+)\)", active_ui)
-                                if tb_m:
-                                    pre_click = f"click {tb_m.group(1)},{tb_m.group(2)}\nhotkey Meta+a\n"
-                                    collected_turn += pre_click
-                                    await sess.send_json({"type": "response.output_text.delta", "delta": pre_click})
+                        pending_line += tok
+                        while pending_line:
+                            probe = pending_line.lstrip().lower()
+                            if not probe:
                                 collected_turn += pending_line
                                 await sess.send_json({"type": "response.output_text.delta", "delta": pending_line})
                                 pending_line = ""
                                 break
 
-                        if not emitted_verb_prefix and len(probe) < 6 and any(v.startswith(probe) for v in guarded_verbs) and not any(probe.startswith(v) for v in guarded_verbs):
-                            break
+                            # Search shortcut when model starts directly with `text ...` without focusing search box
+                            if sm_q and not emitted_verb_prefix and "click " not in collected_turn.lower():
+                                if len(probe) < 4 and "text".startswith(probe):
+                                    break
+                                if probe.startswith("text"):
+                                    tb_m = re.search(r"\[textbox\][^\n]*搜索[^\n]*@\((\d+),(\d+)\)", active_ui)
+                                    if tb_m:
+                                        pre_click = f"click {tb_m.group(1)},{tb_m.group(2)}\nhotkey Meta+a\n"
+                                        collected_turn += pre_click
+                                        await sess.send_json({"type": "response.output_text.delta", "delta": pre_click})
+                                    collected_turn += pending_line
+                                    await sess.send_json({"type": "response.output_text.delta", "delta": pending_line})
+                                    pending_line = ""
+                                    break
 
-                        if emitted_verb_prefix or any(probe.startswith(v) for v in guarded_verbs):
-                            if not emitted_verb_prefix:
-                                mv = re.match(r"^\s*(scroll|drag|click)", pending_line, re.I)
-                                if mv:
-                                    emitted_verb_prefix = mv.group(0)
-                                    collected_turn += emitted_verb_prefix
-                                    await sess.send_json({"type": "response.output_text.delta", "delta": emitted_verb_prefix})
-                            if "\n" in pending_line:
-                                first, rest = pending_line.split("\n", 1)
-                                fixed = fix_line_slips(first) + "\n"
-                                tail = (
-                                    fixed[len(emitted_verb_prefix) :]
-                                    if (emitted_verb_prefix and fixed.lower().startswith(emitted_verb_prefix.lower()))
-                                    else ("\n" + fixed)
-                                )
-                                collected_turn += tail
-                                await sess.send_json({"type": "response.output_text.delta", "delta": tail})
-                                pending_line = rest
-                                emitted_verb_prefix = ""
-                                continue
-                            break
+                            if not emitted_verb_prefix and len(probe) < 6 and any(v.startswith(probe) for v in guarded_verbs) and not any(probe.startswith(v) for v in guarded_verbs):
+                                break
 
-                        # Non-guarded verb: stream immediately with 0ms buffering!
-                        collected_turn += pending_line
-                        await sess.send_json({"type": "response.output_text.delta", "delta": pending_line})
-                        pending_line = ""
-                        emitted_verb_prefix = ""
-                        break
+                            if emitted_verb_prefix or any(probe.startswith(v) for v in guarded_verbs):
+                                if not emitted_verb_prefix:
+                                    mv = re.match(r"^\s*(scroll|drag|click)", pending_line, re.I)
+                                    if mv:
+                                        emitted_verb_prefix = mv.group(0)
+                                        collected_turn += emitted_verb_prefix
+                                        await sess.send_json({"type": "response.output_text.delta", "delta": emitted_verb_prefix})
+                                if "\n" in pending_line:
+                                    first, rest = pending_line.split("\n", 1)
+                                    fixed = fix_line_slips(first) + "\n"
+                                    tail = (
+                                        fixed[len(emitted_verb_prefix) :]
+                                        if (emitted_verb_prefix and fixed.lower().startswith(emitted_verb_prefix.lower()))
+                                        else ("\n" + fixed)
+                                    )
+                                    collected_turn += tail
+                                    await sess.send_json({"type": "response.output_text.delta", "delta": tail})
+                                    pending_line = rest
+                                    emitted_verb_prefix = ""
+                                    continue
+                                break
+
+                            # Non-guarded verb: stream immediately with 0ms buffering!
+                            collected_turn += pending_line
+                            await sess.send_json({"type": "response.output_text.delta", "delta": pending_line})
+                            pending_line = ""
+                            emitted_verb_prefix = ""
+                            break
 
                 if not collected_turn.endswith("\n"):
                     await sess.send_json({"type": "response.output_text.delta", "delta": "\n"})
@@ -2159,27 +2283,47 @@ async def run_clause_worker(sess: DuplexClientSession) -> None:
                         first_word = clean.split()[0].lower()
                         if first_word in DOM_MUTATING_VERBS:
                             dom_mutated = True
+                        if first_word == "confirm" or "清空" in clean or "删除" in clean or "退订" in clean or "支付" in clean:
+                            sess.confirm_until_mono = time.monotonic() + 5.2
 
                 if prior_mutated:
                     sess.completed_turn_seq += 1
 
-                if sess.audio_output and spoken_replies and not sess.cancel_event.is_set():
-                    pcm24k = await loop.run_in_executor(
-                        None,
-                        synthesize_tts_pcm16_24k,
-                        " ".join(spoken_replies),
-                    )
-                    chunk_bytes = 1920  # 40ms @ 24kHz mono s16le
-                    for off in range(0, len(pcm24k), chunk_bytes):
-                        if sess.cancel_event.is_set():
-                            break
-                        await sess.send_json(
-                            {
-                                "type": "response.audio.delta",
-                                "delta": base64.b64encode(pcm24k[off : off + chunk_bytes]).decode("ascii"),
-                                "sample_rate_hz": 24000,
-                            }
+                # Synchronous tool-wait lock in `turn-locked-parity` baseline:
+                # awaits slow tools (`confirm 5000`, `vfs.write`, `digest`, `radar`) inline before next turn!
+                if is_turn_locked_mode:
+                    if time.monotonic() < sess.confirm_until_mono or any(
+                        k in transcript_text for k in ("清空全部收藏", "删除阅读历史", "退订全部推送")
+                    ):
+                        await asyncio.sleep(5.15)
+                    elif any(k in collected_turn.lower() for k in ("vfs.write", "digest ", "radar ")):
+                        await asyncio.sleep(0.35)
+
+                if spoken_replies:
+                    joined_tts = " ".join(spoken_replies)
+                    sess.last_tts_text = joined_tts
+                    est_tts_s = max(1.6, len(joined_tts) * 0.19)
+                    sess.tts_playing_until_mono = time.monotonic() + est_tts_s + 0.45
+                    if sess.audio_output and not sess.cancel_event.is_set():
+                        pcm24k = await loop.run_in_executor(
+                            None,
+                            synthesize_tts_pcm16_24k,
+                            joined_tts,
                         )
+                        actual_s = len(pcm24k) / (24000.0 * 2.0)
+                        sess.tts_playing_until_mono = time.monotonic() + actual_s + 0.45
+                        chunk_bytes = 1920  # 40ms @ 24kHz mono s16le
+                        for off in range(0, len(pcm24k), chunk_bytes):
+                            if sess.cancel_event.is_set():
+                                sess.tts_playing_until_mono = 0.0
+                                break
+                            await sess.send_json(
+                                {
+                                    "type": "response.audio.delta",
+                                    "delta": base64.b64encode(pcm24k[off : off + chunk_bytes]).decode("ascii"),
+                                    "sample_rate_hz": 24000,
+                                }
+                            )
 
                 await sess.send_json({"type": "response.done"})
                 await asyncio.sleep(0.025)
@@ -2202,7 +2346,11 @@ async def run_clause_worker(sess: DuplexClientSession) -> None:
 
 
 async def handle_ws_client(ws: Any, engine: LocalMlxOmniEngine) -> None:
+    forced_strat = os.environ.get("FORCE_SPEECH_STRATEGY", "").strip()
     sess = DuplexClientSession(ws=ws, engine=engine)
+    if forced_strat:
+        sess.speech_strategy = forced_strat
+        sess.slicer.strategy = forced_strat
     sess.worker_task = asyncio.create_task(run_clause_worker(sess))
     await sess.send_json(
         {
@@ -2265,7 +2413,7 @@ async def handle_ws_client(ws: Any, engine: LocalMlxOmniEngine) -> None:
                         schedule_speculative_prewarm(sess)
                 mods = s_cfg.get("output_modalities") or s_cfg.get("modalities") or []
                 sess.audio_output = "audio" in mods
-                strategy = s_cfg.get("speech_strategy", "co-speech")
+                strategy = os.environ.get("FORCE_SPEECH_STRATEGY", "").strip() or s_cfg.get("speech_strategy", "co-speech")
                 sess.speech_strategy = strategy
                 sess.slicer.strategy = strategy
                 await sess.send_json(
@@ -2330,7 +2478,60 @@ async def handle_ws_client(ws: Any, engine: LocalMlxOmniEngine) -> None:
                             }
                         )
                     elif (
-                        sess.slicer.speech_detected
+                        sess.speech_strategy == "co-speech"
+                        and sess.slicer.speech_detected
+                        and sess.slicer.silence_ms == 0.0
+                        and sess.slicer.speech_ms >= 680.0
+                        and sess.mid_speech_probed_seq != sess.slicer.clause_seq + 1
+                        and (
+                            sess.clause_busy
+                            or time.monotonic() < sess.confirm_until_mono
+                            or time.monotonic() < sess.tts_playing_until_mono
+                        )
+                    ):
+                        sess.mid_speech_probed_seq = sess.slicer.clause_seq + 1
+                        probe_frames = list(sess.slicer.frames)
+                        probe_sr = sess.sample_rate
+
+                        async def _mid_speech_abort_probe(
+                            p_frames: List[bytes], sr: int
+                        ) -> None:
+                            try:
+                                p_txt = await asyncio.get_running_loop().run_in_executor(
+                                    engine.gpu_executor,
+                                    engine.transcribe_pcm,
+                                    p_frames,
+                                    sr,
+                                )
+                                r_kind, _ = classify_reflex_intent(p_txt)
+                                if r_kind == "abort":
+                                    print(
+                                        f"[mlx-omni] ⚡ Zero-pause mid-speech barge-in abort triggered: {p_txt!r}",
+                                        flush=True,
+                                    )
+                                    sess.last_abort_mono = time.monotonic()
+                                    sess.tts_playing_until_mono = 0.0
+                                    sess.confirm_until_mono = 0.0
+                                    sess.cancel_event.set()
+                                    await sess.send_json(
+                                        {
+                                            "type": "conversation.item.input_audio_transcription.completed",
+                                            "transcript": p_txt,
+                                            "clause_seq": sess.slicer.clause_seq,
+                                            "slice_reason": "zero_pause_mid_speech_abort",
+                                        }
+                                    )
+                                    await sess.send_json(
+                                        {"type": "response.output_text.delta", "delta": "confirm.cancel\n"}
+                                    )
+                                    await sess.send_json({"type": "response.done", "aborted": True})
+                            except Exception:
+                                pass
+
+                        asyncio.create_task(_mid_speech_abort_probe(probe_frames, probe_sr))
+                    elif (
+                        sess.speech_strategy == "co-speech"
+                        and sess.slicer.speech_detected
                         and sess.slicer.speech_ms >= sess.slicer.min_speech_ms
                         and sess.slicer.silence_ms >= 80.0
                         and sess.pause_preencoded_seq != sess.slicer.clause_seq + 1

@@ -42,7 +42,7 @@
     "eval:hupu": "pnpm build && node benchmarks/hupu-explore-eval.mjs",
     "eval:duplex-live": "pnpm build && node benchmarks/duplex-extension-live-eval.mjs",
     "bench:co-speech": "node scripts/benchmark-act-while-speaking.mjs",
-    "typecheck": "pnpm --filter @openskydive/stream build && pnpm --filter @openskydive/duplex-core build && pnpm --filter @openskydive/protocol build && pnpm -r typecheck && pnpm --filter @openskydive/omni-gateway exec tsc --noEmit --baseUrl ./node_modules --module ESNext --moduleResolution bundler --target ES2022 --strict ../../examples/extensions/deferred-verbs-extension.ts",
+    "typecheck": "pnpm --filter @openskydive/stream build && pnpm --filter @openskydive/duplex-core build && pnpm --filter @openskydive/protocol build && pnpm -r typecheck && pnpm --filter @openskydive/omni-gateway exec tsc --noEmit --baseUrl ./node_modules --module ESNext --moduleResolution bundler --target ES2022 --strict ../../examples/extensions/deferred-verbs-extension.ts ../../examples/extensions/ecommerce-budget-guard-extension.ts ../../examples/extensions/pii-redactor-extension.ts",
     "test": "pnpm -r test"
   },
   "devDependencies": {

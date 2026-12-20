@@ -1,0 +1,121 @@
+-- Concurrent Interleaving of Barge-In (`epoch++`), Fallible Hot-Reload (`generation++`),
+-- Post-Navigation Coordinate Fencing (`nav_seq++`), and Append-Only Supersede Prefix Preservation.
+from Prim.Native.Nat use suc, ℕ, ◌<◌
+from native.Bool use eqb, ltb
+from native.List use length, take
+from std.Bool use Bool, cond, false, true, ◌&&◌
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Path use ap, refl, ◌≡◌
+from duplex_theory.Epoch use Action
+
+pub data ConcurrentOutcome : Type 0 where
+  Committed : Action → ConcurrentOutcome
+  DroppedStaleEpoch : ConcurrentOutcome
+  DroppedUnloadedGen : ConcurrentOutcome
+  DroppedStaleNav : ConcurrentOutcome
+  DroppedFutureWatermark : ConcurrentOutcome
+
+pub record ConcurrentKernelState : Type 0 where
+  pub epoch : ℕ
+  pub generation : ℕ
+  pub nav_seq : ℕ
+  pub awaiting_frame : Bool
+  pub plugin_env : ℕ
+  pub committed : List Action
+  pub speculative : List Action
+
+-- Concurrent user barge-in (`preempt_steer`)
+abbrev pub c_preempt_steer : ConcurrentKernelState → ConcurrentKernelState
+c_preempt_steer st = record st {
+  epoch = suc st.epoch;
+  speculative = [];
+}
+
+-- Fallible plugin hot-reload (`POST /api/reload`):
+-- Does NOT assume `revert(apply(g)) ≡ g`! Even if an external OS worker cleanup partially fails
+-- (modeled by arbitrary residual `next_env`), `generation` strictly advances so orphaned worker
+-- callbacks from `< generation` are fenced out.
+abbrev pub c_fallible_reload : ConcurrentKernelState → ℕ → ConcurrentKernelState
+c_fallible_reload st next_env = record st {
+  generation = suc st.generation;
+  plugin_env = next_env;
+}
+
+-- Settle post-navigation viewport frame
+abbrev pub c_settle_frame : ConcurrentKernelState → ConcurrentKernelState
+c_settle_frame st = record st {
+  awaiting_frame = false;
+}
+
+-- Unified concurrent receipt / action admission gate over `(ev_ep, ev_gen, req_coords, trig_nav)`
+abbrev pub c_admit_event :
+    ConcurrentKernelState → ℕ → ℕ → Bool → Bool → Action
+    → ConcurrentOutcome × ConcurrentKernelState
+c_admit_event st ev_ep ev_gen req_coords trig_nav act =
+    cond (ltb ev_ep st.epoch)
+      (DroppedStaleEpoch, st)
+      (cond (ltb ev_gen st.generation)
+        (DroppedUnloadedGen, st)
+        (cond (eqb ev_ep st.epoch && eqb ev_gen st.generation)
+          (cond (req_coords && st.awaiting_frame)
+            (DroppedStaleNav, st)
+            (Committed act,
+              record st {
+                nav_seq = cond trig_nav (suc st.nav_seq) st.nav_seq;
+                awaiting_frame = cond trig_nav true st.awaiting_frame;
+                committed = st.committed ++ [ act ];
+                speculative = [];
+              }))
+          (DroppedFutureWatermark, st)))
+
+-- Theorem 18 (Steer–Reload Commutativity): Concurrent user barge-in (`epoch++`) and fallible
+-- hot-reload (`generation++`) commute identically without order-dependent state divergence.
+pub steer_reload_commute :
+    (st : ConcurrentKernelState) (next_env : ℕ)
+    → c_preempt_steer (c_fallible_reload st next_env)
+      ≡ c_fallible_reload (c_preempt_steer st) next_env
+steer_reload_commute st next_env = refl
+
+-- Theorem 19 (Orphaned-Worker Isolation Without Lawful Teardown): Even when an unloaded plugin's
+-- external teardown fails (`next_env` arbitrary), any late callback/receipt from `ev_gen < generation`
+-- (at current or newer epoch) is deterministically rejected as `DroppedUnloadedGen` or `DroppedStaleEpoch`,
+-- never mutating `committed`.
+pub orphaned_worker_isolated :
+    (st : ConcurrentKernelState) (ev_gen : ℕ) (req_c trig_n : Bool) (act : Action)
+    → ev_gen < st.generation
+    → (c_admit_event st st.epoch ev_gen req_c trig_n act) ≡ (DroppedUnloadedGen, st)
+orphaned_worker_isolated st ev_gen req_c trig_n act h = grind_qf
+
+-- Theorem 20 (Interleaved Reload + Barge-In Race Safety): If a slow tool or plugin RPC is spawned
+-- at `(st.epoch, st.generation)` and races with BOTH a hot-reload AND a user barge-in in either order,
+-- its late receipt cannot commit to `committed`.
+pub race_reload_and_steer_safe :
+    (st : ConcurrentKernelState) (next_env : ℕ) (req_c trig_n : Bool) (act : Action)
+    → (c_admit_event (c_preempt_steer (c_fallible_reload st next_env)) st.epoch st.generation req_c trig_n act).0
+      ≡ DroppedStaleEpoch
+      × (c_admit_event (c_fallible_reload (c_preempt_steer st) next_env) st.epoch st.generation req_c trig_n act).0
+        ≡ DroppedStaleEpoch
+race_reload_and_steer_safe st next_env req_c trig_n act = grind_qf
+
+-- Theorem 21 (Post-Navigation Stale-Coordinate Fence & Non-Coordinate Bypass):
+-- After a navigating fast action commits (`trig_nav = true`), any trailing coordinate-bearing
+-- action (`req_coords = true`) in the same pre-frame burst is blocked (`DroppedStaleNav`),
+-- whereas non-coordinate actions (`req_coords = false`) and post-`c_settle_frame` actions commit!
+pub post_nav_coord_fence_exact :
+    (st : ConcurrentKernelState) (nav_act follow_coord follow_key : Action)
+    → st.awaiting_frame ≡ false
+    → let st1 = (c_admit_event st st.epoch st.generation true true nav_act).1 in
+      (c_admit_event st1 st1.epoch st1.generation true false follow_coord) ≡ (DroppedStaleNav, st1)
+      × (c_admit_event st1 st1.epoch st1.generation false false follow_key).0 ≡ Committed follow_key
+      × (c_admit_event (c_settle_frame st1) st1.epoch st1.generation true false follow_coord).0 ≡ Committed follow_coord
+post_nav_coord_fence_exact st nav_act follow_coord follow_key h = grind_qf
+
+-- Theorem 22 (Append-Only Course-Correction Preserves Cached KV Prefix):
+-- Recording a mid-stream negation via append-only `[supersede_marker, replacement_turn]` plus a
+-- new `frame_tail` leaves all `|prior_clean|` cached prefix tokens 100% invariant (zero KV rollback).
+pub supersede_append_preserves_kv_prefix :
+    (prior_clean supersede_and_new frame_tail : List ℕ)
+    → take (length prior_clean) ((prior_clean ++ supersede_and_new) ++ frame_tail) ≡ prior_clean
+supersede_append_preserves_kv_prefix [] supersede_and_new frame_tail = refl
+supersede_append_preserves_kv_prefix (x ∷ xs) supersede_and_new frame_tail =
+    ap (λ r. x ∷ r) (supersede_append_preserves_kv_prefix xs supersede_and_new frame_tail)

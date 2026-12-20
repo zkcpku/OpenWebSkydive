@@ -5,6 +5,7 @@ import {
   CoSpeechClauseDetector,
   ContextWindowLedger,
   DisplayFrameFence,
+  DuplexAgent,
   HostSessionCoordinator,
   MAX_APPLICATION_CONTEXT_BYTES,
   SKYDIVE_DSL_EBNF_GRAMMAR,
@@ -15,11 +16,13 @@ import {
   buildSessionApplicationContext,
   buildSkydiveBrowserSystemPrompt,
   checkForbiddenTarget,
+  classifyReflexIntent,
   computeFastFrameFingerprint,
   computePointerMoveDurationMs,
   diffPrunedAXTree,
   formatPromptMetadata,
   isSemanticAbortUtterance,
+  isTtsAcousticEcho,
   parseDslLine,
   pruneAXTree9Steps,
   type RawAXNode,
@@ -706,6 +709,57 @@ test("design.md §3 & §4: 32 KiB context ceiling, bootstrap elapsedCreditMs, VF
 
   host.dispose();
 });
+
+test("Concurrency.antt parity: appendSupersedeMarker, admitConcurrentEvent, stepActionCoordinateFence, classifyReflexIntent, and isTtsAcousticEcho", async () => {
+  // 1. Append-only supersede preserves prior activeEntries prefix verbatim (KV prefix invariance)
+  const ledger = new ContextWindowLedger();
+  const e1 = ledger.appendText("user_text", "打开娱乐频道", 1);
+  const e2 = ledger.appendText("assistant_dsl", "click 600,33\n", 1);
+  const sup = ledger.appendSupersedeMarker(2, "打开科技频道");
+  assert.equal(ledger.getActiveEntries()[0]?.cursor, e1.cursor);
+  assert.equal(ledger.getActiveEntries()[1]?.cursor, e2.cursor);
+  assert.equal(sup.marker.role, "supersede_marker");
+  assert.equal(sup.replacement?.content, "打开科技频道");
+
+  // 2. Concurrent `(epoch, generation)` admission gate
+  const agent = new DuplexAgent();
+  assert.equal(agent.kernel.admitConcurrentEvent(agent.epoch, agent.generation), "accepted");
+  const oldEpoch = agent.epoch;
+  const oldGen = agent.generation;
+  await agent.reloadExtensionsAsync([]);
+  assert.equal(agent.kernel.admitConcurrentEvent(agent.epoch, oldGen), "unloaded_generation");
+  agent.steer("停下");
+  assert.equal(agent.kernel.admitConcurrentEvent(oldEpoch, agent.generation), "stale_epoch");
+  assert.equal(agent.kernel.admitConcurrentEvent(agent.epoch, agent.generation), "accepted");
+
+  // 3. Post-navigation stale-coordinate fence (`navSeq` + non-coordinate bypass)
+  const fence = new DisplayFrameFence();
+  const rNav = fence.stepActionCoordinateFence("click 315,33");
+  assert.equal(rNav.allowed, true);
+  assert.equal(fence.navSeq, 1);
+  const rStale = fence.stepActionCoordinateFence("click 144,177");
+  assert.equal(rStale.allowed, false);
+  assert.equal(rStale.code, "stale_post_nav_coords");
+  assert.equal(fence.stepActionCoordinateFence("press Escape").allowed, true);
+  fence.observeFrame(3000, 2);
+  assert.equal(fence.stepActionCoordinateFence("click 144,177").allowed, true);
+
+  // 4. Reflex classifier (`0%` FPR on conversational negation + self-repair extraction) & `say` echo guard
+  assert.equal(classifyReflexIntent("不，我觉得这篇写得挺好的，点个赞吧。").kind, "normal");
+  assert.equal(classifyReflexIntent("点开那篇关于取消限购政策的新闻。").kind, "normal");
+  assert.equal(classifyReflexIntent("把鼠标移到第二条新闻上悬停，不要点开。").kind, "normal");
+  assert.equal(isSemanticAbortUtterance("不，我觉得这篇写得挺好的，点个赞吧。"), false);
+  assert.equal(classifyReflexIntent("停一下，取消！").kind, "abort");
+  assert.equal(classifyReflexIntent("算了，别点了！").kind, "abort");
+  assert.deepEqual(classifyReflexIntent("不对，说错了，改成打开科技频道。"), {
+    kind: "course_correction",
+    replacementClause: "打开科技频道",
+  });
+  const ttsRef = "当前页面头条是年度十大科学突破揭晓，涵盖高温超导与量子纠错进展。";
+  assert.equal(isTtsAcousticEcho("年度十大科学突破揭晓", ttsRef, 1000, 4000), true);
+  assert.equal(isTtsAcousticEcho("停一下，取消！", ttsRef, 1000, 4000), false);
+});
+
 
 
 

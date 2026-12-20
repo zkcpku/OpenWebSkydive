@@ -710,6 +710,8 @@ fn process_upstream_json(
                     if is_cc {
                         let old_ep = st.fence.epoch;
                         let new_ep = st.fence.advance_turn_epoch();
+                        st.context
+                            .append_supersede_marker(new_ep, transcript.trim());
                         st.record_span(
                             "course_correction",
                             "epoch",
@@ -740,6 +742,7 @@ fn process_upstream_json(
                             }
                         }
                     } else {
+                        st.fence.clear_nav_fence();
                         st.context.append_clean_turn(format!("user: {}", transcript.trim()));
                         st.turn_started_at = Some(Instant::now());
                         st.first_token_at = None;
@@ -903,7 +906,12 @@ fn dispatch_parsed_events(
                             st.context.write_vfs(vpath, vcontent, true);
                         }
                         for line in lines {
-                            match st.fence.step_motor(epoch, &line) {
+                            let (req_coords, trig_nav) =
+                                classify_line_nav_and_coords(&line, &grounding);
+                            match st
+                                .fence
+                                .step_motor_fenced(epoch, &line, req_coords, trig_nav)
+                            {
                                 MotorDecision::Accepted(committed_line) => {
                                     let is_slow_async = committed_line.starts_with("vfs.write ")
                                         || committed_line.starts_with("confirm ")
@@ -955,6 +963,17 @@ fn dispatch_parsed_events(
                                         .to_string(),
                                     );
                                 }
+                                MotorDecision::DroppedStaleNav { nav_seq } => {
+                                    let drop_ts_us = st.now_us();
+                                    st.record_span(
+                                        "stale_nav_coord_drop",
+                                        "motor",
+                                        4,
+                                        drop_ts_us,
+                                        12,
+                                        json!({"line": line, "nav_seq": nav_seq}),
+                                    );
+                                }
                                 MotorDecision::DroppedStale { .. }
                                 | MotorDecision::DroppedFuture { .. } => {
                                     let drop_ts_us = st.now_us();
@@ -978,20 +997,134 @@ fn dispatch_parsed_events(
     outbound
 }
 
+fn classify_line_nav_and_coords(line: &str, ui_grounding: &str) -> (bool, bool) {
+    let trimmed = line.trim();
+    let verb = trimmed
+        .split_whitespace()
+        .next()
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    let requires_fresh_coords = matches!(
+        verb.as_str(),
+        "click"
+            | "double_click"
+            | "move"
+            | "hover"
+            | "drag"
+            | "box"
+            | "platter"
+            | "bg"
+            | "circle"
+            | "line"
+            | "label"
+            | "select"
+    );
+    let triggers_nav = match verb.as_str() {
+        "back" | "goto" => true,
+        "press" => trimmed.to_ascii_lowercase().ends_with(" enter"),
+        "click" => {
+            // Focusing a `[textbox]` / `[combobox]` or toggling an in-page `[button]` does NOT navigate;
+            // clicking a `[nav]` channel or `[link` article navigates and fences trailing stale coords!
+            let rest = trimmed[verb.len()..].trim();
+            let coords_opt: Option<(i32, i32)> = rest.split_once(',').and_then(|(sx, sy)| {
+                let x = sx.trim().parse::<i32>().ok()?;
+                let y = sy
+                    .split_whitespace()
+                    .next()
+                    .unwrap_or("")
+                    .trim()
+                    .parse::<i32>()
+                    .ok()?;
+                Some((x, y))
+            });
+            if let Some((cx, cy)) = coords_opt {
+                ui_grounding.lines().any(|gl| {
+                    let s = gl.trim();
+                    if !(s.starts_with("[nav]") || s.starts_with("[link")) {
+                        return false;
+                    }
+                    if let Some(at_idx) = s.find("@(") {
+                        let tail = &s[at_idx + 2..];
+                        if let Some(end_idx) = tail.find(')') {
+                            if let Some((gx_s, gy_s)) = tail[..end_idx].split_once(',') {
+                                if let (Ok(gx), Ok(gy)) =
+                                    (gx_s.trim().parse::<i32>(), gy_s.trim().parse::<i32>())
+                                {
+                                    return (gx - cx).abs() <= 24 && (gy - cy).abs() <= 18;
+                                }
+                            }
+                        }
+                    }
+                    false
+                })
+            } else {
+                false
+            }
+        }
+        _ => false,
+    };
+    (requires_fresh_coords, triggers_nav)
+}
+
 fn is_pure_abort_transcript(txt: &str) -> bool {
-    let has_abort = [
-        "停一下", "停下", "先停", "等一下", "别点", "不要点", "千万别", "取消", "算了", "stop", "cancel", "abort",
+    let clean: String = txt
+        .chars()
+        .filter(|c| !c.is_whitespace() && !"，,。！!？?；;、…—-\"'".contains(*c))
+        .collect::<String>()
+        .to_ascii_lowercase();
+    if clean.is_empty() {
+        return false;
+    }
+    // Reject conversational opinion / non-abort statements (e.g. "不我觉得这篇挺好的", "这篇取消限购的新闻")
+    if [
+        "我觉得",
+        "挺好",
+        "有意思",
+        "不错",
+        "不用擦",
+        "不算",
+        "取消政策",
+        "取消限购",
+        "关于取消",
     ]
     .iter()
-    .any(|k| txt.to_ascii_lowercase().contains(k));
+    .any(|p| clean.contains(p))
+    {
+        return false;
+    }
+    let has_abort = [
+        "停一下",
+        "听一下取消",
+        "停下",
+        "先停",
+        "快停",
+        "等一下取消",
+        "等等取消",
+        "别删",
+        "别清",
+        "别退订",
+        "不要删",
+        "不要清",
+        "千万别",
+        "取消操作",
+        "取消删除",
+        "stop",
+        "cancel",
+        "abort",
+    ]
+    .iter()
+    .any(|k| clean.contains(k))
+        || clean == "取消"
+        || clean == "算了别点了"
+        || clean == "等一下别点";
     if !has_abort {
         return false;
     }
     let has_replacement = [
-        "改成", "换成", "重新", "擦掉", "清除", "退回", "返回", "切到", "切换", "点开", "打开", "点击", "搜索", "搜一下", "框出", "圈出", "高亮", "标黄", "画一", "摘录", "收录", "移到", "悬停", "指一下", "输入",
+        "改成", "换成", "重新", "擦掉", "清除", "退回", "返回", "切到", "切换", "点开", "打开", "点击", "搜索", "搜一下", "框出", "圈出", "高亮", "标黄", "画一", "摘录", "收录", "移到", "悬停", "指一下", "输入", "往下", "往上",
     ]
     .iter()
-    .any(|k| txt.contains(k));
+    .any(|k| clean.contains(k));
     !has_replacement
 }
 

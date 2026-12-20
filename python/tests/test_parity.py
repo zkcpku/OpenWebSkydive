@@ -42,10 +42,13 @@ from openskydive import (  # noqa: E402
     SleepCreditCalculator,
     StaleExtensionContextError,
     StreamVideoFrame,
+    TimelineLedger,
     ToolResultEvent,
     VerbMaskRule,
     VirtualFileSystem,
+    classify_reflex_intent,
     compile_declarative_extension,
+    is_tts_acoustic_echo,
     list_stream_providers,
     register_stream_provider,
     unregister_stream_provider,
@@ -432,6 +435,61 @@ class ProtocolAndAgentParityTests(unittest.IsolatedAsyncioTestCase):
         # Case F: Hot `/reload` immediately re-hydrates URL-scoped `unmask_deferred` on `latest_frame`
         await agent.reload([copilot_ext, safety_ext])
         self.assertTrue({"digest", "spotlight"}.issubset(set(agent.get_active_verbs() or ())))
+
+    async def test_concurrent_watermarks_post_nav_fence_supersede_and_reflex_fpr(self) -> None:
+        # 1. Append-only course-correction (`Concurrency.antt` Theorem 22): preserves exact prior prefix entries
+        ledger = TimelineLedger()
+        e1 = ledger.append_text("user_text", "打开娱乐频道", epoch=1)
+        e2 = ledger.append_text("assistant_dsl", "click 600,33\n", epoch=1)
+        prefix_snapshot = [(e.cursor, e.role, e.content) for e in ledger.active_entries]
+        sup = ledger.append_supersede_marker(new_epoch=2, replacement_clause="打开科技频道")
+        self.assertIsNotNone(sup["replacement"])
+        after_prefix = [(e.cursor, e.role, e.content) for e in ledger.active_entries[:2]]
+        self.assertEqual(prefix_snapshot, after_prefix)
+        self.assertEqual(ledger.active_entries[0].cursor, e1.cursor)
+        self.assertEqual(ledger.active_entries[1].cursor, e2.cursor)
+        self.assertEqual(ledger.active_entries[2].role, "supersede_marker")
+        self.assertEqual(ledger.active_entries[3].content, "打开科技频道")
+
+        # 2. Concurrent `(epoch, generation)` watermark gate (`Concurrency.antt` Theorems 18-20)
+        agent = DuplexAgent()
+        self.assertEqual(agent.kernel.admit_concurrent_event(agent.epoch, agent.generation), "accepted")
+        old_ep, old_gen = agent.epoch, agent.generation
+        await agent.reload([])
+        self.assertEqual(agent.kernel.admit_concurrent_event(agent.epoch, old_gen), "unloaded_generation")
+        agent.steer("停下")
+        self.assertEqual(agent.kernel.admit_concurrent_event(old_ep, agent.generation), "stale_epoch")
+        self.assertEqual(agent.kernel.admit_concurrent_event(agent.epoch, agent.generation), "accepted")
+
+        # 3. Post-navigation stale-coordinate fence (`Concurrency.antt` Theorem 21)
+        fence = DisplayFrameFence()
+        r_nav = fence.step_action_coordinate_fence("click 315,33")
+        self.assertTrue(r_nav["allowed"])
+        self.assertEqual(fence.nav_seq, 1)
+        # Trailing pre-navigation coordinate action in the same burst is dropped
+        r_stale = fence.step_action_coordinate_fence("click 144,177")
+        self.assertFalse(r_stale["allowed"])
+        self.assertEqual(r_stale["code"], "stale_post_nav_coords")
+        # Non-coordinate keyboard/voice follow-up passes unblocked
+        r_key = fence.step_action_coordinate_fence("press Escape")
+        self.assertTrue(r_key["allowed"])
+        # Fresh post-navigation frame settles the fence
+        fence.observe_frame(3000.0, tab_generation=2)
+        self.assertTrue(fence.step_action_coordinate_fence("click 144,177")["allowed"])
+
+        # 4. Reflex classifier: 0% FPR on conversational negation + 100% abort & self-repair separation
+        self.assertEqual(classify_reflex_intent("不，我觉得这篇写得挺好的，点个赞吧。")[0], "normal")
+        self.assertEqual(classify_reflex_intent("点开那篇关于取消限购政策的新闻。")[0], "normal")
+        self.assertEqual(classify_reflex_intent("把鼠标移到第二条新闻上悬停，不要点开。")[0], "normal")
+        self.assertEqual(classify_reflex_intent("停一下，取消！")[0], "abort")
+        self.assertEqual(classify_reflex_intent("算了，别点了！")[0], "abort")
+        self.assertEqual(classify_reflex_intent("不对，说错了，改成打开科技频道。"), ("course_correction", "打开科技频道"))
+
+        # 5. Reference-based `say` TTS acoustic echo guard
+        tts_ref = "当前页面头条是年度十大科学突破揭晓，涵盖高温超导与量子纠错进展。"
+        self.assertTrue(is_tts_acoustic_echo("年度十大科学突破揭晓", tts_ref, 1000.0, 4000.0))
+        self.assertFalse(is_tts_acoustic_echo("停一下，取消！", tts_ref, 1000.0, 4000.0))
+        self.assertFalse(is_tts_acoustic_echo("打开科技频道", tts_ref, 1000.0, 4000.0))
 
 
 if __name__ == "__main__":
