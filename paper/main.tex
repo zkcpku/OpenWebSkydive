@@ -678,7 +678,7 @@ Table~\ref{tab:stream20-breakdown} reports the complete real-machine metrics acr
 
 Figures~\ref{fig:flame-s1} through~\ref{fig:flame-s4} plot the complete $0$--$64\text{ s}$ panoramic five-lane flame-chart timelines captured on our Apple Mac mini (M4 Pro, $64\text{ GB}$) for all $20$ continuous spoken episodes (\texttt{S01}--\texttt{S20}, $100$ checkpoints).
 Each horizontal lane tracks one concurrent stage of the full-duplex harness:
-\ding{182}~\textbf{Sensory}: incoming $16\text{ kHz}$ PCM16 spoken Mandarin clauses (dark slate for chained commands, blue for mid-stream negations and self-repairs, red for emergency barge-in aborts, light slate for backchannel fillers), CTC ASR completions, and viewport frame updates;
+\ding{182}~\textbf{Sensory}: incoming $16\text{ kHz}$ PCM16 spoken Mandarin clauses annotated directly with each utterance's English translation above the bar (dark slate for chained commands, blue for mid-stream negations and self-repairs, red for emergency barge-in aborts, light slate for backchannel fillers), CTC ASR completions, and viewport frame updates;
 \ding{183}~\textbf{Model}: local \texttt{Qwen3-VL-4B} Metal TTFT prefill (deep violet for warm co-speech prefix-KV hits at $\sim 229\text{ ms}$, coral for initial cold ViT prefills) followed by streaming token decode;
 \ding{184}~\textbf{Valve}: microsecond-scale guard evaluation, destructive-click rewrite, course-correction tagging, and mid-stream LIFO \texttt{/api/reload} (\texttt{S19});
 \ding{185}~\textbf{Fast Tool}: sub-millisecond inline CDP actuation and Shadow DOM visual overlays; and
