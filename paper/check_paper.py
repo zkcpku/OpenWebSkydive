@@ -43,6 +43,14 @@ BANNED_JARGON = [
     r"S-CoSpeak",
     r"D-SlowAsync",
     r"\bhupu\b",
+    r"rattle-duplex-gateway",
+    r"packages/\*",
+    r"python/openskydive",
+    r"/rain/a",
+    r"Mac16,11",
+    r"25E246",
+    r"03-qqnews-topic-radar",
+    r"04-readonly-audit-scope",
 ]
 
 CONTRACTIONS = [
@@ -143,6 +151,9 @@ def main():
     missing_in_bib = cited_keys - set(bib_keys)
     if missing_in_bib:
         issues.append(f"[Bib] Cited keys missing from references.bib: {sorted(missing_in_bib)}")
+    uncited_in_bib = set(bib_keys) - cited_keys
+    if uncited_in_bib:
+        issues.append(f"[Bib] Uncited keys in references.bib: {sorted(uncited_in_bib)}")
 
     # 11. Required figures check
     req_figs = [

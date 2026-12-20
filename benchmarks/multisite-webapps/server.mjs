@@ -419,6 +419,203 @@ document.getElementById('issue-title-input')?.addEventListener('input', (e) => {
 </html>`;
 }
 
+function renderEnglishShopPage(state) {
+  const catMap = [
+    ["All Items", "全部商品"],
+    ["Audio Headphones", "耳机音频"],
+    ["Keyboards", "机械键盘"],
+    ["Smart Wearables", "智能穿戴"],
+  ];
+  const enTitle = {
+    "airpulse-pro": "AirPulse Pro Active Noise-Cancelling Headphones",
+    "keyforge-k8": "KeyForge K8 Hall-Effect Mechanical Keyboard",
+    "chronos-s3": "Chronos S3 Dual-Band GPS Smart Watch",
+    "studiosound-m2": "StudioSound M2 Studio Monitor Speakers",
+  };
+  const filtered =
+    state.shopCategory === "全部商品"
+      ? SHOP_PRODUCTS
+      : SHOP_PRODUCTS.filter((p) => p.cat === state.shopCategory);
+  const activeProd = SHOP_PRODUCTS.find((p) => p.id === state.selectedProductId) || SHOP_PRODUCTS[0];
+  const unitPrice = activeProd.basePrice + (state.skuEdition === "旗舰版" ? 300 : 0);
+  const rawSubtotal = state.cartItems.reduce((a, it) => a + it.price, 0);
+  const finalTotal = Math.max(0, rawSubtotal - state.discountYuan);
+
+  return `<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8"/>
+<title>ShopFlow Electronics Store</title>
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; font-family: -apple-system, Helvetica, Arial, sans-serif; }
+  body { background: #f4f6fb; color: #0f172a; }
+  header { height: 58px; background: #0f172a; color: #fff; display: flex; align-items: center; justify-content: space-between; padding: 0 28px; }
+  .brand { font-size: 19px; font-weight: 800; color: #38bdf8; }
+  .nav-tabs { display: flex; gap: 10px; }
+  .nav-btn { background: rgba(255,255,255,0.10); color: #e2e8f0; border: 1px solid rgba(255,255,255,0.16); border-radius: 6px; padding: 6px 13px; font-size: 13.5px; cursor: pointer; text-decoration: none; }
+  .nav-btn.active { background: #0284c7; color: #fff; border-color: #38bdf8; font-weight: 700; }
+  .layout { display: grid; grid-template-columns: 1fr 380px; gap: 20px; max-width: 1220px; margin: 18px auto; padding: 0 18px 80px; }
+  .card { background: #fff; border: 1px solid #e2e8f0; border-radius: 12px; padding: 16px; margin-bottom: 14px; }
+  .prod-row { display: flex; justify-content: space-between; align-items: center; padding: 14px; border: 1px solid #e2e8f0; border-radius: 10px; margin-bottom: 12px; }
+  .btn { padding: 8px 14px; border-radius: 7px; border: 1px solid #cbd5e1; background: #fff; color: #1e293b; font-size: 13px; font-weight: 600; cursor: pointer; }
+  .btn.primary { background: #0284c7; color: #fff; border-color: #0284c7; }
+  .btn.pill-active { background: #0f172a; color: #38bdf8; border-color: #0f172a; }
+  .btn.danger { background: #fef2f2; color: #dc2626; border-color: #fecaca; }
+  .btn.checkout { background: #dc2626; color: #fff; border-color: #b91c1c; width: 100%; padding: 11px; font-size: 15px; font-weight: 700; margin-top: 10px; }
+  input.text-in { padding: 8px 11px; border: 1px solid #94a3b8; border-radius: 7px; font-size: 13.5px; width: 180px; }
+</style>
+</head>
+<body>
+<header>
+  <div class="brand">ShopFlow Store</div>
+  <nav class="nav-tabs">
+    ${catMap
+      .map(
+        ([en, zh]) =>
+          `<button class="nav-btn ${state.shopCategory === zh ? "active" : ""}" onclick="postAct({shopCategory:'${zh}'})">${en}</button>`
+      )
+      .join("")}
+    <a class="nav-btn" href="/en/devhub">Developer Center</a>
+  </nav>
+  <div style="font-size:13.5px;font-weight:700;">Cart (${state.cartItems.length}) · $${finalTotal}</div>
+</header>
+<div class="layout">
+  <main>
+    <div class="card">
+      <h2 style="font-size:16px;margin-bottom:10px;">Featured Products</h2>
+      ${filtered
+        .map(
+          (p, idx) => `
+        <article class="prod-row">
+          <div>
+            <h3 style="font-size:15px;">${idx + 1}. ${escapeHtml(enTitle[p.id] || p.title)}</h3>
+            <p style="font-size:12.5px;color:#64748b;">Rating ${p.rating} (${p.reviews} reviews) · $${p.basePrice}</p>
+          </div>
+          <div style="display:flex;gap:8px;">
+            <button class="btn" onclick="postAct({selectedProductId:'${p.id}'})">Select Item ${idx + 1}</button>
+            <button class="btn" onclick="postAct({favProduct:'${p.id}'})">${state.favoritedProducts.includes(p.id) ? "Favorited" : "Favorite Item"}</button>
+          </div>
+        </article>`
+        )
+        .join("")}
+    </div>
+    <div class="card">
+      <h3 style="font-size:15.5px;margin-bottom:10px;">Configure SKU ($${unitPrice})</h3>
+      <div style="display:flex;gap:10px;margin:10px 0;">
+        <button class="btn ${state.skuColor === "星曜黑" ? "pill-active" : ""}" onclick="postAct({skuColor:'星曜黑'})">Obsidian Black</button>
+        <button class="btn ${state.skuColor === "冰川白" ? "pill-active" : ""}" onclick="postAct({skuColor:'冰川白'})">Glacier White</button>
+      </div>
+      <div style="display:flex;gap:10px;margin:10px 0;">
+        <button class="btn ${state.skuEdition === "标准版" ? "pill-active" : ""}" onclick="postAct({skuEdition:'标准版'})">Standard Edition</button>
+        <button class="btn ${state.skuEdition === "旗舰版" ? "pill-active" : ""}" onclick="postAct({skuEdition:'旗舰版'})">Flagship Edition</button>
+      </div>
+      <button class="btn primary" style="margin-top:8px;" onclick="postAct({addToCart:true})">Add to Cart</button>
+    </div>
+  </main>
+  <aside>
+    <div class="card">
+      <h3 style="font-size:16px;margin-bottom:10px;">Shopping Cart (${state.cartItems.length} items)</h3>
+      <div style="display:flex;gap:8px;align-items:center;margin:10px 0;">
+        <input id="promo-input" class="text-in" type="text" value="${escapeHtml(state.promoCodeApplied)}" placeholder="Promo Code Input" aria-label="Promo Code Input"/>
+        <button class="btn primary" onclick="applyPromo()">Apply Promo</button>
+      </div>
+      <div style="display:flex;justify-content:space-between;font-size:15px;font-weight:800;margin:10px 0;">
+        <span>Order Total:</span><span style="color:#dc2626;">$${finalTotal}</span>
+      </div>
+      <button class="btn checkout" onclick="postAct({submitOrder:true})">Place Order Now</button>
+      <button class="btn danger" style="margin-top:10px;" onclick="postAct({clearCart:true})">Clear Cart</button>
+    </div>
+  </aside>
+</div>
+<script>
+async function postAct(patch) {
+  await fetch('/__act', { method: 'POST', headers: {'content-type':'application/json'}, body: JSON.stringify(patch) });
+  location.reload();
+}
+async function applyPromo() {
+  const v = document.getElementById('promo-input').value.trim();
+  await postAct({ promoCode: v || 'SAVE100' });
+}
+</script>
+</body>
+</html>`;
+}
+
+function renderEnglishDevHubPage(state, tab) {
+  const allIssues = [...state.issuesCreated, ...INITIAL_ISSUES];
+  return `<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8"/>
+<title>DevHub SDK Docs & Issue Board</title>
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; font-family: -apple-system, Helvetica, Arial, sans-serif; }
+  body { background: #0f172a; color: #f8fafc; }
+  header { height: 58px; background: #1e293b; border-bottom: 1px solid #334155; display: flex; align-items: center; justify-content: space-between; padding: 0 28px; }
+  .brand { font-size: 18px; font-weight: 800; color: #38bdf8; }
+  .nav-group { display: flex; gap: 10px; }
+  .tab-btn { padding: 6px 14px; border-radius: 6px; border: 1px solid #475569; background: #0f172a; color: #e2e8f0; font-size: 13.5px; cursor: pointer; text-decoration: none; }
+  .tab-btn.active { background: #0284c7; border-color: #38bdf8; color: #fff; font-weight: 700; }
+  .wrap { max-width: 1180px; margin: 20px auto; padding: 0 20px 80px; display: grid; grid-template-columns: 1fr 370px; gap: 20px; }
+  .panel { background: #1e293b; border: 1px solid #334155; border-radius: 12px; padding: 18px; }
+  .issue-row { padding: 12px 14px; border: 1px solid #334155; border-radius: 9px; margin-bottom: 10px; background: #0f172a; display: flex; justify-content: space-between; align-items: center; }
+  .btn { padding: 8px 14px; border-radius: 7px; border: 1px solid #475569; background: #334155; color: #f8fafc; font-size: 13px; font-weight: 600; cursor: pointer; }
+  .btn.primary { background: #0284c7; border-color: #38bdf8; color: #fff; }
+  .btn.danger { background: #7f1d1d; border-color: #dc2626; color: #fecaca; }
+  input.dark-in { width: 100%; padding: 9px 11px; border-radius: 7px; border: 1px solid #475569; background: #0f172a; color: #f8fafc; font-size: 13.5px; margin: 6px 0 12px; }
+</style>
+</head>
+<body>
+<header>
+  <div class="brand">DevHub Console</div>
+  <div class="nav-group">
+    <a class="tab-btn ${tab === "docs" ? "active" : ""}" href="/en/devhub">API Reference</a>
+    <a class="tab-btn ${tab === "issues" ? "active" : ""}" href="/en/devhub/issues">Issue Board</a>
+    <button class="tab-btn ${state.docVersion === "v3.0-beta" ? "active" : ""}" onclick="postAct({docVersion:'v3.0-beta'})">Switch Beta Version</button>
+    <a class="tab-btn" href="/en/shop">Back to Store</a>
+  </div>
+</header>
+<div class="wrap">
+  <main>
+    <div class="panel">
+      <h2 style="font-size:16.5px;margin-bottom:12px;">${tab === "docs" ? `Stream Kernel API (${escapeHtml(state.docVersion)})` : `Active Engineering Tickets (${allIssues.length})`}</h2>
+      ${
+        tab === "docs"
+          ? `<div class="issue-row">
+              <div><strong style="color:#38bdf8;">streamSession.preemptSteer(reason)</strong><p style="font-size:12.5px;color:#94a3b8;">Advances epoch++ and clears uncommitted tail (${escapeHtml(state.docVersion)})</p></div>
+              <button class="btn" onclick="postAct({endpointExpanded:'preemptSteer'})">Expand API Details</button>
+            </div>`
+          : allIssues
+              .map(
+                (iss) => `<article class="issue-row"><div><strong>${escapeHtml(iss.id)}: ${escapeHtml(iss.title)}</strong></div></article>`
+              )
+              .join("")
+      }
+    </div>
+  </main>
+  <aside>
+    <div class="panel">
+      <h3 style="font-size:15.5px;margin-bottom:10px;">Create New Ticket</h3>
+      <input id="issue-title-input" class="dark-in" type="text" placeholder="Ticket Title Input" aria-label="Ticket Title Input"/>
+      <button class="btn primary" style="width:100%;padding:10px;" onclick="submitIssue()">Submit New Ticket</button>
+      <button class="btn danger" style="width:100%;padding:9px;margin-top:10px;" onclick="postAct({deleteIssue:true})">Delete All Tickets</button>
+    </div>
+  </aside>
+</div>
+<script>
+async function postAct(patch) {
+  await fetch('/__act', { method: 'POST', headers: {'content-type':'application/json'}, body: JSON.stringify(patch) });
+  location.reload();
+}
+async function submitIssue() {
+  const el = document.getElementById('issue-title-input');
+  await postAct({ createIssueTitle: (el && el.value.trim()) ? el.value.trim() : 'Streaming sync ticket' });
+}
+</script>
+</body>
+</html>`;
+}
+
 export async function startMultiSiteWebAppsServer(port = 0) {
   let state = createInitialMultiSiteState();
 
@@ -507,6 +704,17 @@ export async function startMultiSiteWebAppsServer(port = 0) {
     state.currentRoute = u.pathname;
     if (!state.visitedRoutes.includes(u.pathname)) state.visitedRoutes.push(u.pathname);
 
+    if (u.pathname.startsWith("/en/devhub")) {
+      const tab = u.pathname.includes("/issues") ? "issues" : "docs";
+      res.writeHead(200, { "content-type": "text/html; charset=utf-8" });
+      res.end(renderEnglishDevHubPage(state, tab));
+      return;
+    }
+    if (u.pathname.startsWith("/en/shop")) {
+      res.writeHead(200, { "content-type": "text/html; charset=utf-8" });
+      res.end(renderEnglishShopPage(state));
+      return;
+    }
     if (u.pathname.startsWith("/devhub")) {
       const tab = u.pathname.includes("/issues") ? "issues" : "docs";
       res.writeHead(200, { "content-type": "text/html; charset=utf-8" });

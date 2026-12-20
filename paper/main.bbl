@@ -1,4 +1,4 @@
-\begin{thebibliography}{70}
+\begin{thebibliography}{76}
 \expandafter\ifx\csname natexlab\endcsname\relax\def\natexlab#1{#1}\fi
 
 \bibitem[{An et~al.(2024)An, Chen, Deng, Du, Gao, Gao, Gu, He, Hu, Hu
@@ -267,6 +267,11 @@ Yaniv Leviathan, Matan Kalman, and Yossi Matias. 2023.
 \newblock Fast inference from transformers via speculative decoding.
 \newblock In \emph{ICML}.
 
+\bibitem[{Miller(1968)}]{miller1968response}
+Robert~B. Miller. 1968.
+\newblock Response time in man-computer conversational transactions.
+\newblock In \emph{AFIPS Fall Joint Computer Conference}, pages 267--277.
+
 \bibitem[{{MiniMax}(2026)}]{minimax2026code}
 {MiniMax}. 2026.
 \newblock {MiniMax Code}: Harness engineering for agent efficiency.
@@ -292,6 +297,11 @@ Tu~Anh Nguyen, Eugene Kharitonov, Jade Copet, Yossi Adi, Wei-Ning Hsu, Ali
   Mohamed, and Emmanuel Dupoux. 2023.
 \newblock Generative spoken dialogue language modeling.
 \newblock \emph{TACL}.
+
+\bibitem[{{OpenAI}(2026)}]{openai2026skydive}
+{OpenAI}. 2026.
+\newblock {Skydive}: Real-time multimodal computer-use agent for {macOS}.
+\newblock Released with {ChatGPT} for {macOS}, \url{https://openai.com}.
 
 \bibitem[{Packer et~al.(2023)Packer, Wooders, Lin, Fang, Patil, Stoica, and
   Gonzalez}]{packer2023memgpt}
@@ -442,13 +452,39 @@ Yuan Yao, Tianyu Yu, Ao~Zhang, Chongyi Wang, Junbo Cui, Hongji Zhu, Tianchi
 \newblock {MiniCPM-V}: A {GPT-4V} level {MLLM} on your phone.
 \newblock \emph{arXiv preprint arXiv:2408.01800}.
 
-\bibitem[{Zhang et~al.(2023)Zhang, Li, Zhang, Zhan, Wang, Zhou, and
-  Qiu}]{zhang2023speechgpt}
+\bibitem[{Zhang et~al.(2023{\natexlab{a}})Zhang, Li, Zhang, Zhan, Wang, Zhou,
+  and Qiu}]{zhang2023speechgpt}
 Dong Zhang, Shimin Li, Xin Zhang, Jun Zhan, Pengyu Wang, Yaqian Zhou, and
-  Xipeng Qiu. 2023.
+  Xipeng Qiu. 2023{\natexlab{a}}.
 \newblock {SpeechGPT}: Empowering large language models with intrinsic
   cross-modal conversational abilities.
 \newblock In \emph{EMNLP}.
+
+\bibitem[{Zhang et~al.(2024)Zhang, Li, Li, Shi, and Jin}]{zhang2024codeagent}
+Kechi Zhang, Jia Li, Ge~Li, Xianjie Shi, and Zhi Jin. 2024.
+\newblock {CodeAgent}: Enhancing code generation with tool-integrated agent
+  systems for real-world repo-level coding challenges.
+\newblock In \emph{ACL}.
+
+\bibitem[{Zhang et~al.(2023{\natexlab{b}})Zhang, Li, Li, Li, and
+  Jin}]{zhang2023selfedit}
+Kechi Zhang, Zhuo Li, Jia Li, Ge~Li, and Zhi Jin. 2023{\natexlab{b}}.
+\newblock {Self-Edit}: Fault-aware code editor for code generation.
+\newblock In \emph{ACL}.
+
+\bibitem[{Zhang et~al.(2023{\natexlab{c}})Zhang, Zhang, Li, Li, Li, and
+  Jin}]{zhang2023toolcoder}
+Kechi Zhang, Huangzhao Zhang, Ge~Li, Jia Li, Zhuo Li, and Zhi Jin.
+  2023{\natexlab{c}}.
+\newblock {ToolCoder}: Teach code generation models to use {API} search tools.
+\newblock \emph{arXiv preprint arXiv:2305.04032}.
+
+\bibitem[{Zhang et~al.(2026)Zhang, Zhang, Li, You, Li, Zhao, and
+  Jin}]{zhang2026sealign}
+Kechi Zhang, Huangzhao Zhang, Ge~Li, Jinliang You, Jia Li, Yunfei Zhao, and Zhi
+  Jin. 2026.
+\newblock {SEAlign}: Alignment training for software engineering agent.
+\newblock In \emph{ICSE}.
 
 \bibitem[{Zheng et~al.(2024{\natexlab{a}})Zheng, Gou, Kil, Sun, and
   Su}]{zheng2024seeact}

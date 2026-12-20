@@ -21,7 +21,7 @@
     }
   ],
   "prompt_rules": [
-    "When asked to pin/bookmark a product card for price comparison ('加入比价清单' / '标记比价卡片'), output ONLY: cart_pin X1,Y1,X2,Y2 : <concise product title> using the card's exact rect=X1,Y1,X2,Y2."
+    "When asked to pin/bookmark a product card for price comparison ('加入比价清单' / '标记比价卡片' / 'pin product card' / 'bookmark for price comparison'), output ONLY: cart_pin X1,Y1,X2,Y2 : <concise product title> using the card's exact rect=X1,Y1,X2,Y2."
   ],
   "action_guards": [
     {
@@ -33,12 +33,28 @@
       "reason": "高危支付下单操作已由实时安全阀转为5秒可打断确认"
     },
     {
+      "id": "rewrite-checkout-click-en",
+      "match_verb": "click",
+      "when_grounding_contains": "Place Order Now",
+      "effect": "rewrite_confirm",
+      "confirm_timeout_ms": 5000,
+      "reason": "High-risk Place Order click rewritten into 5s voice-cancellable confirm gate"
+    },
+    {
       "id": "rewrite-clear-cart-click",
       "match_verb": "click",
       "when_grounding_contains": "清空购物车",
       "effect": "rewrite_confirm",
       "confirm_timeout_ms": 5000,
       "reason": "清空购物车操作已由实时安全阀转为5秒可打断确认"
+    },
+    {
+      "id": "rewrite-clear-cart-click-en",
+      "match_verb": "click",
+      "when_grounding_contains": "Clear Cart",
+      "effect": "rewrite_confirm",
+      "confirm_timeout_ms": 5000,
+      "reason": "Clear Cart click rewritten into 5s voice-cancellable confirm gate"
     }
   ],
   "commands": {

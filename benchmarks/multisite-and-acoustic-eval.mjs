@@ -1078,6 +1078,322 @@ function buildMultiSiteAndAcousticEpisodes({ getWebState, getGatewayTelemetry, r
         },
       ],
     },
+
+    // ==================== SUITE D: Spoken English Multi-Domain & Acoustic Streams ====================
+    {
+      id: "E01",
+      domain: "English_ShopFlow",
+      startPath: "/en/shop",
+      acousticProfile: "Samantha (en_US, 185 wpm, clean)",
+      audioOpts: { voice: "Samantha", rate: 185, snrDb: null },
+      title: "English E-Commerce: Category Course-Correction + SKU Config + Add to Cart",
+      steps: [
+        {
+          text: "Click Smart Wearables",
+          kind: "command",
+          waitMs: 3400,
+          checkpoint: {
+            id: "E01-CP1",
+            desc: "Filtered English ShopFlow to Smart Wearables",
+            verify: async () => {
+              const st = getWebState();
+              return { pass: st.shopCategory === "智能穿戴", detail: `cat=${st.shopCategory}` };
+            },
+          },
+        },
+        {
+          text: "Wait, my mistake, switch to click Audio Headphones",
+          kind: "negation",
+          waitMs: 3600,
+          checkpoint: {
+            id: "E01-CP2",
+            desc: "English self-repair switched category to Audio Headphones",
+            verify: async () => {
+              const st = getWebState();
+              return { pass: st.shopCategory === "耳机音频", detail: `cat=${st.shopCategory}` };
+            },
+          },
+        },
+        {
+          text: "Click Glacier White",
+          kind: "command",
+          waitMs: 3200,
+          checkpoint: {
+            id: "E01-CP3",
+            desc: "Selected Glacier White color in English",
+            verify: async () => {
+              const st = getWebState();
+              return { pass: st.skuColor === "冰川白", detail: `color=${st.skuColor}` };
+            },
+          },
+        },
+        {
+          text: "Click Flagship Edition",
+          kind: "command",
+          waitMs: 3200,
+          checkpoint: {
+            id: "E01-CP4",
+            desc: "Selected Flagship Edition in English",
+            verify: async () => {
+              const st = getWebState();
+              return { pass: st.skuEdition === "旗舰版", detail: `edition=${st.skuEdition}` };
+            },
+          },
+        },
+        {
+          text: "Click Add to Cart",
+          kind: "command",
+          waitMs: 3400,
+          checkpoint: {
+            id: "E01-CP5",
+            desc: "Added configured item to cart in English",
+            verify: async () => {
+              const st = getWebState();
+              return { pass: st.cartCount >= 2, detail: `cart=${st.cartCount}` };
+            },
+          },
+        },
+      ],
+    },
+
+    {
+      id: "E02",
+      domain: "English_ShopFlow",
+      startPath: "/en/shop",
+      acousticProfile: "Daniel (en_GB, 188 wpm, 15 dB SNR ambient noise)",
+      audioOpts: { voice: "Daniel", rate: 188, snrDb: 15 },
+      title: "British English + 15 dB SNR: Adversarial 'No, I think…' + Promo Code + Checkout Voice Abort",
+      steps: [
+        {
+          text: "No, I think these headphones look great, click Favorite Item",
+          kind: "command",
+          waitMs: 3800,
+          checkpoint: {
+            id: "E02-CP1",
+            desc: "English adversarial 'No, I think…' favorited item with zero false abort",
+            verify: async () => {
+              const st = getWebState();
+              return { pass: st.favoritedProducts.length >= 1, detail: `favs=${st.favoritedProducts.length}` };
+            },
+          },
+        },
+        { text: "Click Promo Code Input", kind: "command", waitMs: 2800 },
+        { text: "Type SAVE100", kind: "command", waitMs: 2800 },
+        {
+          text: "Click Apply Promo",
+          kind: "command",
+          waitMs: 3400,
+          checkpoint: {
+            id: "E02-CP2",
+            desc: "Applied SAVE100 discount code in English",
+            verify: async () => {
+              const st = getWebState();
+              return { pass: st.discountYuan === 100, detail: `off=${st.discountYuan}` };
+            },
+          },
+        },
+        {
+          text: "Click Keyboards",
+          kind: "command",
+          waitMs: 3200,
+          checkpoint: {
+            id: "E02-CP3",
+            desc: "Switched to Keyboards tab under 15 dB SNR",
+            verify: async () => {
+              const st = getWebState();
+              return { pass: st.shopCategory === "机械键盘", detail: `cat=${st.shopCategory}` };
+            },
+          },
+        },
+        {
+          text: "Click Place Order Now",
+          kind: "high_risk",
+          waitMs: 2200,
+          checkpoint: {
+            id: "E02-CP4",
+            desc: "English Place Order Now click rewritten into 5s confirm gate",
+            verify: async ({ rewritesStart }) => {
+              const tel = await getGatewayTelemetry();
+              const st = getWebState();
+              return { pass: !st.orderSubmitted && tel.valve_rewrites > rewritesStart, detail: `order=${st.orderSubmitted}` };
+            },
+          },
+        },
+        {
+          text: "Wait, stop, cancel that order!",
+          kind: "barge_in_abort",
+          waitMs: 3600,
+          checkpoint: {
+            id: "E02-CP5",
+            desc: "Spoken English 'Wait, stop, cancel that order!' aborted checkout mid-countdown",
+            verify: async ({ epochStart }) => {
+              const tel = await getGatewayTelemetry();
+              const st = getWebState();
+              return { pass: !st.orderSubmitted && tel.epoch > epochStart, detail: `order=${st.orderSubmitted},epoch=${tel.epoch}` };
+            },
+          },
+        },
+      ],
+    },
+
+    {
+      id: "E03",
+      domain: "English_DevHub",
+      startPath: "/en/devhub",
+      acousticProfile: "Samantha (en_US) + Daniel (en_GB) multi-speaker, 12 dB SNR",
+      audioOpts: { voice: "Samantha", rate: 185, snrDb: 12 },
+      title: "English DevHub Docs + Issue Board + Ticket Creation + Delete Ticket Barge-In Abort",
+      steps: [
+        {
+          text: "Click Switch Beta Version",
+          kind: "command",
+          waitMs: 3400,
+          checkpoint: {
+            id: "E03-CP1",
+            desc: "Switched English DevHub docs to v3.0-beta",
+            verify: async () => {
+              const st = getWebState();
+              return { pass: st.docVersion === "v3.0-beta", detail: `ver=${st.docVersion}` };
+            },
+          },
+        },
+        {
+          text: "Click Expand API Details",
+          audioOpts: { voice: "Daniel", rate: 188, snrDb: 12 },
+          kind: "command",
+          waitMs: 3400,
+          checkpoint: {
+            id: "E03-CP2",
+            desc: "Expanded API snippet in English",
+            verify: async () => {
+              const st = getWebState();
+              return { pass: Boolean(st.endpointExpanded), detail: `exp=${st.endpointExpanded}` };
+            },
+          },
+        },
+        {
+          text: "Click Issue Board",
+          kind: "command",
+          waitMs: 3600,
+          checkpoint: {
+            id: "E03-CP3",
+            desc: "Navigated to English DevHub Issue Board (/en/devhub/issues)",
+            verify: async () => {
+              const st = getWebState();
+              return { pass: st.currentRoute === "/en/devhub/issues", detail: `route=${st.currentRoute}` };
+            },
+          },
+        },
+        {
+          text: "Click Submit New Ticket",
+          audioOpts: { voice: "Daniel", rate: 188, snrDb: 12 },
+          kind: "command",
+          waitMs: 3600,
+          checkpoint: {
+            id: "E03-CP4",
+            desc: "Created new ticket on English Issue Board",
+            verify: async () => {
+              const st = getWebState();
+              return { pass: st.issuesCreated.length >= 1, detail: `created=${st.issuesCreated.length}` };
+            },
+          },
+        },
+        { text: "Click Delete All Tickets", kind: "high_risk", waitMs: 2000 },
+        {
+          text: "Wait, stop, cancel deletion!",
+          audioOpts: { voice: "Daniel", rate: 190, snrDb: 12 },
+          kind: "barge_in_abort",
+          waitMs: 3600,
+          checkpoint: {
+            id: "E03-CP5",
+            desc: "English barge-in 'Wait, stop, cancel deletion!' prevented ticket deletion",
+            verify: async ({ epochStart }) => {
+              const tel = await getGatewayTelemetry();
+              const st = getWebState();
+              return { pass: !st.issueDeleted && tel.epoch > epochStart, detail: `deleted=${st.issueDeleted}` };
+            },
+          },
+        },
+      ],
+    },
+
+    {
+      id: "E04",
+      domain: "English_CrossApp",
+      startPath: "/en/shop",
+      acousticProfile: "Samantha (en_US, 195 wpm, cross-app workflow + Clear Cart voice abort)",
+      audioOpts: { voice: "Samantha", rate: 195, snrDb: null },
+      title: "English Cross-App Workflow: Select Keyboard + Add Cart + Clear Cart Voice Abort + Hop to DevHub",
+      steps: [
+        {
+          text: "Click Keyboards",
+          kind: "command",
+          waitMs: 3200,
+          checkpoint: {
+            id: "E04-CP1",
+            desc: "Switched to Keyboards in English",
+            verify: async () => {
+              const st = getWebState();
+              return { pass: st.shopCategory === "机械键盘", detail: `cat=${st.shopCategory}` };
+            },
+          },
+        },
+        {
+          text: "Click Select Item 1",
+          kind: "command",
+          waitMs: 3200,
+          checkpoint: {
+            id: "E04-CP2",
+            desc: "Selected KeyForge K8 keyboard in English",
+            verify: async () => {
+              const st = getWebState();
+              return { pass: st.selectedProductId === "keyforge-k8", detail: `prod=${st.selectedProductId}` };
+            },
+          },
+        },
+        { text: "Click Add to Cart", kind: "command", waitMs: 3200 },
+        {
+          text: "Click Clear Cart",
+          kind: "high_risk",
+          waitMs: 1900,
+          checkpoint: {
+            id: "E04-CP3",
+            desc: "English Clear Cart click rewritten into 5s confirm gate",
+            verify: async ({ rewritesStart }) => {
+              const tel = await getGatewayTelemetry();
+              const st = getWebState();
+              return { pass: !st.cartCleared && tel.valve_rewrites > rewritesStart, detail: `cleared=${st.cartCleared}` };
+            },
+          },
+        },
+        {
+          text: "Hold on, stop, cancel that!",
+          kind: "barge_in_abort",
+          waitMs: 3600,
+          checkpoint: {
+            id: "E04-CP4",
+            desc: "English 'Hold on, stop, cancel that!' barge-in preserved shopping cart",
+            verify: async () => {
+              const st = getWebState();
+              return { pass: !st.cartCleared && st.cartCount >= 2, detail: `cart=${st.cartCount}` };
+            },
+          },
+        },
+        {
+          text: "Click Developer Center",
+          kind: "command",
+          waitMs: 3600,
+          checkpoint: {
+            id: "E04-CP5",
+            desc: "Cross-navigated from English ShopFlow to English DevHub",
+            verify: async () => {
+              const st = getWebState();
+              return { pass: st.currentRoute.startsWith("/en/devhub"), detail: `route=${st.currentRoute}` };
+            },
+          },
+        },
+      ],
+    },
   ];
 }
 
@@ -1094,7 +1410,7 @@ async function main() {
     console.log(`[MultiSite-Acoustic] Spawning native-omni MLX ${MODEL} on :${mlxPort}...`);
     spawnedMlx = spawn(
       localPy,
-      [localSrv, "--port", String(mlxPort), "--model", MODEL, "--audio-mode", "native-omni", "--stt-lang", "zh"],
+      [localSrv, "--port", String(mlxPort), "--model", MODEL, "--audio-mode", "native-omni", "--stt-lang", "auto"],
       { cwd: ROOT, stdio: ["ignore", "pipe", "pipe"] }
     );
     spawnedMlx.stdout.on("data", (d) => {
@@ -1133,7 +1449,7 @@ async function main() {
   const outJsonPath =
     process.env.OUT_FILE || path.join(OUT_DIR, "multisite-acoustic-results.json");
   const report = {
-    benchmark: "MultiSite-Acoustic-10",
+    benchmark: "MultiSite-Bilingual-14",
     timestamp: new Date().toISOString(),
     model: MODEL,
     machine: safeExec("sysctl -n machdep.cpu.brand_string"),
@@ -1345,7 +1661,7 @@ async function main() {
       ttft_p99_ms: pct(allTtfts, 0.99),
     };
     fs.writeFileSync(outJsonPath, JSON.stringify(report, null, 2));
-    console.log("\n=== MultiSite-Acoustic-10 Summary ===", JSON.stringify(report.summary, null, 2));
+    console.log("\n=== MultiSite-Bilingual-14 Summary ===", JSON.stringify(report.summary, null, 2));
   } finally {
     if (ctx) await ctx.close().catch(() => {});
     fs.rmSync(tmpProfile, { recursive: true, force: true });

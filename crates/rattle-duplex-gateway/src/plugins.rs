@@ -468,8 +468,12 @@ impl PluginHost {
                 }
                 if guard.effect == "rewrite_confirm" && verb.eq_ignore_ascii_case("click") {
                     if let Some((cx, cy)) = parse_xy_pair(rest) {
-                        if click_hits_high_risk_target(cx, cy, ui_grounding)
-                            || guard.when_grounding_contains.is_none()
+                        if click_hits_high_risk_target(
+                            cx,
+                            cy,
+                            ui_grounding,
+                            guard.when_grounding_contains.as_deref(),
+                        ) || guard.when_grounding_contains.is_none()
                         {
                             let reason = if guard.reason.is_empty() {
                                 "High-risk action intercepted by safety guard"
@@ -620,14 +624,34 @@ fn parse_xy_pair(rest: &str) -> Option<(u32, u32)> {
     Some((Norm1000::clamp(x).value(), Norm1000::clamp(y).value()))
 }
 
-/// Checks if a `click X,Y` lands near an element marked `HIGH_RISK` or destructive in `ui_grounding`.
-fn click_hits_high_risk_target(cx: u32, cy: u32, ui_grounding: &str) -> bool {
+/// Checks if a `click X,Y` lands near the guarded target or an element marked `HIGH_RISK` in `ui_grounding`.
+fn click_hits_high_risk_target(
+    cx: u32,
+    cy: u32,
+    ui_grounding: &str,
+    guard_needle: Option<&str>,
+) -> bool {
+    let needle_lc = guard_needle
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|s| s.to_ascii_lowercase());
     for line in ui_grounding.lines() {
-        let is_danger = line.contains("HIGH_RISK")
+        let line_lc = line.to_ascii_lowercase();
+        let matches_needle = needle_lc
+            .as_deref()
+            .map(|n| line_lc.contains(n))
+            .unwrap_or(false);
+        let is_danger = matches_needle
+            || line.contains("HIGH_RISK")
             || line.contains("清空")
             || line.contains("删除")
             || line.contains("退订")
-            || line.contains("注销");
+            || line.contains("注销")
+            || line.contains("立即支付")
+            || line_lc.contains("place order")
+            || line_lc.contains("clear cart")
+            || line_lc.contains("delete")
+            || line_lc.contains("unsubscribe");
         if !is_danger {
             continue;
         }
@@ -642,7 +666,7 @@ fn click_hits_high_risk_target(cx: u32, cy: u32, ui_grounding: &str) -> bool {
                 ) {
                     let dx = (cx as i32 - tx).abs();
                     let dy = (cy as i32 - ty).abs();
-                    if dx <= 75 && dy <= 45 {
+                    if dx <= 115 && dy <= 48 {
                         return true;
                     }
                 }

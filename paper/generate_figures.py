@@ -157,7 +157,7 @@ def build_fig3_parser_and_valve(ablations: dict) -> None:
     mb = ablations["microbench"]
     fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(9.8, 3.3))
 
-    p_labels = ["TypeScript V8\n(parseDslLine)", "Rust Gateway\n(Zero-Regex Slice)"]
+    p_labels = ["TypeScript V8\n(Line Scanner)", "Rust Gateway\n(Zero-Regex Slice)"]
     p_m_lps = [
         mb["ts_parser_lines_per_sec"] / 1e6,
         mb["rust_parser_lines_per_sec"] / 1e6,
@@ -230,11 +230,11 @@ def build_fig4_replica_and_suites(ablations: dict) -> None:
         "S2: Visual Annot.",
         "S3: Slow Tools",
         "S4: Plugins/Safety",
-        "MultiSite-Acoust.",
+        "Bilingual-14 (ZH/EN)",
     ]
     tl_rates = [52.0, 24.0, 40.0, 72.0, 0.0]
     qw_rates = [72.0, 92.0, 92.0, 92.0, 0.0]
-    mc_rates = [88.0, 100.0, 100.0, 100.0, 92.0]
+    mc_rates = [88.0, 100.0, 100.0, 100.0, 90.0]
 
     y_pos = np.arange(len(names))
     h = 0.25

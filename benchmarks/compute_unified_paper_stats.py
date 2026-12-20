@@ -141,7 +141,15 @@ def main() -> None:
     if qwen_20.exists():
         out["duplex_qwen3_vl_4b"] = analyze_stream20_run(qwen_20, eou_silence_ms=200.0, json_buffer_extra_ms=110.0)
     if ms_res.exists():
-        out["multisite_acoustic_10"] = json.loads(ms_res.read_text("utf-8")).get("summary")
+        ms_data = json.loads(ms_res.read_text("utf-8"))
+        ms_eps = ms_data.get("episodes", [])
+        zh_eps = [e for e in ms_eps if not str(e.get("id", "")).startswith("E")]
+        en_eps = [e for e in ms_eps if str(e.get("id", "")).startswith("E")]
+        out["multisite_bilingual_14"] = {
+            **(ms_data.get("summary") or {}),
+            "mandarin_checkpoints": f"{sum(e['checkpoints_passed'] for e in zh_eps)}/{sum(e['checkpoints_total'] for e in zh_eps)}",
+            "english_checkpoints": f"{sum(e['checkpoints_passed'] for e in en_eps)}/{sum(e['checkpoints_total'] for e in en_eps)}",
+        }
     if fpr_res.exists():
         d_fpr = json.loads(fpr_res.read_text("utf-8"))
         out["reflex_fpr_and_echo"] = {k: v for k, v in d_fpr.items() if not k.endswith("_details")}

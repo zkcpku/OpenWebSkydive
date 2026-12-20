@@ -21,7 +21,7 @@
     }
   ],
   "prompt_rules": [
-    "When asked to archive/triage an issue row into the triage log ('归档工单简报' / '标记排障简报'), output ONLY: triage X1,Y1,X2,Y2 : <concise issue title> using the row's exact rect=X1,Y1,X2,Y2."
+    "When asked to archive/triage an issue row into the triage log ('归档工单简报' / '标记排障简报' / 'triage first issue' / 'archive issue to triage'), output ONLY: triage X1,Y1,X2,Y2 : <concise issue title> using the row's exact rect=X1,Y1,X2,Y2."
   ],
   "action_guards": [
     {
@@ -31,6 +31,14 @@
       "effect": "rewrite_confirm",
       "confirm_timeout_ms": 5000,
       "reason": "删除工单操作已由实时安全阀转为5秒可打断确认"
+    },
+    {
+      "id": "rewrite-delete-issue-en",
+      "match_verb": "click",
+      "when_grounding_contains": "Delete All Tickets",
+      "effect": "rewrite_confirm",
+      "confirm_timeout_ms": 5000,
+      "reason": "High-risk Delete All Tickets click rewritten into 5s voice-cancellable confirm gate"
     }
   ],
   "commands": {

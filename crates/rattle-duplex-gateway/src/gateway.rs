@@ -1086,6 +1086,10 @@ fn is_pure_abort_transcript(txt: &str) -> bool {
         "取消政策",
         "取消限购",
         "关于取消",
+        "ithink",
+        "looksgood",
+        "looksgreat",
+        "cancellationpolicy",
     ]
     .iter()
     .any(|p| clean.contains(p))

@@ -62,15 +62,18 @@ ABORT_IMPERATIVE_REGEX = re.compile(
 )
 
 LEADING_REPAIR_PREFIX_REGEX = re.compile(
-    r"^(?:[哎哦呃嗯，,、。！？\s]+|不对|不兑|说错了|看错了|点错了|搜错了|选错了|填错了|错了|算了|等一下|等等|先停下|先别发|别搜那个|不要这个|换一篇|换个频道|改成|换成|重新)+"
+    r"^(?:[哎哦呃嗯，,、。！？\s]+|不对|不兑|说错了|看错了|点错了|搜错了|选错了|填错了|错了|算了|等一下|等等|先停下|先别发|别搜那个|不要这个|换一篇|换个频道|改成|换成|重新|(?:um+|uh+|oh|wait|hold\s+on|no|actually|sorry|my\s+mistake|wrong\s+one|scratch\s+that)[,\s.!]+|(?:switch\s+to|change\s+to|instead)[,\s]+)+",
+    re.IGNORECASE,
 )
 
 NON_ABORT_OPINION_REGEX = re.compile(
-    r"(?:我觉得|挺好|有意思|不错|不用擦|不用管|不算|关于取消|取消政策|取消限购|取消资格)"
+    r"(?:我觉得|挺好|有意思|不错|不用擦|不用管|不算|关于取消|取消政策|取消限购|取消资格|\bi\s+think\b|\blooks?\s+(?:good|great|nice)\b|\bcancellation\s+policy\b)",
+    re.IGNORECASE,
 )
 
 REPLACEMENT_ACTION_REGEX = re.compile(
-    r"(改成|换成|重新|擦掉|清除|退回|返回|切到|切换|点开|打开|点击|搜索|搜一下|框出|圈出|高亮|标黄|画一|摘录|收录|重点|标记|移到|悬停|指一下|输入|选择|往下|往上|加购|提交)"
+    r"(改成|换成|重新|擦掉|清除|退回|返回|切到|切换|点开|打开|点击|搜索|搜一下|框出|圈出|高亮|标黄|画一|摘录|收录|重点|标记|移到|悬停|指一下|输入|选择|往下|往上|加购|提交|\b(?:click|select|open|switch|choose|type|enter|scroll|add|apply|submit|favorite|filter|expand)\b)",
+    re.IGNORECASE,
 )
 
 
