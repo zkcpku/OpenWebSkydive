@@ -268,14 +268,14 @@ def draw_episode_panel(ax, ep: dict) -> None:
         else:
             txt_col = "#1e293b"
 
-        est_w = len(label) * 0.275 + 0.35
+        est_w = len(label) * 0.335 + 0.45
         tx = min(start_s, xmax - est_w - 0.25)
         tx = max(0.2, tx)
 
-        if tx < row0_end + 0.45:
-            ty = 4.74
+        if tx < row0_end + 0.65:
+            ty = 4.76
             cx_bar = start_s + vis_dur * 0.5
-            ax.plot([cx_bar, cx_bar], [4.30, 4.70], color=txt_col, linewidth=0.55, zorder=4)
+            ax.plot([cx_bar, cx_bar], [4.30, 4.72], color=txt_col, linewidth=0.55, zorder=4)
         else:
             ty = 4.35
             row0_end = tx + est_w

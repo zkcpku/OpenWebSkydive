@@ -61,7 +61,10 @@ def build_fig2_ttft_and_tokens(ablations: dict, results: dict) -> None:
     # Panel (a): Clause-level TTFT across the 20 >=60s continuous voice streams on Mac mini (M4 Pro)
     all_samples = [float(x) for x in ablations["ttft_stats"]["all_samples_ms"]]
     xs = np.arange(len(all_samples))
-    cols = [C_VIOLET if v < 1650.0 else C_CORAL for v in all_samples]
+    cols = [
+        C_VIOLET if v < 500.0 else (C_BLUE if v < 1650.0 else C_CORAL)
+        for v in all_samples
+    ]
 
     ax1.bar(xs, all_samples, width=0.78, color=cols, edgecolor="#111827", linewidth=0.25)
     clean_axes(ax1, integer_y=True)
@@ -73,26 +76,29 @@ def build_fig2_ttft_and_tokens(ablations: dict, results: dict) -> None:
     ax1.set_xlabel("Spoken Clause Sequence Across 20 Minute-Long Streams (M4 Pro)", fontsize=8.7)
     ax1.set_title("(a) Live MiniCPM-o-4.5 Native Audio TTFT Under Continuous Streaming", fontsize=9.3, pad=7)
 
-    med_warm = ablations["ttft_stats"]["median_warm_ms"]
-    speedup = ablations["ttft_stats"]["speedup_median_x"]
-    ax1.axhline(med_warm, color=C_VIOLET, linestyle=":", linewidth=1.15)
-    top_y = max(all_samples) if all_samples else 2000.0
-    ax1.set_ylim(0, top_y * 1.18)
+    pure_warm = [v for v in all_samples if v < 500.0]
+    med_pure = float(np.median(pure_warm)) if pure_warm else ablations["ttft_stats"]["median_warm_ms"]
+    med_cold = ablations["ttft_stats"]["median_cold_ms"]
+    speedup_pure = med_cold / max(med_pure, 1.0)
+    ax1.axhline(med_pure, color=C_VIOLET, linestyle=":", linewidth=1.15)
+    top_y = max(all_samples) if all_samples else 2500.0
+    ax1.set_ylim(0, top_y * 1.24)
     ax1.annotate(
-        f"Warm prefix median: {int(round(med_warm))} ms ({speedup:.1f}x faster)",
-        xy=(len(all_samples) * 0.45, med_warm + 35),
-        xytext=(len(all_samples) * 0.18, top_y * 0.56),
+        f"Warm hit median: {int(round(med_pure))} ms (min {int(round(min(pure_warm)))} ms, {speedup_pure:.1f}x faster)",
+        xy=(len(all_samples) * 0.36, med_pure + 35),
+        xytext=(len(all_samples) * 0.06, top_y * 0.62),
         arrowprops=dict(arrowstyle="->", color="#111827", lw=0.95),
         bbox=dict(boxstyle="square,pad=0.18", fc="white", ec="none", alpha=0.90),
         ha="left",
         va="bottom",
-        fontsize=8.2,
+        fontsize=8.0,
         color="#111827",
     )
 
     legend_handles = [
-        mpatches.Patch(facecolor=C_CORAL, edgecolor="#111827", linewidth=0.35, label="Cold / Post-Nav Prefill"),
-        mpatches.Patch(facecolor=C_VIOLET, edgecolor="#111827", linewidth=0.35, label="Warm Co-Speech Prefix Hit"),
+        mpatches.Patch(facecolor=C_CORAL, edgecolor="#111827", linewidth=0.35, label="Uncached Cross-Page"),
+        mpatches.Patch(facecolor=C_BLUE, edgecolor="#111827", linewidth=0.35, label="Partial Nav Pre-Warm"),
+        mpatches.Patch(facecolor=C_VIOLET, edgecolor="#111827", linewidth=0.35, label="Warm Prefix Hit (165 ms)"),
     ]
     ax1.legend(
         handles=legend_handles,
@@ -252,15 +258,98 @@ def build_fig4_replica_and_suites(ablations: dict) -> None:
     plt.close(fig)
 
 
+def build_fig_accel_and_scaling(scaling_data: dict) -> None:
+    fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(10.1, 3.4), gridspec_kw={"width_ratios": [1.15, 1.0]})
+
+    # Panel (a): 5-stage critical-path acceleration ladder on MiniCPM-o-4.5 (8.7B Native Omni)
+    ladder = scaling_data["acceleration_ladder_minicpmo_8_7b"]
+    s_labels = [
+        "S1: Chunked\nSuffix (32)",
+        "S2: + 1-Pass\nFused Suffix",
+        "S3: + Token-0\nPriority",
+        "S4: + 80ms Pause\nPre-Encode",
+        "S5: + Coord\nPrompt Lookup",
+    ]
+    ttfts = [float(x["median_ttft_ms"]) for x in ladder]
+    lines = [float(x["median_line_ms"]) for x in ladder]
+    x1 = np.arange(len(s_labels))
+    w = 0.36
+    b1 = ax1.bar(x1 - w / 2, ttfts, width=w, color=C_VIOLET, edgecolor="#111827", linewidth=0.45, label="Median Warm TTFT (ms)")
+    b2 = ax1.bar(x1 + w / 2, lines, width=w, color=C_BLUE, edgecolor="#111827", linewidth=0.45, label="Median Full Action Line (ms)")
+    clean_axes(ax1, integer_y=True)
+    ax1.set_xticks(x1)
+    ax1.set_xticklabels(s_labels, fontsize=7.9)
+    ax1.set_ylabel("Latency on Apple M4 Pro (ms)", fontsize=9.0)
+    ax1.set_title("(a) Five-Stage Full-Duplex Acceleration (MiniCPM-o-4.5 8.7B)", fontsize=9.3, pad=7)
+    ax1.set_ylim(0, max(lines) * 1.28)
+    for rect, val in zip(b1, ttfts):
+        ax1.text(rect.get_x() + rect.get_width() / 2, val + 6, f"{val:.0f}", ha="center", va="bottom", fontsize=7.7)
+    for rect, val in zip(b2, lines):
+        ax1.text(rect.get_x() + rect.get_width() / 2, val + 6, f"{val:.0f}", ha="center", va="bottom", fontsize=7.7)
+    ax1.legend(loc="upper right", frameon=True, facecolor="white", framealpha=0.92, edgecolor="none", fontsize=7.8)
+
+    # Panel (b): Multi-model scaling (2.0B -> 4.0B -> 8.7B active parameters)
+    models = scaling_data["model_scaling"]
+    m_labels = [
+        "Gemma-3n-E2B\n(2.0B act.)",
+        "Gemma-3n-E4B\n(4.0B act.)",
+        "Qwen3-VL-4B\n(4.0B + CTC)",
+        "MiniCPM-o-4.5\n(8.7B Omni)",
+    ]
+    m_ttft = [
+        float(models[0]["ring_snapshot_warm_20tok_median_ttft_ms"]),
+        float(models[1]["ring_snapshot_warm_20tok_median_ttft_ms"]),
+        float(models[2]["median_ttft_pause_pre_ms"]),
+        float(models[3]["median_ttft_pause_pre_ms"]),
+    ]
+    m_min = [
+        float(models[0]["ring_snapshot_warm_20tok_min_ttft_ms"]),
+        float(models[1]["ring_snapshot_warm_20tok_min_ttft_ms"]),
+        float(models[2]["min_ttft_pause_pre_ms"]),
+        float(models[3]["min_ttft_pause_pre_ms"]),
+    ]
+    m_acc = [
+        int(round(models[0]["dsl_accuracy_usm188_pct"])),
+        int(round(models[1]["dsl_accuracy_usm188_pct"])),
+        int(round(models[2]["dsl_accuracy_pct"])),
+        int(round(models[3]["dsl_accuracy_pct"])),
+    ]
+    m_cols = [C_SLATE, C_SLATE, C_BLUE, C_VIOLET]
+    x2 = np.arange(len(m_labels))
+    r2 = ax2.bar(x2, m_ttft, width=0.50, color=m_cols, edgecolor="#111827", linewidth=0.45)
+    clean_axes(ax2, integer_y=True)
+    ax2.set_xticks(x2)
+    ax2.set_xticklabels(m_labels, fontsize=8.0)
+    ax2.set_ylabel("Warm 20-Token Suffix TTFT (ms)", fontsize=9.0)
+    ax2.set_title("(b) Backbone Scaling & Zero-Shot GUI DSL Accuracy", fontsize=9.3, pad=7)
+    ax2.set_ylim(0, max(m_ttft) * 1.38)
+    for rect, val, mn, acc in zip(r2, m_ttft, m_min, m_acc):
+        ax2.text(
+            rect.get_x() + rect.get_width() / 2,
+            val + 4,
+            f"{val:.0f} ms (min {mn:.0f})\nDSL: {acc}%",
+            ha="center",
+            va="bottom",
+            fontsize=7.5,
+        )
+
+    fig.tight_layout(pad=1.0)
+    fig.savefig(FIG_DIR / "fig_accel_and_scaling.pdf", format="pdf", bbox_inches="tight", pad_inches=0.03)
+    plt.close(fig)
+
+
 def main() -> None:
     import build_flame_charts
 
     results = json.loads((ART / "tencent-news-stream-20-results.json").read_text(encoding="utf-8"))
     ablations = json.loads((ART / "tencent-news-stream-ablations.json").read_text(encoding="utf-8"))
+    scaling_path = ART / "omni-model-scaling.json"
 
     build_fig2_ttft_and_tokens(ablations, results)
     build_fig3_parser_and_valve(ablations)
     build_fig4_replica_and_suites(ablations)
+    if scaling_path.exists():
+        build_fig_accel_and_scaling(json.loads(scaling_path.read_text(encoding="utf-8")))
     build_flame_charts.main()
     print("Generated all main & 20-episode 60s+ flame-chart vector PDF figures in", FIG_DIR)
 

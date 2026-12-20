@@ -148,6 +148,7 @@ def main():
     req_figs = [
         "fig1_paradigm_overview.pdf",
         "fig2_ttft_and_tokens.pdf",
+        "fig_accel_and_scaling.pdf",
         "fig3_parser_and_valve.pdf",
         "fig4_qqnews_live_traces.pdf",
         "fig_flame_s1.pdf",

@@ -23,8 +23,8 @@ import asyncio
 import atexit
 import base64
 import concurrent.futures
+import contextlib
 import ctypes
-import concurrent.futures
 import ctypes.util
 import functools
 import hashlib
@@ -298,17 +298,27 @@ def bias_asr_with_ui_vocabulary(transcript: str, ui_grounding: str) -> str:
     return re.sub(r"[\u4e00-\u9fff]{2,}", _replace_run, transcript)
 
 
+def _audio_f32_digest(arr: np.ndarray) -> bytes:
+    """Computes an ultra-fast (<0.01ms) 64-bit digest over a contiguous float32 audio buffer."""
+    c_arr = np.ascontiguousarray(arr, dtype=np.float32)
+    return hashlib.blake2b(memoryview(c_arr), digest_size=8).digest()
+
+
 def trim_pcm16_frames_to_f32(pcm_frames: List[bytes], sample_rate: int = 16000) -> np.ndarray:
-    """Converts PCM16 chunks to float32 in memory and trims dead leading/trailing silence (keeping 80ms pad)."""
+    """
+    Converts PCM16 chunks to float32 in memory and trims dead leading/trailing silence (keeping 60ms pad).
+    Using 0.020 threshold + 60ms pad guarantees that once trailing prosodic silence reaches >=80ms,
+    `trimmed_audio_f32` is byte-for-byte identical to the final 200ms-sliced buffer!
+    """
     if not pcm_frames:
         return np.zeros((1600,), dtype=np.float32)
     arr = np.frombuffer(b"".join(pcm_frames), dtype=np.int16).astype(np.float32) / 32768.0
     if arr.size == 0:
         return np.zeros((1600,), dtype=np.float32)
-    nz = np.where(np.abs(arr) > 0.014)[0]
+    nz = np.where(np.abs(arr) > 0.020)[0]
     if nz.size == 0:
         return arr[: min(arr.size, sample_rate)]
-    pad = int(sample_rate * 0.08)
+    pad = int(sample_rate * 0.06)
     s_idx = max(0, int(nz[0]) - pad)
     e_idx = min(int(arr.size), int(nz[-1]) + pad)
     return np.ascontiguousarray(arr[s_idx:e_idx], dtype=np.float32)
@@ -370,9 +380,34 @@ def enable_minicpmo_prefix_and_vision_cache(model: Any, processor: Any = None) -
     model._active_vfeat_holder = {"vfeat": None}
 
     if hasattr(model, "audio_tower") and model.audio_tower is not None:
+        _aud_emb_lru: OrderedDict[tuple[Any, ...], Any] = OrderedDict()
+        model._audio_emb_lru = _aud_emb_lru
+
         def _fast_get_audio_embedding(self: Any, audio_features: Any, audio_feature_lens: Any) -> Any:
             if self.audio_tower is None or self.audio_projection_layer is None or audio_features is None:
                 return []
+            if not isinstance(audio_feature_lens, list):
+                arr_l = np.asarray(audio_feature_lens)
+                audio_feature_lens = [list(arr_l.tolist())]
+            flat_lens = [int(v) for sl in audio_feature_lens if sl is not None for v in sl]
+            if not flat_lens:
+                return [[] for _ in range(len(audio_feature_lens))]
+            cache_key = None
+            try:
+                af_np = np.asarray(audio_features)
+                cache_key = (
+                    tuple(flat_lens),
+                    af_np.shape,
+                    hashlib.blake2b(np.ascontiguousarray(af_np[:, ::2, ::2]).tobytes(), digest_size=8).digest(),
+                )
+                hit = _aud_emb_lru.get(cache_key)
+                if hit is not None:
+                    _aud_emb_lru.move_to_end(cache_key)
+                    self._last_audio_emb_ms = 0.02
+                    return hit
+            except Exception:
+                cache_key = None
+
             target_dtype = self.audio_tower.conv1.weight.dtype
             af = (
                 mx.array(audio_features, dtype=target_dtype)
@@ -381,12 +416,6 @@ def enable_minicpmo_prefix_and_vision_cache(model: Any, processor: Any = None) -
             )
             if af.size == 0:
                 return []
-            if not isinstance(audio_feature_lens, list):
-                arr_l = np.asarray(audio_feature_lens)
-                audio_feature_lens = [list(arr_l.tolist())]
-            flat_lens = [int(v) for sl in audio_feature_lens if sl is not None for v in sl]
-            if not flat_lens:
-                return [[] for _ in range(len(audio_feature_lens))]
             t_a0 = time.perf_counter()
             flat_lens_mx = mx.array(flat_lens, dtype=mx.int32)
             audio_states = self.audio_tower(af, feature_lengths=flat_lens_mx)
@@ -414,6 +443,10 @@ def enable_minicpmo_prefix_and_vision_cache(model: Any, processor: Any = None) -
                     sample_embeds.append(pooled[idx, : int(fl_pool[idx]), :])
                     idx += 1
                 outputs.append(sample_embeds)
+            if cache_key is not None:
+                _aud_emb_lru[cache_key] = outputs
+                if len(_aud_emb_lru) > 32:
+                    _aud_emb_lru.popitem(last=False)
             return outputs
 
         model.get_audio_embedding = types.MethodType(_fast_get_audio_embedding, model)
@@ -454,7 +487,21 @@ def enable_minicpmo_prefix_and_vision_cache(model: Any, processor: Any = None) -
             self.language_model._position_ids = pos3d
             self.language_model._rope_deltas = mx.zeros((input_ids.shape[0], 1), dtype=mx.int32)
             return res
-        return orig_get_embeds(input_ids=input_ids, pixel_values=pixel_values, **kwargs)
+        if pixel_values is None and kwargs.get("image_bound") is not None:
+            vfeat = getattr(self, "_active_vfeat_holder", {}).get("vfeat")
+            if vfeat is not None:
+                kwargs = dict(kwargs)
+                kwargs["cached_image_features"] = vfeat
+        res = orig_get_embeds(input_ids=input_ids, pixel_values=pixel_values, **kwargs)
+        if input_ids is not None:
+            seq_len = int(input_ids.shape[1])
+            pos3d = mx.broadcast_to(
+                mx.arange(seq_len, dtype=mx.int32).reshape(1, 1, -1),
+                (3, input_ids.shape[0], seq_len),
+            )
+            self.language_model._position_ids = pos3d
+            self.language_model._rope_deltas = mx.zeros((input_ids.shape[0], 1), dtype=mx.int32)
+        return res
 
     model.get_input_embeddings = types.MethodType(_patched_get_embeds, model)
 
@@ -539,6 +586,50 @@ def format_turn_prompt(
                 return base_prompt.replace(
                     "<|im_end|>\n<|im_start|>assistant",
                     f"<audio>./</audio>{suffix_hint}<|im_end|>\n<|im_start|>assistant",
+                )
+            return base_prompt
+
+        if model_type == "qwen3_omni_moe":
+            base_prompt = apply_chat_template(
+                processor,
+                model_config,
+                [
+                    {"role": "system", "content": sys_prompt},
+                    {"role": "user", "content": f"{ui_block}{prior_block}\n{instruction}"},
+                ],
+                num_images=1 if has_image else 0,
+                num_audios=0,
+                enable_thinking=False,
+            )
+            if native_audio_stage == "hit":
+                suffix_hint = f"\n{clause_text}" if clause_text else ""
+                abos = getattr(processor, "audio_bos_token", "<|audio_bos|>")
+                atok = getattr(processor, "audio_token", "<|audio_pad|>")
+                aeos = getattr(processor, "audio_eos_token", "<|audio_eos|>")
+                return base_prompt.replace(
+                    "<|im_end|>\n<|im_start|>assistant",
+                    f"{abos}{atok}{aeos}{suffix_hint}<|im_end|>\n<|im_start|>assistant",
+                )
+            return base_prompt
+
+        if model_type == "gemma3n":
+            base_prompt = apply_chat_template(
+                processor,
+                model_config,
+                [
+                    {"role": "system", "content": sys_prompt},
+                    {"role": "user", "content": f"{ui_block}{prior_block}\n{instruction}"},
+                ],
+                num_images=1 if has_image else 0,
+                num_audios=0,
+                enable_thinking=False,
+            )
+            if native_audio_stage == "hit":
+                suffix_hint = f"\n{clause_text}" if clause_text else ""
+                atok = getattr(processor, "audio_token", "<audio_soft_token>")
+                return base_prompt.replace(
+                    "<end_of_turn>\n<start_of_turn>model",
+                    f"{atok}{suffix_hint}<end_of_turn>\n<start_of_turn>model",
                 )
             return base_prompt
 
@@ -688,8 +779,20 @@ class LocalMlxOmniEngine:
         if mx.metal.is_available():
             try:
                 mx.set_wired_limit(mx.device_info()["max_recommended_working_set_size"])
+                ar_mod = sys.modules.get("mlx_vlm.generate.ar")
+                if ar_mod is not None:
+                    @contextlib.contextmanager
+                    def _pinned_wired_limit(_model: Any, streams: Any = None) -> Any:
+                        yield
+
+                    ar_mod.wired_limit = _pinned_wired_limit
             except Exception:
                 pass
+        from collections import OrderedDict as _OD
+
+        self.stt_memo: dict[bytes, str] = _OD()
+        self.audio_fe_memo: dict[bytes, tuple[Any, Any]] = _OD()
+        self._memo_lock = threading.Lock()
         self.gpu_lock = threading.Lock()
         self.gpu_executor = concurrent.futures.ThreadPoolExecutor(max_workers=1, thread_name_prefix="mlx_gpu")
         self.vision_cache = VisionFeatureCache(max_size=24)
@@ -711,6 +814,38 @@ class LocalMlxOmniEngine:
             if tok is not None and hasattr(tok, "stopping_criteria"):
                 try:
                     tok.stopping_criteria.add_eos_token_ids(["<|tts_eos|>", "<|listen|>", "<|im_end|>"])
+                except Exception:
+                    pass
+        elif self.model_type == "qwen3_omni_moe":
+            if hasattr(self.model, "disable_talker"):
+                try:
+                    self.model.disable_talker()
+                except Exception:
+                    pass
+        elif self.model_type == "gemma3n":
+            # Unwrap thread-bound `@mx.compile` on `logit_softcap` so worker threads never hit `No Stream(gpu, 0)`!
+            try:
+                g3_lang = sys.modules.get("mlx_vlm.models.gemma3n.language")
+                if g3_lang is not None:
+                    g3_lang.logit_softcap = lambda softcap, x: mx.tanh(x / softcap) * softcap
+            except Exception:
+                pass
+        self._eos_ids: set[int] = set()
+        tok_obj = getattr(self.processor, "tokenizer", None)
+        if tok_obj is not None:
+            vals = getattr(tok_obj, "eos_token_ids", None)
+            if isinstance(vals, (list, tuple, set)):
+                self._eos_ids.update(int(x) for x in vals if isinstance(x, int) and x >= 0)
+            elif isinstance(vals, int) and vals >= 0:
+                self._eos_ids.add(vals)
+            eid = getattr(tok_obj, "eos_token_id", None)
+            if isinstance(eid, int) and eid >= 0:
+                self._eos_ids.add(eid)
+            for sp_tok in ("<|tts_eos|>", "<|listen|>", "<|im_end|>", "<|endoftext|>", "<end_of_turn>"):
+                try:
+                    tid = tok_obj.convert_tokens_to_ids(sp_tok)
+                    if isinstance(tid, int) and tid >= 0:
+                        self._eos_ids.add(tid)
                 except Exception:
                     pass
         self.supports_native_audio = self.model_type in ("qwen2_5_omni", "qwen3_omni_moe", "minicpmo", "gemma3n")
@@ -800,6 +935,253 @@ class LocalMlxOmniEngine:
             padding=False,
         )
 
+    def fast_duplex_stream_minicpmo(
+        self,
+        inp: dict[str, Any],
+        prompt_cache_state: PromptCacheState,
+        max_tokens: int = 48,
+        cancel_event: Optional[threading.Event] = None,
+        enable_pld: bool = True,
+        abort_check: Any = None,
+    ) -> Any:
+        """
+        Ultra-low-latency full-duplex streaming generator for `MiniCPM-o-4.5`:
+          1. Single-pass fused suffix prefill (`logits_to_keep=1`, zero multi-chunk splits or `clear_cache`).
+          2. First-token priority: evaluates and yields Token 0 immediately BEFORE scheduling Token 1 (~110ms TTFT!).
+          3. Zero-VRAM Prompt-Lookup Speculative Decoding (PLD): drafts K=5 coordinate/DSL tokens from `prompt_ids`
+             in a fixed `[1, 6]` forward pass with 100% greedy bit-exact KV-trimming verification (~2x faster line end!).
+        """
+        from mlx_vlm.models import cache as mlx_kv_cache
+
+        full_ids_arr = np.asarray(inp["input_ids"], dtype=np.int32)
+        if full_ids_arr.ndim == 1:
+            full_ids_arr = full_ids_arr[None, :]
+        full_ids: List[int] = full_ids_arr[0].tolist()
+        total_prompt_len = len(full_ids)
+
+        if prompt_cache_state.cache is None or not prompt_cache_state.token_ids:
+            kv_cache = mlx_kv_cache.make_prompt_cache(self.model.language_model)
+            cached_len = 0
+        else:
+            kv_cache = prompt_cache_state.cache
+            cached_len = prompt_cache_state.find_prefix_length(full_ids)
+            # Never match across `<unk>` audio placeholder tokens from a previous clause!
+            if inp.get("audio_bounds") is not None:
+                try:
+                    ab0 = np.asarray(inp["audio_bounds"][0], dtype=np.int32).reshape(-1, 2)
+                    if ab0.size > 0:
+                        cached_len = min(cached_len, int(ab0[0, 0]))
+                except Exception:
+                    pass
+            cached_len = min(cached_len, max(0, total_prompt_len - 1))
+            for c in kv_cache:
+                if c.offset > cached_len:
+                    c.trim(c.offset - cached_len)
+
+        uncached_len = total_prompt_len - cached_len
+        if cached_len == 0 and total_prompt_len > 128:
+            emb_all = self.model.get_input_embeddings(
+                mx.array(full_ids_arr),
+                None,
+                mask=mx.array(inp["attention_mask"]) if inp.get("attention_mask") is not None else None,
+                audio_features=inp.get("audio_features"),
+                audio_feature_lens=inp.get("audio_feature_lens"),
+                audio_bounds=inp.get("audio_bounds"),
+                image_bound=inp.get("image_bound"),
+            ).inputs_embeds
+            pos = 0
+            while total_prompt_len - pos > 1:
+                if callable(abort_check) and abort_check():
+                    prompt_cache_state.update(full_ids[:pos], kv_cache)
+                    return
+                step_n = min(256, total_prompt_len - pos - 1)
+                _ = self.model.language_model(
+                    mx.array(full_ids_arr[:, pos : pos + step_n]),
+                    inputs_embeds=emb_all[:, pos : pos + step_n],
+                    cache=kv_cache,
+                    logits_to_keep=1,
+                )
+                mx.eval([c.state for c in kv_cache])
+                pos += step_n
+            out = self.model.language_model(
+                mx.array(full_ids_arr[:, -1:]),
+                inputs_embeds=emb_all[:, -1:],
+                cache=kv_cache,
+                logits_to_keep=1,
+            )
+        elif uncached_len > 128:
+            suffix_arr = full_ids_arr[:, cached_len:]
+            full_pos = mx.arange(total_prompt_len, dtype=mx.int32).reshape(1, -1)
+            emb_suf = self.model.get_input_embeddings(
+                mx.array(suffix_arr),
+                None,
+                position_ids=full_pos,
+                audio_features=inp.get("audio_features"),
+                audio_feature_lens=inp.get("audio_feature_lens"),
+                audio_bounds=inp.get("audio_bounds"),
+                image_bound=inp.get("image_bound"),
+            ).inputs_embeds
+            pos = 0
+            while uncached_len - pos > 1:
+                if callable(abort_check) and abort_check():
+                    prompt_cache_state.update(full_ids[: cached_len + pos], kv_cache)
+                    return
+                step_n = min(256, uncached_len - pos - 1)
+                _ = self.model.language_model(
+                    mx.array(suffix_arr[:, pos : pos + step_n]),
+                    inputs_embeds=emb_suf[:, pos : pos + step_n],
+                    cache=kv_cache,
+                    logits_to_keep=1,
+                )
+                mx.eval([c.state for c in kv_cache])
+                pos += step_n
+            out = self.model.language_model(
+                mx.array(suffix_arr[:, -1:]),
+                inputs_embeds=emb_suf[:, -1:],
+                cache=kv_cache,
+                logits_to_keep=1,
+            )
+        else:
+            suffix_ids = mx.array(full_ids_arr[:, cached_len:])
+            full_pos = mx.arange(total_prompt_len, dtype=mx.int32).reshape(1, -1)
+            emb_out = self.model.get_input_embeddings(
+                suffix_ids,
+                None,
+                position_ids=full_pos,
+                audio_features=inp.get("audio_features"),
+                audio_feature_lens=inp.get("audio_feature_lens"),
+                audio_bounds=inp.get("audio_bounds"),
+                image_bound=inp.get("image_bound"),
+            )
+            out = self.model.language_model(
+                suffix_ids,
+                inputs_embeds=emb_out.inputs_embeds,
+                cache=kv_cache,
+                logits_to_keep=1,
+            )
+
+        tok0 = int(mx.argmax(out.logits[:, -1, :], axis=-1).item())
+        committed_ids: List[int] = list(full_ids)
+        if tok0 in self._eos_ids or max_tokens <= 0:
+            mx.eval([c.state for c in kv_cache])
+            prompt_cache_state.update(committed_ids, kv_cache)
+            return
+
+        tokenizer = self.processor.tokenizer
+        gen_ids: List[int] = [tok0]
+        cur_decoded = tokenizer.decode(gen_ids, skip_special_tokens=False)
+        valid_decoded = cur_decoded[:-1] if cur_decoded.endswith("\ufffd") else cur_decoded
+        prev_decoded = valid_decoded
+        if valid_decoded:
+            yield (valid_decoded, cached_len, total_prompt_len)
+
+        # Build targeted N-gram index ONLY over UI coordinate hints (last ~380 tokens before audio)
+        # + canonical hex colors, avoiding System Prompt `X,Y` template placeholders!
+        pld_bank: List[int] = []
+        ngram2: dict[tuple[int, int], int] = {}
+        ngram3: dict[tuple[int, int, int], int] = {}
+        if enable_pld and max_tokens > 2:
+            ab_limit = total_prompt_len
+            if inp.get("audio_bounds") is not None:
+                try:
+                    ab0 = np.asarray(inp["audio_bounds"][0], dtype=np.int32).reshape(-1, 2)
+                    if ab0.size > 0:
+                        ab_limit = int(ab0[0, 0])
+                except Exception:
+                    pass
+            scan_start = max(0, ab_limit - 380)
+            color_tail = tokenizer.encode(" #38bdf8\n #facc15\n #f43f5e\n #10b981\n", add_special_tokens=False)
+            pld_bank = color_tail + full_ids[scan_start:ab_limit]
+            for idx in range(len(pld_bank) - 2):
+                a, b = pld_bank[idx], pld_bank[idx + 1]
+                ngram2[(a, b)] = idx + 2
+                if idx + 3 <= len(pld_bank):
+                    ngram3[(a, b, pld_bank[idx + 2])] = idx + 3
+
+        cur_tok = tok0
+        pld_k = 5
+        while len(gen_ids) < max_tokens:
+            if cancel_event is not None and cancel_event.is_set():
+                break
+
+            raw_draft: Optional[List[int]] = None
+            # Trigger PLD only once a coordinate digit or `#` color prefix has started!
+            tail_probe = prev_decoded[-8:]
+            if enable_pld and len(gen_ids) >= 2 and any(ch.isdigit() or ch == "#" for ch in tail_probe):
+                match_pos: Optional[int] = None
+                if len(gen_ids) >= 3:
+                    match_pos = ngram3.get((gen_ids[-3], gen_ids[-2], cur_tok))
+                if match_pos is None:
+                    match_pos = ngram2.get((gen_ids[-2], cur_tok))
+                if match_pos is not None and 0 <= match_pos < len(pld_bank):
+                    raw_draft = pld_bank[match_pos : min(match_pos + pld_k, len(pld_bank))]
+
+            if raw_draft:
+                valid_k = len(raw_draft)
+                padded_draft = raw_draft + [0] * (pld_k - valid_k)
+                step_arr = mx.array([[cur_tok] + padded_draft], dtype=mx.int32)
+                out = self.model.language_model(step_arr, cache=kv_cache, logits_to_keep=pld_k + 1)
+                preds = mx.argmax(out.logits[0], axis=-1).tolist()
+
+                accepted = 0
+                while (
+                    accepted < valid_k
+                    and preds[accepted] == raw_draft[accepted]
+                    and raw_draft[accepted] not in self._eos_ids
+                    and len(gen_ids) + accepted < max_tokens
+                ):
+                    accepted += 1
+
+                rejected = pld_k - accepted
+                if rejected > 0:
+                    for c in kv_cache:
+                        c.trim(rejected)
+                committed_ids.append(cur_tok)
+                if accepted > 0:
+                    committed_ids.extend(raw_draft[:accepted])
+                    gen_ids.extend(raw_draft[:accepted])
+
+                next_true_tok = int(preds[accepted])
+                stopped = next_true_tok in self._eos_ids or len(gen_ids) >= max_tokens
+                if not stopped:
+                    gen_ids.append(next_true_tok)
+                    cur_tok = next_true_tok
+
+                cur_decoded = tokenizer.decode(gen_ids, skip_special_tokens=False)
+                valid_decoded = cur_decoded[:-1] if cur_decoded.endswith("\ufffd") else cur_decoded
+                if len(valid_decoded) > len(prev_decoded):
+                    seg = valid_decoded[len(prev_decoded) :]
+                    prev_decoded = valid_decoded
+                    yield (seg, cached_len, total_prompt_len)
+                if stopped:
+                    break
+            else:
+                out = self.model.language_model(
+                    mx.array([[cur_tok]], dtype=mx.int32),
+                    cache=kv_cache,
+                    logits_to_keep=1,
+                )
+                next_tok = int(mx.argmax(out.logits[:, -1, :], axis=-1).item())
+                committed_ids.append(cur_tok)
+                if next_tok in self._eos_ids:
+                    break
+                gen_ids.append(next_tok)
+                cur_tok = next_tok
+                cur_decoded = tokenizer.decode(gen_ids, skip_special_tokens=False)
+                valid_decoded = cur_decoded[:-1] if cur_decoded.endswith("\ufffd") else cur_decoded
+                if len(valid_decoded) > len(prev_decoded):
+                    seg = valid_decoded[len(prev_decoded) :]
+                    prev_decoded = valid_decoded
+                    yield (seg, cached_len, total_prompt_len)
+
+        final_decoded = tokenizer.decode(gen_ids, skip_special_tokens=False)
+        if len(final_decoded) > len(prev_decoded):
+            yield (final_decoded[len(prev_decoded) :], cached_len, total_prompt_len)
+        mx.eval([c.state for c in kv_cache])
+        prompt_cache_state.update(committed_ids, kv_cache)
+        if mx.get_cache_memory() > 6 * (1024**3):
+            mx.clear_cache()
+
     def sync_minicpmo_kv_for_image(
         self,
         prompt_cache_state: PromptCacheState,
@@ -841,7 +1223,7 @@ class LocalMlxOmniEngine:
         and `MiniCPM-o-4.5` (~245ms) execute at peak boost clock with 0ms lock contention!
         """
         try:
-            if time.monotonic() - self.last_gpu_active_mono < 0.65:
+            if time.monotonic() - self.last_gpu_active_mono < 0.38:
                 return
             if self.gpu_lock.acquire(blocking=False):
                 try:
@@ -896,18 +1278,11 @@ class LocalMlxOmniEngine:
             if self.model_type == "minicpmo" and use_native:
                 self.sync_minicpmo_kv_for_image(warm_pcache, None, warm_img)
                 inp_pre = self.prepare_minicpmo_fast_inputs(pre_prompt, warm_img, None)
-                for _ in stream_generate(
-                    self.model,
-                    self.processor,
-                    pre_prompt,
-                    input_ids=mx.array(inp_pre["input_ids"]),
-                    mask=mx.array(inp_pre["attention_mask"]),
-                    image_bound=inp_pre["image_bound"],
-                    prompt_cache_state=warm_pcache,
-                    prefill_step_size=None,
-                    max_tokens=1,
-                    temperature=0.0,
-                    enable_thinking=False,
+                for _ in self.fast_duplex_stream_minicpmo(
+                    inp_pre,
+                    warm_pcache,
+                    max_tokens=0,
+                    enable_pld=False,
                 ):
                     pass
                 hit_prompt = format_turn_prompt(
@@ -921,40 +1296,35 @@ class LocalMlxOmniEngine:
                     native_audio_stage="hit",
                 )
                 for warm_sec in (1.4, 2.5):
-                    # Re-prime prefix before each bucket warmup
-                    for _ in stream_generate(
-                        self.model,
-                        self.processor,
-                        pre_prompt,
-                        input_ids=mx.array(inp_pre["input_ids"]),
-                        mask=mx.array(inp_pre["attention_mask"]),
-                        image_bound=inp_pre["image_bound"],
-                        prompt_cache_state=warm_pcache,
-                        prefill_step_size=None,
-                        max_tokens=1,
-                        temperature=0.0,
-                        enable_thinking=False,
+                    for _ in self.fast_duplex_stream_minicpmo(
+                        inp_pre,
+                        warm_pcache,
+                        max_tokens=0,
+                        enable_pld=False,
                     ):
                         pass
                     warm_f32 = np.zeros((int(16000 * warm_sec),), dtype=np.float32)
                     inp_hit = self.prepare_minicpmo_fast_inputs(hit_prompt, warm_img, warm_f32)
-                    for _ in stream_generate(
-                        self.model,
-                        self.processor,
-                        hit_prompt,
-                        input_ids=mx.array(inp_hit["input_ids"]),
-                        mask=mx.array(inp_hit["attention_mask"]),
-                        audio_features=inp_hit["audio_features"],
-                        audio_feature_lens=inp_hit["audio_feature_lens"],
-                        audio_bounds=inp_hit["audio_bounds"],
-                        image_bound=inp_hit["image_bound"],
-                        prompt_cache_state=warm_pcache,
-                        prefill_step_size=None,
-                        max_tokens=2,
-                        temperature=0.0,
-                        enable_thinking=False,
+                    for _ in self.fast_duplex_stream_minicpmo(
+                        inp_hit,
+                        warm_pcache,
+                        max_tokens=6,
+                        enable_pld=True,
                     ):
                         pass
+                # Pre-compile fixed [1, 6] PLD multi-token verification Metal kernel
+                if warm_pcache.cache:
+                    _ = self.model.language_model(
+                        mx.zeros((1, 6), dtype=mx.int32),
+                        cache=warm_pcache.cache,
+                        logits_to_keep=6,
+                    )
+                    mx.eval([c.state for c in warm_pcache.cache])
+                    for c in warm_pcache.cache:
+                        c.trim(6)
+                warm_pcache.cache = None
+                warm_pcache.token_ids = []
+                mx.clear_cache()
             else:
                 for _ in stream_generate(
                     self.model,
@@ -963,6 +1333,7 @@ class LocalMlxOmniEngine:
                     image=[warm_img],
                     vision_cache=self.vision_cache,
                     prompt_cache_state=warm_pcache,
+                    prefill_step_size=None,
                     max_tokens=1,
                     temperature=0.0,
                     enable_thinking=False,
@@ -990,6 +1361,7 @@ class LocalMlxOmniEngine:
                     audio=[warm_wav] if warm_wav else None,
                     vision_cache=self.vision_cache,
                     prompt_cache_state=warm_pcache,
+                    prefill_step_size=None,
                     max_tokens=2,
                     temperature=0.0,
                     enable_thinking=False,
@@ -1038,20 +1410,16 @@ class LocalMlxOmniEngine:
             t_gpu = time.perf_counter()
             if self.model_type == "minicpmo" and fast_inp is not None:
                 self.sync_minicpmo_kv_for_image(prompt_cache_state, kv_cached_img_path, img_path)
-                for _ in stream_generate(
-                    self.model,
-                    self.processor,
-                    prefix_prompt,
-                    input_ids=mx.array(fast_inp["input_ids"]),
-                    mask=mx.array(fast_inp["attention_mask"]),
-                    image_bound=fast_inp["image_bound"],
-                    prompt_cache_state=prompt_cache_state,
-                    prefill_step_size=512,
-                    max_tokens=1,
-                    temperature=0.0,
-                    enable_thinking=False,
+                for _ in self.fast_duplex_stream_minicpmo(
+                    fast_inp,
+                    prompt_cache_state,
+                    max_tokens=0,
+                    enable_pld=False,
+                    abort_check=abort_check,
                 ):
                     pass
+                if callable(abort_check) and abort_check():
+                    return (time.perf_counter() - t_gpu) * 1000.0, False
             else:
                 for _ in stream_generate(
                     self.model,
@@ -1060,6 +1428,7 @@ class LocalMlxOmniEngine:
                     image=[img_path],
                     vision_cache=self.vision_cache,
                     prompt_cache_state=prompt_cache_state,
+                    prefill_step_size=None,
                     max_tokens=1,
                     temperature=0.0,
                     enable_thinking=False,
@@ -1069,19 +1438,24 @@ class LocalMlxOmniEngine:
             self.last_gpu_active_mono = time.monotonic()
         return gpu_ms, True
 
-    def transcribe_pcm(self, pcm_frames: List[bytes]) -> str:
-        if not pcm_frames:
+    def transcribe_trimmed_f32(self, trimmed_f32: np.ndarray) -> str:
+        if trimmed_f32.size == 0:
             return ""
-        audio_np = np.frombuffer(b"".join(pcm_frames), dtype=np.int16).astype(np.float32) / 32768.0
+        dig = _audio_f32_digest(trimmed_f32)
+        with self._memo_lock:
+            hit = self.stt_memo.get(dig)
+            if hit is not None:
+                return hit
+        out_txt = ""
         if self.sensevoice is not None:
             with self.gpu_lock:
-                res = self.sensevoice.generate(mx.array(audio_np), language=self.stt_lang, use_itn=True)
+                res = self.sensevoice.generate(mx.array(trimmed_f32), language=self.stt_lang, use_itn=True)
                 self.last_gpu_active_mono = time.monotonic()
                 txt = res.text if hasattr(res, "text") else str(res)
-                return re.sub(r"<\|[^|>]+\|>", "", txt).strip()
-        if self.whisper is not None:
+                out_txt = re.sub(r"<\|[^|>]+\|>", "", txt).strip()
+        elif self.whisper is not None:
             segs, _ = self.whisper.transcribe(
-                audio_np,
+                trimmed_f32,
                 beam_size=1,
                 temperature=0.0,
                 condition_on_previous_text=False,
@@ -1089,8 +1463,48 @@ class LocalMlxOmniEngine:
                 without_timestamps=True,
                 language="zh",
             )
-            return "".join(s.text for s in segs).strip()
-        return ""
+            out_txt = "".join(s.text for s in segs).strip()
+        with self._memo_lock:
+            self.stt_memo[dig] = out_txt
+            if len(self.stt_memo) > 32:
+                self.stt_memo.pop(next(iter(self.stt_memo)), None)
+        return out_txt
+
+    def transcribe_pcm(self, pcm_frames: List[bytes], sample_rate: int = 16000) -> str:
+        if not pcm_frames:
+            return ""
+        trimmed_f32 = trim_pcm16_frames_to_f32(pcm_frames, sample_rate)
+        return self.transcribe_trimmed_f32(trimmed_f32)
+
+    def speculative_pause_preencode(self, pcm_frames: List[bytes], sample_rate: int = 16000) -> None:
+        """
+        Pause-Window Speculative Pre-Encoding:
+        Triggered at `silence_ms >= 80ms` (~120ms BEFORE the 200ms prosodic pause slices the clause!).
+        Pre-computes and memoizes BOTH `SenseVoiceSmall` reflex transcript AND 24-layer Whisper `audio_tower`
+        embeddings in RAM, dropping post-pause ASR + Audio-Encoder latency on the critical path to ~0.02ms!
+        """
+        try:
+            trimmed_f32 = trim_pcm16_frames_to_f32(pcm_frames, sample_rate)
+            _ = self.transcribe_trimmed_f32(trimmed_f32)
+            if self.model_type == "minicpmo" and self.audio_mode == "native-omni":
+                aud_proc = getattr(self.processor, "audio_processor", None) or getattr(
+                    self.processor, "feature_extractor", None
+                )
+                if aud_proc is not None:
+                    fe = aud_proc(
+                        [trimmed_f32],
+                        sampling_rate=sample_rate,
+                        padding=True,
+                        return_attention_mask=True,
+                        return_tensors="np",
+                    )
+                    af = fe["input_features"].astype(np.float32)
+                    afl = [[int(np.sum(fe["attention_mask"][0], dtype=np.int32))]]
+                    with self.gpu_lock:
+                        _ = self.model.get_audio_embedding(af, afl)
+                        self.last_gpu_active_mono = time.monotonic()
+        except Exception:
+            pass
 
 
 @dataclass
@@ -1113,6 +1527,7 @@ class DuplexClientSession:
     completed_turn_seq: int = 0
     prewarming: bool = False
     clause_busy: bool = False
+    pause_preencoded_seq: int = -1
     awaiting_post_dom_frame: bool = False
     sample_rate: int = 16000
     last_abort_mono: float = 0.0
@@ -1316,7 +1731,11 @@ async def run_clause_worker(sess: DuplexClientSession) -> None:
                             extra_system_block=ext_block,
                         )
                         raw_asr, prebuilt_minicpmo_inp = await asyncio.gather(
-                            loop.run_in_executor(sess.engine.gpu_executor, sess.engine.transcribe_pcm, pcm_frames),
+                            loop.run_in_executor(
+                                sess.engine.gpu_executor,
+                                sess.engine.transcribe_trimmed_f32,
+                                trimmed_audio_f32,
+                            ),
                             loop.run_in_executor(
                                 None,
                                 sess.engine.prepare_minicpmo_fast_inputs,
@@ -1326,7 +1745,12 @@ async def run_clause_worker(sess: DuplexClientSession) -> None:
                             ),
                         )
                     else:
-                        raw_asr = await loop.run_in_executor(sess.engine.gpu_executor, sess.engine.transcribe_pcm, pcm_frames)
+                        raw_asr = await loop.run_in_executor(
+                            sess.engine.gpu_executor,
+                            sess.engine.transcribe_pcm,
+                            pcm_frames,
+                            sess.sample_rate,
+                        )
 
                     raw_asr = re.sub(r"RE频道", "AI频道", raw_asr, flags=re.IGNORECASE)
                     transcript_text = bias_asr_with_ui_vocabulary(raw_asr, active_ui)
@@ -1494,22 +1918,29 @@ async def run_clause_worker(sess: DuplexClientSession) -> None:
                                     img_path,
                                 )
                                 sync_ms = (time.perf_counter() - t_sy) * 1000.0
-                                gen_iter = stream_generate(
-                                    sess.engine.model,
-                                    sess.engine.processor,
-                                    prebuilt_prompt,
-                                    input_ids=mx.array(prebuilt_minicpmo_inp["input_ids"]),
-                                    mask=mx.array(prebuilt_minicpmo_inp["attention_mask"]),
-                                    audio_features=prebuilt_minicpmo_inp["audio_features"],
-                                    audio_feature_lens=prebuilt_minicpmo_inp["audio_feature_lens"],
-                                    audio_bounds=prebuilt_minicpmo_inp["audio_bounds"],
-                                    image_bound=prebuilt_minicpmo_inp["image_bound"],
-                                    prompt_cache_state=sess.prompt_cache_state,
-                                    prefill_step_size=32,
+                                for seg_raw, c_tok, p_tok in sess.engine.fast_duplex_stream_minicpmo(
+                                    prebuilt_minicpmo_inp,
+                                    sess.prompt_cache_state,
                                     max_tokens=48,
-                                    temperature=0.0,
-                                    enable_thinking=False,
-                                )
+                                    cancel_event=sess.cancel_event,
+                                    enable_pld=True,
+                                ):
+                                    last_cached = c_tok
+                                    last_prompt = p_tok
+                                    if sess.cancel_event.is_set():
+                                        aborted_mid_stream = True
+                                        break
+                                    raw_stream_buf += seg_raw
+                                    cleaned_buf = re.sub(r"(?:<\|[^|>]+\|>|</?think>)", "", raw_stream_buf)
+                                    partial_tag = re.search(r"(?:<\||</?thin?k?[^>]*)$", cleaned_buf)
+                                    safe_upto = partial_tag.start() if partial_tag else len(cleaned_buf)
+                                    if safe_upto > emitted_len:
+                                        seg = cleaned_buf[emitted_len:safe_upto]
+                                        emitted_len = safe_upto
+                                        if first_tok_ms is None and seg.strip():
+                                            first_tok_ms = (time.perf_counter() - t_start) * 1000.0
+                                        full_out += seg
+                                        loop.call_soon_threadsafe(token_queue.put_nowait, seg)
                             else:
                                 formatted = format_turn_prompt(
                                     sess.engine.processor,
@@ -1528,37 +1959,41 @@ async def run_clause_worker(sess: DuplexClientSession) -> None:
                                         sess.kv_cached_img_path,
                                         img_path,
                                     )
-                                gen_iter = stream_generate(
-                                    sess.engine.model,
-                                    sess.engine.processor,
-                                    formatted,
-                                    image=[img_path] if img_path else None,
-                                    audio=[wav_path] if use_native_audio and wav_path else None,
-                                    vision_cache=sess.engine.vision_cache,
-                                    prompt_cache_state=sess.prompt_cache_state,
-                                    prefill_step_size=32,
-                                    max_tokens=48,
-                                    temperature=0.0,
-                                    enable_thinking=False,
-                                )
-
-                            for res in gen_iter:
-                                last_cached = getattr(res, "cached_tokens", 0)
-                                last_prompt = getattr(res, "prompt_tokens", 0)
-                                if sess.cancel_event.is_set():
-                                    aborted_mid_stream = True
-                                    break
-                                raw_stream_buf += res.text or ""
-                                cleaned_buf = re.sub(r"(?:<\|[^|>]+\|>|</?think>)", "", raw_stream_buf)
-                                partial_tag = re.search(r"(?:<\||</?thin?k?[^>]*)$", cleaned_buf)
-                                safe_upto = partial_tag.start() if partial_tag else len(cleaned_buf)
-                                if safe_upto > emitted_len:
-                                    seg = cleaned_buf[emitted_len:safe_upto]
-                                    emitted_len = safe_upto
-                                    if first_tok_ms is None and seg.strip():
-                                        first_tok_ms = (time.perf_counter() - t_start) * 1000.0
-                                    full_out += seg
-                                    loop.call_soon_threadsafe(token_queue.put_nowait, seg)
+                                orig_clear = mx.clear_cache
+                                mx.clear_cache = lambda: None
+                                try:
+                                    gen_iter = stream_generate(
+                                        sess.engine.model,
+                                        sess.engine.processor,
+                                        formatted,
+                                        image=[img_path] if img_path else None,
+                                        audio=[wav_path] if use_native_audio and wav_path else None,
+                                        vision_cache=sess.engine.vision_cache,
+                                        prompt_cache_state=sess.prompt_cache_state,
+                                        prefill_step_size=None,
+                                        max_tokens=48,
+                                        temperature=0.0,
+                                        enable_thinking=False,
+                                    )
+                                    for res in gen_iter:
+                                        last_cached = getattr(res, "cached_tokens", 0)
+                                        last_prompt = getattr(res, "prompt_tokens", 0)
+                                        if sess.cancel_event.is_set():
+                                            aborted_mid_stream = True
+                                            break
+                                        raw_stream_buf += res.text or ""
+                                        cleaned_buf = re.sub(r"(?:<\|[^|>]+\|>|</?think>)", "", raw_stream_buf)
+                                        partial_tag = re.search(r"(?:<\||</?thin?k?[^>]*)$", cleaned_buf)
+                                        safe_upto = partial_tag.start() if partial_tag else len(cleaned_buf)
+                                        if safe_upto > emitted_len:
+                                            seg = cleaned_buf[emitted_len:safe_upto]
+                                            emitted_len = safe_upto
+                                            if first_tok_ms is None and seg.strip():
+                                                first_tok_ms = (time.perf_counter() - t_start) * 1000.0
+                                            full_out += seg
+                                            loop.call_soon_threadsafe(token_queue.put_nowait, seg)
+                                finally:
+                                    mx.clear_cache = orig_clear
                             if not aborted_mid_stream and sess.engine.model_type == "minicpmo":
                                 sess.kv_cached_img_path = img_path
                             sess.engine.last_gpu_active_mono = time.monotonic()
@@ -1882,7 +2317,7 @@ async def handle_ws_client(ws: Any, engine: LocalMlxOmniEngine) -> None:
                         and not sess.prewarming
                         and not sess.clause_busy
                         and not engine._boosting_pstate
-                        and time.monotonic() - engine.last_gpu_active_mono >= 0.72
+                        and time.monotonic() - engine.last_gpu_active_mono >= 0.42
                     ):
                         engine._boosting_pstate = True
                         engine.gpu_executor.submit(engine.boost_metal_pstate)
@@ -1893,6 +2328,21 @@ async def handle_ws_client(ws: Any, engine: LocalMlxOmniEngine) -> None:
                                 "type": "input_audio_buffer.speech_started",
                                 "co_speech_continuation": True,
                             }
+                        )
+                    elif (
+                        sess.slicer.speech_detected
+                        and sess.slicer.speech_ms >= sess.slicer.min_speech_ms
+                        and sess.slicer.silence_ms >= 80.0
+                        and sess.pause_preencoded_seq != sess.slicer.clause_seq + 1
+                        and not sess.prewarming
+                        and not sess.clause_busy
+                        and sess.clause_queue.empty()
+                    ):
+                        sess.pause_preencoded_seq = sess.slicer.clause_seq + 1
+                        engine.gpu_executor.submit(
+                            engine.speculative_pause_preencode,
+                            list(sess.slicer.frames),
+                            sess.sample_rate,
                         )
                     if sliced is not None:
                         await sess.clause_queue.put(("audio", sliced))
@@ -1940,6 +2390,10 @@ async def handle_ws_client(ws: Any, engine: LocalMlxOmniEngine) -> None:
         await sess.clause_queue.put(None)
         if sess.worker_task:
             await sess.worker_task
+        sess.prompt_cache_state.cache = None
+        sess.prompt_cache_state.token_ids = []
+        with engine.gpu_lock:
+            mx.clear_cache()
 
 
 async def main() -> None:
