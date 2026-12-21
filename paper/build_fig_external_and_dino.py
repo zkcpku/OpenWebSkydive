@@ -179,7 +179,7 @@ def main() -> None:
     # ------------------------------------------------------------------
     # Panel (c): Live 60.0 fps Pure-Visual Chrome Dino Capture (HI 00058)
     # ------------------------------------------------------------------
-    ax3.imshow(np.asarray(dino_img), interpolation="lanczos")
+    ax3.imshow(np.asarray(dino_img), interpolation="nearest")
     ax3.set_xticks([])
     ax3.set_yticks([])
     for sp in ax3.spines.values():
@@ -242,7 +242,7 @@ def main() -> None:
         color="#334155",
     )
 
-    fig.savefig(OUT_PDF, bbox_inches="tight", pad_inches=0.03)
+    fig.savefig(OUT_PDF, dpi=550, bbox_inches="tight", pad_inches=0.03)
     plt.close(fig)
     print(f"[fig] Wrote {OUT_PDF} ({OUT_PDF.stat().st_size / 1024:.1f} KiB)")
 

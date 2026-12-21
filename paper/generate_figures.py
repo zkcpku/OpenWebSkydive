@@ -214,10 +214,10 @@ def build_fig4_replica_and_suites(ablations: dict) -> None:
 
     shot_path = ART / "qqnews-replica-digest-overlay.png"
     if shot_path.exists():
-        img = Image.open(shot_path)
+        img = Image.open(shot_path).convert("RGB")
         w, h = img.size
-        cropped = img.crop((0, 0, w, int(h * 0.68)))
-        ax1.imshow(cropped)
+        cropped = img.crop((0, 0, w, int(h * 0.645)))
+        ax1.imshow(np.asarray(cropped), interpolation="lanczos")
     ax1.set_xticks([])
     ax1.set_yticks([])
     for sp in ax1.spines.values():
@@ -264,7 +264,7 @@ def build_fig4_replica_and_suites(ablations: dict) -> None:
     ax2.legend(loc="lower right", ncol=1, frameon=True, facecolor="white", framealpha=0.95, edgecolor="none", fontsize=7.1)
 
     fig.tight_layout(pad=1.0)
-    fig.savefig(FIG_DIR / "fig4_qqnews_live_traces.pdf", format="pdf", bbox_inches="tight", pad_inches=0.03)
+    fig.savefig(FIG_DIR / "fig4_qqnews_live_traces.pdf", format="pdf", dpi=550, bbox_inches="tight", pad_inches=0.03)
     plt.close(fig)
 
 
