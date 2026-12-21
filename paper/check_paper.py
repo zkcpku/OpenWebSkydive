@@ -162,6 +162,7 @@ def main():
         "fig_accel_and_scaling.pdf",
         "fig3_parser_and_valve.pdf",
         "fig4_qqnews_live_traces.pdf",
+        "fig_external_and_dino.pdf",
         "fig_flame_s1.pdf",
         "fig_flame_s2.pdf",
         "fig_flame_s3.pdf",

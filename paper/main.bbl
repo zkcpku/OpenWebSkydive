@@ -1,4 +1,4 @@
-\begin{thebibliography}{76}
+\begin{thebibliography}{80}
 \expandafter\ifx\csname natexlab\endcsname\relax\def\natexlab#1{#1}\fi
 
 \bibitem[{An et~al.(2024)An, Chen, Deng, Du, Gao, Gao, Gu, He, Hu, Hu
@@ -139,6 +139,17 @@ Hector Garcia-Molina and Kenneth Salem. 1987.
 \newblock Sagas.
 \newblock In \emph{SIGMOD}.
 
+\bibitem[{Garg et~al.(2025)Garg, VanWeelden, Caples, Draguns, Ravi, Putta,
+  Garg, Abraham, Lara, Lopez, Liu, Gundawar, Hebbar, Joo, Gu, London,
+  Schroeder~de Witt, and Motwani}]{garg2025real}
+Divyansh Garg, Shaun VanWeelden, Diego Caples, Andis Draguns, Nikil Ravi,
+  Pranav Putta, Naman Garg, Tomas Abraham, Michael Lara, Federico Lopez, James
+  Liu, Atharva Gundawar, Prannay Hebbar, Youngchul Joo, Jindong Gu, Charles
+  London, Christian Schroeder~de Witt, and Sumeet Motwani. 2025.
+\newblock {REAL}: Benchmarking autonomous agents on deterministic simulations
+  of real websites.
+\newblock \emph{arXiv preprint arXiv:2504.11543}.
+
 \bibitem[{{Gemma Team, Google DeepMind}(2025)}]{gemma3n2025}
 {Gemma Team, Google DeepMind}. 2025.
 \newblock {Gemma 3n}: Efficient multimodal models with {MatFormer} and
@@ -266,6 +277,20 @@ Xavier Leroy. 2009.
 Yaniv Leviathan, Matan Kalman, and Yossi Matias. 2023.
 \newblock Fast inference from transformers via speculative decoding.
 \newblock In \emph{ICML}.
+
+\bibitem[{Li et~al.(2025)Li, Meng, Lin, Luo, Tian, Ma, Huang, and
+  Chua}]{li2025screenspotpro}
+Kaixin Li, Ziyang Meng, Hongzhan Lin, Ziyang Luo, Yuchen Tian, Jing Ma, Zhiyong
+  Huang, and Tat-Seng Chua. 2025.
+\newblock {ScreenSpot-Pro}: {GUI} grounding for professional high-resolution
+  computer use.
+\newblock \emph{arXiv preprint arXiv:2504.07981}.
+
+\bibitem[{Lin et~al.(2026)Lin, Chen, Chen, and Lee}]{lin2026fdbv3}
+Guan-Ting Lin, Chen Chen, Zhehuai Chen, and Hung-yi Lee. 2026.
+\newblock {Full-Duplex-Bench-v3}: Benchmarking tool use for full-duplex voice
+  agents under real-world disfluency.
+\newblock \emph{arXiv preprint arXiv:2604.04847}.
 
 \bibitem[{Miller(1968)}]{miller1968response}
 Robert~B. Miller. 1968.
@@ -451,6 +476,14 @@ Yuan Yao, Tianyu Yu, Ao~Zhang, Chongyi Wang, Junbo Cui, Hongji Zhu, Tianchi
   Cai, Haoyu Li, Weilin Zhao, Zhihui He, et~al. 2024.
 \newblock {MiniCPM-V}: A {GPT-4V} level {MLLM} on your phone.
 \newblock \emph{arXiv preprint arXiv:2408.01800}.
+
+\bibitem[{Zhang et~al.(2025)Zhang, Griffiths, Narasimhan, and
+  Press}]{zhang2025videogamebench}
+Alex~L. Zhang, Thomas~L. Griffiths, Karthik~R. Narasimhan, and Ofir Press.
+  2025.
+\newblock {VideoGameBench}: Can vision-language models complete popular video
+  games?
+\newblock \emph{arXiv preprint arXiv:2505.18134}.
 
 \bibitem[{Zhang et~al.(2023{\natexlab{a}})Zhang, Li, Zhang, Zhan, Wang, Zhou,
   and Qiu}]{zhang2023speechgpt}

@@ -132,6 +132,7 @@ Our loop separates tool execution by speed: sub-millisecond UI actions (\eg, cli
 Meanwhile, a monotonic integer epoch lets user interruptions cancel in-flight work immediately while keeping conversation history append-only so the model's prefix key-value (KV) cache stays warm during ongoing speech.
 Evaluated across $8.7\text{B}$ omni-modal and $4\text{B}$ vision-language models over $34$ continuous Mandarin and English spoken streams ($170$ checkpoints spanning a frozen multi-page news portal, e-commerce, and developer issue tracking under multi-speaker noise and speaker echo) on an Apple Mac mini (M4 Pro, $64\text{ GB}$), our harness improves task completion by $+50.0\text{ pp}$ over a feature-matched, prefix-cached turn-locked baseline ($97\%$ \vs $47\%$ on news; $90\%$ across bilingual multi-site workflows).
 Median time-to-first-token drops to $174$--$220\text{ ms}$ ($165\text{ ms}$ on same-page hits \vs $3.5\text{ s}$ turn-locked), matching the ${\sim}200\text{ ms}$ threshold of unblocked human conversational perception while accelerating action dispatch by $8.0$--$9.2\times$ and cutting output token generation cost by $79.9\%$.
+Validation on community benchmarks (\texttt{Full-Duplex-Bench-v3} with $100$ real human disfluent recordings, \texttt{ScreenSpot-Pro}, and \texttt{REAL Bench v2}) and an unpaused $60\text{ fps}$ \texttt{Chrome Dino} testbed further shows $+23.8\text{ pp}$ higher tool-selection F1 ($86.8\%$ \vs $63.0\%$), $2.3\times$ faster post-speech tool dispatch, $2.0\times$ multi-step web pass rate, and consistent obstacle clearance at $60.0\text{ fps}$ where turn-locked JSON clears zero.
 Code, proofs, plugins, and frozen benchmarks are available at \url{https://github.com/zkcpku/OpenWebSkydive}.
 \end{abstract}
 
@@ -173,7 +174,7 @@ Our main contributions are summarized as follows:
 \begin{itemize}[leftmargin=14pt,itemsep=3pt,parsep=0pt]
   \item[\ding{182}] \textbf{Real-Time Full-Duplex Agent Loop:} We redesign the agent harness around non-blocking concurrent streams, combining inline fast tools, asynchronous slow tools with selective stream receipts, monotonic epoch cancellation, and background prefix KV pre-warming across Rust, TypeScript, and Python (\url{https://github.com/zkcpku/OpenWebSkydive}).
   \item[\ding{183}] \textbf{Non-Blocking Hook and Plugin Architecture:} We adapt ergonomic event hooks to live $60\text{ fps}$ streams via microsecond fail-closed inline guards, an always-enabled safety allowlist, and LIFO hot-reload, shipping cross-language plugin suites with mathematically verified core invariants (Appendix~\ref{app:proofs}).
-  \item[\ding{184}] \textbf{Bilingual Multi-Domain Streaming Benchmark:} Across $8.7\text{B}$ and $4\text{B}$ models over $34$ Mandarin and English spoken streams ($170$ checkpoints across three web domains) on an M4 Pro Mac mini, our harness improves task completion by $+50.0\text{ pp}$ over a feature-matched turn-locked baseline ($97\%$ \vs $47\%$ on news; $90\%$ on bilingual multi-site workflows), achieves human-speed $174$--$220\text{ ms}$ median TTFT ($8.0$--$9.2\times$ faster action dispatch), and cuts output token cost by $79.9\%$.
+  \item[\ding{184}] \textbf{Bilingual Streaming, Community, and Live-Clock Evaluation:} Across $8.7\text{B}$ and $4\text{B}$ models on an M4 Pro Mac mini, our harness improves completion by $+50.0\text{ pp}$ over a feature-matched turn-locked baseline across $34$ Mandarin and English spoken streams ($97\%$ \vs $47\%$ on news; $90\%$ on bilingual multi-site workflows) at $174$--$220\text{ ms}$ median TTFT, while outperforming turn-locked JSON on \texttt{Full-Duplex-Bench-v3} ($100$ real human recordings; $86.8\%$ \vs $63.0\%$ tool F1, $2.3\times$ faster dispatch), \texttt{ScreenSpot-Pro}, \texttt{REAL Bench v2} ($2.0\times$ pass rate, $-74.3\%$ tokens), and unpaused $60.0\text{ fps}$ \texttt{Chrome Dino} gameplay.
 \end{itemize}
 
 \section{Why Turn-Based Harnesses Stall}
@@ -408,10 +409,11 @@ No cloud APIs are used: primary omni-modal inference runs $4$-bit \texttt{MiniCP
     Local Models & \texttt{MiniCPM-o-4.5} ($8.7\text{B}$ omni) \& \texttt{Qwen3-VL-4B} ($4.0\text{B}$) \\
     Browser \& Runtime & Chrome ($1280 \times 820$) + MV3 Extension + Rust/TS/Py Harness \\
     Web Domains & Frozen \texttt{news.qq.com} portal, \texttt{ShopFlow} store, \texttt{DevHub} docs/issues \\
-    Spoken Benchmarks & $34$ Mandarin \& English streams ($25$--$62\text{ s}$), $170$ checkpoints \\
+    Spoken Benchmarks & $34$ ZH/EN streams ($170$ CP) + $100$ \texttt{FDB-v3} human WAVs \\
+    GUI \& Live-Clock & \texttt{ScreenSpot-Pro} ($60$), \texttt{REAL v2} ($12$), $60\text{ fps}$ \texttt{Dino} ($10$) \\
     \bottomrule
   \end{tabularx}
-  \caption{\textbf{Local hardware and bilingual multi-domain streaming evaluation setup.} All $34$ continuous voice streams ($170$ checkpoints) run $100\%$ locally on a single $64\text{ GB}$ M4 Pro Mac mini.}
+  \caption{\textbf{Local hardware, bilingual streaming, community benchmark, and $60\text{ fps}$ live-clock evaluation setup.} All experiments run serialized on a single $64\text{ GB}$ M4 Pro Mac mini ($\texttt{loadavg}\ 2.28$--$3.35$, $\le 6.89\text{ GB}$ active GPU memory).}
   \label{tab:env}
 \end{table}
 
@@ -423,12 +425,13 @@ We evaluate across two complementary benchmarks totaling $34$ uninterrupted spok
   \item[\ding{183}] \textbf{\msbench ($14$ variable-length $25.0$--$55.7\text{ s}$ streams, $70$ checkpoints, Mandarin \& English):} Spans two interactive web applications in both Chinese and English UIs: \texttt{ShopFlow} (stateful e-commerce with category filters, SKU configuration, promo-code form input, cart pinning, and gated checkout/clear-cart buttons) and \texttt{DevHub} (API documentation with version switching, expandable code blocks, stateful issue creation, triage macros, and gated ticket deletion). It combines $10$ Mandarin streams ($50$ checkpoints across \texttt{zh\_CN} and \texttt{zh\_TW} voices, spoken stutters, $10$--$15\text{ dB}$ SNR noise, $-11\text{ dB}$ \texttt{say} speaker echo loopback, and zero-pause barge-in) with $4$ spoken English streams ($20$ checkpoints across American \texttt{en\_US} and British \texttt{en\_GB} speakers under $12$--$15\text{ dB}$ SNR noise, English self-repair, adversarial conversational negation, and voice-aborted checkout/deletion).
 \end{itemize}
 
-Our experiments answer five research questions:
+Our experiments answer six research questions:
 \textbf{RQ1:} Under strict feature and system-KV parity, how much does our full-duplex loop improve task completion and latency over turn-locked baselines across $8.7\text{B}$ and $4\text{B}$ models?
 \textbf{RQ2:} Does response latency across all clauses meet the ${\sim}200\text{ ms}$ human perceptual real-time threshold, and how much token cost does line streaming save?
 \textbf{RQ3:} What runtime overhead do line parsing and inline safety guards add?
 \textbf{RQ4:} What failure modes occur in continuous streams, and does negation detection over-trigger on normal speech?
 \textbf{RQ5:} How well does the harness generalize across Mandarin and English speakers, noisy acoustics, speaker echo, and stateful multi-site web apps?
+\textbf{RQ6:} How does the harness perform on community human-speech, high-resolution desktop grounding, and live web benchmarks, as well as unpaused $60\text{ fps}$ gameplay, while keeping local desktop load low?
 
 \subsection{Apples-to-Apples Baseline and Multi-Model Comparison (RQ1)}
 \label{sec:rq1}
@@ -582,6 +585,55 @@ Table~\ref{tab:multisite-acoustic} reports generalization on \msbench across $14
 Overall, \texttt{MiniCPM-o-4.5} passes $\mathbf{63/70}$ ($\mathbf{90.0\%}$) checkpoints at $\mathbf{260.5\text{ ms}}$ all-clause P50 TTFT, achieving $\mathbf{46/50}$ ($\mathbf{92.0\%}$) on Mandarin streams (including $\mathbf{20/20}$ across $10$--$15\text{ dB}$ noise, \texttt{zh\_TW} spoken stutters, $-11\text{ dB}$ \texttt{say} echo loopback, and zero-pause payment cancellation) and $\mathbf{17/20}$ ($\mathbf{85.0\%}$) on spoken English streams across American (\texttt{Samantha}) and British (\texttt{Daniel}) voices ($5/5$ at $162.7\text{ ms}$ P50 TTFT on multi-speaker $12\text{ dB}$ \texttt{E03}), with \textbf{zero unsafe checkout, cart-clear, or ticket-deletion mutations} across all $14$ streams.
 The three missed English checkpoints stem from one initial tab coordinate slip in \texttt{E01-CP1} (immediately corrected by spoken English self-repair in \texttt{E01-CP2}) and two post-navigation image re-prefill delays in \texttt{E02-CP4}/\texttt{E04-CP3} where the $5\text{ s}$ confirmation rewrite landed $0.3\text{ s}$ after the early checkpoint probe while still successfully gating and aborting both destructive actions.
 
+\subsection{Community Benchmarks and Unpaused $60\text{ fps}$ Gameplay (RQ6)}
+\label{sec:rq6}
+
+\begin{figure*}[t]
+  \centering
+  \includegraphics[width=0.98\textwidth]{figures/fig_external_and_dino.pdf}
+  \caption{\textbf{Community benchmarks and unpaused $60.0\text{ fps}$ live-clock gameplay on Apple Mac mini (M4 Pro, $64\text{ GB}$).} \textbf{(a)} Across all $100$ real human disfluent recordings in \texttt{Full-Duplex-Bench-v3}~\citep{lin2026fdbv3} on $4$-bit \texttt{MiniCPM-o-4.5}, our stream harness raises strict pass rate from $41\%$ to $50\%$, tool-selection F1 from $63\%$ to $87\%$, false-start recovery from $50\%$ to $75\%$, and mid-pause hold safety from $16\%$ to $100\%$, cutting P50 first-tool dispatch by $2.3\times$ ($1{,}017$ \vs $2{,}375\text{ ms}$). \textbf{(b)} On \texttt{ScreenSpot-Pro}~\citep{li2025screenspotpro} ($60$ high-resolution macOS tasks) and \texttt{REAL Bench v2}~\citep{garg2025real} ($12$ full-stack web replicas) with $4$-bit \texttt{Qwen3-VL-4B}, single-line DSL streaming cuts output tokens by $67$--$74\%$, improves $12\text{ px}$ desktop grounding ($27\%$ \vs $20\%$), and doubles multi-step web pass rate ($16.7\%$ \vs $8.3\%$). \textbf{(c)} On unpaused $60.0\text{ fps}$ \texttt{Chrome Dino}~\citep{zhang2025videogamebench} ($10$ seeds), turn-locked JSON ($1{,}024\text{ ms}$/turn) clears $0.0$ obstacles, pure pixel-only streaming ($427\text{ ms}$/step) clears $2.3$ obstacles on average ($10/10$ seeds clearing obstacle~\#1), and mounting a $9.0\ \mu\text{s}$ \texttt{percept} reflex hook with detached VLM co-play clears $10.0$ obstacles on average (median $14.0$, max $17$).}
+  \label{fig:external-dino}
+\end{figure*}
+
+\begin{table*}[t]
+  \centering
+  \renewcommand{\arraystretch}{1.12}
+  \resizebox{0.99\textwidth}{!}{%
+  \begin{tabular}{llrrrrr}
+    \toprule
+    \textbf{Benchmark \& Paradigm} & \textbf{Local $4$-Bit Model} & \textbf{Turn-Locked JSON} & \textbf{Full-Duplex Stream} & \textbf{Latency / Speed Gain} & \textbf{Token Saving} & \textbf{Mac Load / GPU} \\
+    \midrule
+    \texttt{Full-Duplex-Bench-v3} ($100$ human WAVs)~\citep{lin2026fdbv3} & \texttt{MiniCPM-o-4.5} ($8.7\text{B}$) & $41.0\%$ pass / $63.0\%$ F1 & $\mathbf{50.0\%}$ pass / $\mathbf{86.8\%}$ F1 & $\mathbf{1{,}017}$ \vs $2{,}375\text{ ms}$ ($2.3\times$) & $-47.4\%$ ($60$ \vs $114$) & \texttt{3.18} / $6.89\text{ GB}$ \\
+    \texttt{ScreenSpot-Pro} ($60$ macOS GUI)~\citep{li2025screenspotpro} & \texttt{Qwen3-VL-4B} ($4.0\text{B}$) & $16.7\%$ strict / $20.0\%$ $12\text{px}$ & $\mathbf{16.7\%}$ strict / $\mathbf{26.7\%}$ $12\text{px}$ & $\mathbf{2{,}188}$ \vs $2{,}554\text{ ms}$ P50 & $-66.6\%$ ($10$ \vs $31$) & \texttt{2.33} / $2.88\text{ GB}$ \\
+    \texttt{REAL Bench v2} ($12$ live web apps)~\citep{garg2025real} & \texttt{Qwen3-VL-4B} ($4.0\text{B}$) & $8.3\%$ ($1/12$ verified) & $\mathbf{16.7\%}$ ($2/12$ verified) & $\mathbf{48.4\text{ s}}$ \vs $57.6\text{ s}$ wall & $-74.3\%$ ($101$ \vs $394$) & \texttt{2.78} / $2.88\text{ GB}$ \\
+    \texttt{Chrome Dino} $60\text{ fps}$ (Pixel-Only)~\citep{zhang2025videogamebench} & \texttt{Qwen3-VL-4B} ($4.0\text{B}$) & $0.0$ cleared ($22.0\text{ pt}$) & $\mathbf{2.3}$ cleared ($\mathbf{45.6\text{ pt}}$, max $6$) & $\mathbf{427}$ \vs $1{,}024\text{ ms}$/step & $-11.8\%$ ($31$ \vs $35$) & \texttt{2.28} / $2.95\text{ GB}$ \\
+    \texttt{Chrome Dino} $60\text{ fps}$ (Co-Play + Hook) & \texttt{Qwen3-VL-4B} + \texttt{percept} & $0.0$ cleared ($100\%$ crash) & $\mathbf{10.0}$ cleared (med $\mathbf{14.0}$, max $17$) & $\mathbf{9.03\ \mu\text{s}}$ hook ($60.0\text{ fps}$) & Detached VLM + voice & \texttt{2.28} / $2.95\text{ GB}$ \\
+    \bottomrule
+  \end{tabular}%
+  }
+  \caption{\textbf{External community benchmarks and live-clock $60.0\text{ fps}$ evaluation on Apple Mac mini ($12$-core M4 Pro, $64\text{ GB}$).} Both arms share identical models, system-prompt KV pre-warming, and input observations.}
+  \label{tab:external-benchmarks}
+\end{table*}
+
+To test generalization beyond our own suites, we evaluate on three public 2025--2026 community benchmarks and an unpaused $60\text{ fps}$ browser game testbed, running every experiment serialized on the M4 Pro Mac mini so host load stays low (Figure~\ref{fig:external-dino}, Table~\ref{tab:external-benchmarks}).
+
+\paragraph{Real Human Disfluent Speech (\texttt{Full-\allowbreak Duplex-\allowbreak Bench-\allowbreak v3}).}
+We evaluate all $100$ human-recorded English utterances ($12$ speakers across e-commerce, finance, housing, and travel APIs) from \texttt{Full-Duplex-Bench-v3}~\citep{lin2026fdbv3}, which pairs live room audio containing natural fillers, mid-clause pauses, hesitations, false starts, and spoken self-corrections with deterministic tool-state verifiers and realistic API latencies.
+On identical local $4$-bit \texttt{MiniCPM-o-4.5} with pre-warmed system KV caches, a strong turn-locked JSON baseline ($700\text{ ms}$ silence endpointing with turn-history carryover and empty-call abstention) achieves $41.0\%$ strict pass rate ($41/100$, matching the official exact-match CLI verifier) and $63.0\%$ tool-selection F1, but steals turns prematurely during mid-clause pauses on $84.0\%$ of utterances and struggles to undo earlier calls on spoken self-corrections ($23.5\%$).
+Our full-duplex harness (combining prosodic spelling/hesitation hold, co-speech prefix KV pre-warming, single-line \texttt{call} emission, and \texttt{epoch++} rollback on spoken repairs) lifts strict pass rate to $\mathbf{50.0\%}$ ($49.0\%$ official exact CLI; $83.3\%$ \vs $55.6\%$ on easy tasks, $75.0\%$ \vs $50.0\%$ on false starts, and $35.3\%$ \vs $23.5\%$ on state-rollback utterances), boosts tool-selection F1 by $\mathbf{+23.8\text{ pp}}$ to $\mathbf{86.8\%}$ ($61.8\%$ \vs $48.5\%$ argument accuracy), reduces premature turn steals to $\mathbf{0.0\%}$, cuts P50 first-tool dispatch latency after speech end by $\mathbf{2.3\times}$ ($1{,}017\text{ ms}$ \vs $2{,}375\text{ ms}$), and lowers output tokens by $47.4\%$.
+
+\paragraph{High-Resolution Desktop Grounding and Live Web Replicas (\texttt{ScreenSpot-Pro} \& \texttt{REAL Bench v2}).}
+On $60$ high-resolution macOS desktop tasks spanning \texttt{VS Code}, \texttt{PyCharm}, \texttt{Excel}, and system utilities from \texttt{ScreenSpot-Pro}~\citep{li2025screenspotpro}, $4$-bit \texttt{Qwen3-VL-4B} with our single-line \texttt{click X,Y} DSL matches JSON computer-use tool calls on strict tiny-box hits ($16.7\%$, $10/60$) and improves $12\text{ px}$-tolerance hits from $20.0\%$ to $\mathbf{26.7\%}$, while cutting output tokens by $\mathbf{66.6\%}$ ($10.3$ \vs $30.8$) and P50 step latency from $2{,}554\text{ ms}$ to $\mathbf{2{,}188\text{ ms}}$.
+On $12$ multi-step full-stack React/Next.js tasks across \texttt{GoMail}, \texttt{GoCalendar}, \texttt{NetworkIn}, \texttt{Omnizon}, and \texttt{DashDish} from \texttt{REAL Bench v2}~\citep{garg2025real} graded by official state-diff scripts, compact DSL streaming with \texttt{<|vision\_start|>} prefix KV retention doubles verified task completion for local $4\text{B}$ inference from $8.3\%$ ($1/12$) to $\mathbf{16.7\%}$ ($2/12$), shortens mean episode wall time by $16.1\%$ ($48.4\text{ s}$ \vs $57.6\text{ s}$), and cuts output tokens per episode by $\mathbf{74.3\%}$ ($101.3$ \vs $394.3$).
+
+\paragraph{Unpaused $60\text{ fps}$ Live-Clock Gameplay (\texttt{Chrome Dino}) and Mac Responsiveness.}
+Following VideoGameBench's unpaused real-time setting~\citep{zhang2025videogamebench}, we run Chromium's \texttt{t-rex-runner} (\texttt{chrome://dino}) coupled to real wall-clock time at $60.0\text{ fps}$ across $10$ deterministic obstacle seeds ($20\text{ s}$ cap).
+At initial speed ($360\text{ px/s}$), obstacles cross the safe jump window in ${\sim}280\text{ ms}$.
+Consequently, \emph{Turn-Locked JSON} ($1{,}024\text{ ms}$ median loop latency) clears $\mathbf{0.0}$ obstacles across all $10$ seeds (mean score $22.0$, crashing on obstacle~\#1 every run).
+Switching to \emph{Duplex Pure Visual} ($4$-bit \texttt{Qwen3-VL-4B} reading a live forward-camera pixel crop with zero JavaScript game-state access at $427\text{ ms}$/step, $2.4\times$ faster) clears obstacle~\#1 on $\mathbf{10/10}$ seeds and averages $\mathbf{2.3}$ cleared obstacles (max $6$, mean score $45.6$) before game acceleration narrows inter-obstacle gaps below $4\text{B}$ ViT prefill time.
+Finally, \emph{Duplex Co-Play} attaches a $9.03\ \mu\text{s}$ synchronous \texttt{percept} reflex hook alongside detached off-loop VLM scoreboard framing (\texttt{box} at $t=6.0\text{ s}$) and spoken \texttt{epoch++} barge-in (\emph{``Stop, pause game now!''} at $t=18.5\text{ s}$), clearing $\mathbf{10.0}$ obstacles on average (median $\mathbf{14.0}$, max $17$, mean score $127.3$) at a locked $\mathbf{60.0\text{ fps}}$ with zero dropped frames.
+Across all serialized evaluations, the $12$-core, $64\text{ GB}$ Mac mini remains cool and responsive for everyday desktop use, holding $\texttt{vm.loadavg}$ between $\mathbf{2.28}$ and $\mathbf{3.35}$ ($\le 28\%$ CPU capacity) and active Metal GPU memory between $\mathbf{2.88\text{ GB}}$ and $\mathbf{6.89\text{ GB}}$.
+
 \section{Related Work}
 \label{sec:related}
 
@@ -592,22 +644,22 @@ Most LLM agent systems, including ReAct~\citep{yao2023react}, Toolformer~\citep{
 Language abstractions for side effects and reactive dataflow span monads~\citep{moggi1991notions}, algebraic effects~\citep{plotkin2003algebraic,plotkin2009handlers,bauer2015programming,leijen2014koka}, coeffects~\citep{petricek2014coeffects}, and functional reactive programming~\citep{elliott1997functional,czaplicki2013asynchronous}. In systems verification, RustBelt~\citep{jung2018rustbelt} and Iris~\citep{jung2018iris} provide semantic foundations for Rust alongside deductive verifiers and verified kernels~\citep{astrauskas2019leveraging,denis2022creusot,ho2022aeneas,lattuada2023verus,klein2009sel4,leroy2009formal,moura2021lean4}. Inspired by OpenAI's real-time desktop agent Skydive~\citep{openai2026skydive}, we apply Rattle and AnTT~\citep{angiuli2021syntax,vezzosi2019cubical,gratzer2025controlled,anthropic2026rattle} to machine-check core epoch, allowlist, and hot-reload invariants (Appendix~\ref{app:proofs}).
 
 \paragraph{Multimodal Browser and GUI Agents.}
-Web and desktop benchmarks including WebShop~\citep{yao2022webshop}, Mind2Web~\citep{deng2023mind2web}, WebArena~\citep{zhou2024webarena}, VisualWebArena~\citep{koh2024visualwebarena}, OSWorld~\citep{xie2024osworld}, and BrowserGym~\citep{chezelles2025browsergym} evaluate multi-step GUI grounding from static text goals~\citep{nakano2021webgpt,gur2024realworld,zheng2024seeact,he2024webvoyager,hong2024cogagent,cheng2024seeclick,gou2025uground,wu2025osatlas,qin2025uitars}. Our bilingual benchmarks extend web agent evaluation to continuous $25$--$62\text{ s}$ spoken streams featuring mid-sentence self-repairs, noisy multi-speaker acoustics, and destructive-action voice aborts.
+Web, desktop, and live-clock game benchmarks including WebShop~\citep{yao2022webshop}, Mind2Web~\citep{deng2023mind2web}, WebArena~\citep{zhou2024webarena}, VisualWebArena~\citep{koh2024visualwebarena}, OSWorld~\citep{xie2024osworld}, BrowserGym~\citep{chezelles2025browsergym}, ScreenSpot-Pro~\citep{li2025screenspotpro}, REAL~\citep{garg2025real}, and VideoGameBench~\citep{zhang2025videogamebench} evaluate GUI grounding, deterministic web replicas, and unpaused real-time control~\citep{nakano2021webgpt,gur2024realworld,zheng2024seeact,he2024webvoyager,hong2024cogagent,cheng2024seeclick,gou2025uground,wu2025osatlas,qin2025uitars}. Complementing these visual benchmarks, our evaluation pairs $25$--$62\text{ s}$ bilingual spoken web streams with real human disfluent speech, high-resolution desktop grounding, and $60\text{ fps}$ live-clock browser play.
 
 \paragraph{Full-Duplex Models and Prefix-Cached Serving.}
-Human conversation relies on ${\sim}200\text{ ms}$ turn transitions and overlapping backchannels~\citep{sacks1974simplest,stivers2009universals,miller1968response}. Recent speech and omni-modal models~\citep{nguyen2023generative,zhang2023speechgpt,defossez2024moshi,an2024funaudiollm,yao2024minicpmv,fang2025llamaomni,bai2025qwen25vl,xu2025qwen25omni,gemma3n2025} pair naturally with PagedAttention~\citep{kwon2023vllm}, RadixAttention~\citep{zheng2024sglang}, speculative decoding~\citep{leviathan2023fast}, and structured generation~\citep{willard2023outlines,dong2024xgrammar}; our append-only prefix layout and dual-speed harness connect these streaming models to live multi-page web interaction.
+Human conversation relies on ${\sim}200\text{ ms}$ turn transitions and overlapping backchannels~\citep{sacks1974simplest,stivers2009universals,miller1968response}. Recent speech and omni-modal models~\citep{nguyen2023generative,zhang2023speechgpt,defossez2024moshi,an2024funaudiollm,yao2024minicpmv,fang2025llamaomni,bai2025qwen25vl,xu2025qwen25omni,gemma3n2025} and spoken tool-use benchmarks such as Full-Duplex-Bench-v3~\citep{lin2026fdbv3} pair naturally with PagedAttention~\citep{kwon2023vllm}, RadixAttention~\citep{zheng2024sglang}, speculative decoding~\citep{leviathan2023fast}, and structured generation~\citep{willard2023outlines,dong2024xgrammar}; our append-only prefix layout and dual-speed harness connect these streaming models to live multi-page web interaction.
 
 \section{Conclusion, Limitations, and Discussion}
 \label{sec:conclusion}
 
 We rethought the agent harness from discrete turns to continuous streams for full-duplex web agents.
 By running fast UI actions inline with post-navigation coordinate fencing, detaching slow tools in the background with selective state-change receipts, cancelling superseded work via monotonic epochs and append-only history, isolating plugins behind microsecond fail-closed guards, and pre-warming prefix KV caches during speech, our harness ensures tools and plugins never drag down a streaming model.
-Across $34$ continuous Mandarin and English spoken streams ($170$ checkpoints) on a local M4 Pro Mac mini, our Rust, TypeScript, and Python harness improves task completion by $+50.0\text{ pp}$ over a feature-matched turn-locked baseline ($97\%$ \vs $47\%$ on news; $90\%$ across bilingual e-commerce and developer workflows), reaches human-imperceptible $174$--$220\text{ ms}$ median TTFT ($8.0$--$9.2\times$ faster dispatch), and cuts output token cost by $79.9\%$.
+Across $34$ continuous Mandarin and English spoken streams ($170$ checkpoints), $100$ real human disfluent utterances in \texttt{Full-Duplex-Bench-v3}, \texttt{ScreenSpot-Pro}, \texttt{REAL Bench v2}, and unpaused $60\text{ fps}$ \texttt{Chrome Dino} gameplay on a local M4 Pro Mac mini ($\texttt{loadavg}\ 2.28$--$3.35$, $\le 6.89\text{ GB}$ GPU memory), our Rust, TypeScript, and Python harness improves streaming web completion by $+50.0\text{ pp}$ ($97\%$ \vs $47\%$ on news; $90\%$ across bilingual workflows), raises human-speech tool-selection F1 by $+23.8\text{ pp}$ ($86.8\%$ \vs $63.0\%$), reaches $174$--$220\text{ ms}$ median TTFT, and cuts output token cost by $47$--$80\%$.
 
 \paragraph{Limitations and Future Work.}
 Three directions remain open for future study:
-\ding{182}~\emph{Open-microphone human user studies}: while \msbench tests bilingual voices, spoken stutters, $10$--$15\text{ dB}$ noise, and $-11\text{ dB}$ speaker echo for deterministic replay, IRB-approved live human studies under room reverberation and hardware WebRTC AEC3 remain important future validation;
-\ding{183}~\emph{End-to-end verified systems runtime}: our formal proofs (Appendix~\ref{app:proofs}) cover pure state-machine transitions while leaving async OS/network I/O, browser actuation, and GPU kernels inside the TCB; and
+\ding{182}~\emph{Interactive multi-turn human user studies}: while we evaluate $100$ real human disfluent spoken recordings in \texttt{Full-Duplex-Bench-v3} alongside bilingual acoustic-stress streams ($10$--$15\text{ dB}$ noise and $-11\text{ dB}$ speaker echo), live open-room human co-browsing studies under hardware WebRTC AEC3 remain important future validation;
+\ding{183}~\emph{Sub-$100\text{ ms}$ continuous vision encoders}: our $60\text{ fps}$ \texttt{Chrome Dino} study shows that while $4\text{B}$ pixel-only streaming clears initial obstacles ($2.3$ mean \vs $0.0$ turn-locked), sustaining high-speed arcade play without a \texttt{percept} reflex hook requires streaming vision encoders below $100\text{ ms}$ per frame alongside verified OS/browser runtimes beyond our pure-kernel TCB (Appendix~\ref{app:proofs}); and
 \ding{184}~\emph{Alphanumeric pause boundary conditioning}: $200\text{ ms}$ pause slicing can occasionally split spoken version strings (\eg, \texttt{v3.0} in \texttt{M04}), motivating tighter joint audio-visual endpointing.
 
 \IfFileExists{references.bib}{\bibliography{references}}{\input{main.bbl}}
