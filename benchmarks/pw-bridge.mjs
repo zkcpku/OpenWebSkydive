@@ -71,6 +71,7 @@ async function main() {
         const cid = `c${nextId++}`;
         const ctx = await browser.newContext({
           viewport: { width: req.width || 1280, height: req.height || 800 },
+          deviceScaleFactor: req.scale || 1,
         });
         contexts.set(cid, ctx);
         result = cid;
