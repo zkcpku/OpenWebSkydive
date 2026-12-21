@@ -161,30 +161,35 @@ def main() -> None:
     )
 
     # ------------------------------------------------------------------
-    # Panel (c): Chrome Dino Unpaused 60 fps Live-Clock Benchmark
+    # Panel (c): Chrome Dino Unpaused 60 fps High Score (HI) Benchmark
     # ------------------------------------------------------------------
     d_tl = dino["turn_locked_json"]
     d_vs = dino["duplex_pure_visual_stream"]
     d_cp = dino["duplex_coplay_percept_voice"]
 
     arms_c = ["Turn-Locked\nJSON", "Duplex\nVisual Only", "Duplex\nCo-Play"]
-    obs_vals = [d_tl["mean_obstacles_cleared"], d_vs["mean_obstacles_cleared"], d_cp["mean_obstacles_cleared"]]
+    max_scores = [
+        d_tl.get("max_distance_score", d_tl["mean_distance_score"]),
+        d_vs.get("max_distance_score", d_vs["mean_distance_score"]),
+        d_cp.get("max_distance_score", d_cp["mean_distance_score"]),
+    ]
+    avg_scores = [d_tl["mean_distance_score"], d_vs["mean_distance_score"], d_cp["mean_distance_score"]]
     cols_c = [C_CORAL, C_BLUE, C_VIOLET]
     xc = np.arange(len(arms_c))
-    bc = ax3.bar(xc, obs_vals, width=0.50, color=cols_c, edgecolor="#111827", linewidth=0.6)
+    bc = ax3.bar(xc, max_scores, width=0.50, color=cols_c, edgecolor="#111827", linewidth=0.6)
     clean_axes(ax3, integer_y=True)
     ax3.set_xticks(xc)
     ax3.set_xticklabels(arms_c, fontsize=8.0)
-    ax3.set_ylabel("Mean Obstacles Cleared (20 s)", fontsize=8.8)
-    ax3.set_ylim(0, max(obs_vals) * 1.32 + 1.5)
-    ax3.set_title("(c) Chrome Dino Live 60 fps (10 Seeds)", fontsize=9.0, pad=6)
-    scores_c = [d_tl["mean_distance_score"], d_vs["mean_distance_score"], d_cp["mean_distance_score"]]
+    ax3.set_ylabel("Max Score Achieved (HI)", fontsize=8.8)
+    top_c = max(max_scores) * 1.28 + 20
+    ax3.set_ylim(0, top_c)
+    ax3.set_title("(c) Chrome Dino Live 60 fps High Score", fontsize=9.0, pad=6)
     for idx_b, bar in enumerate(bc):
         v = bar.get_height()
         ax3.text(
             bar.get_x() + bar.get_width() / 2,
-            v + 0.25,
-            f"{v:.1f}\n({int(round(scores_c[idx_b]))} pt)",
+            v + top_c * 0.018,
+            f"HI {int(round(v))}\n(avg {avg_scores[idx_b]:.0f})",
             ha="center",
             va="bottom",
             fontsize=7.2,

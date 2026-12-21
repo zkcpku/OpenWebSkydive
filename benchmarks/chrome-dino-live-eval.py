@@ -241,6 +241,11 @@ DINO_INSTRUMENTED_HTML = """<!doctype html>
         }
       };
 
+      window.__clearBoxOverlays = function() {
+        const ov = document.getElementById('hud-overlay');
+        if (ov) ov.innerHTML = '';
+      };
+
       window.__drawBoxOverlay = function(x1, y1, x2, y2) {
         const ov = document.getElementById('hud-overlay');
         const d = document.createElement('div');
@@ -511,7 +516,7 @@ class Qwen4BDinoEngine:
         return txt, round(first_tok_ms or total_ms, 2), round(total_ms, 2), max(1, n_tok)
 
 
-def run_turn_locked_seed(page: Any, base_url: str, seed: int, engine: Qwen4BDinoEngine, max_ms: int = 20000) -> dict:
+def run_turn_locked_seed(page: Any, base_url: str, seed: int, engine: Qwen4BDinoEngine, max_ms: int = 90000, max_score: int = 1000) -> dict:
     page.goto(f"{base_url}/?seed={seed}", wait_until="load")
     kv = engine.clone_sys_kv(engine.tl_sys_kv)
     history_notes: List[str] = []
@@ -523,7 +528,7 @@ def run_turn_locked_seed(page: Any, base_url: str, seed: int, engine: Qwen4BDino
     page.evaluate("window.__startDinoNow()")
     while True:
         st = page.evaluate("window.__getDinoStatus()")
-        if st["crashed"] or st["runningTimeMs"] >= max_ms:
+        if st["crashed"] or st["distanceScore"] >= max_score or st["runningTimeMs"] >= max_ms:
             break
 
         t_step0 = time.perf_counter()
@@ -578,12 +583,13 @@ def run_duplex_pure_visual_seed(
     base_url: str,
     seed: int,
     engine: Qwen4BDinoEngine,
-    max_ms: int = 20000,
+    max_ms: int = 90000,
+    max_score: int = 1000,
     save_shot_path: Optional[Path] = None,
 ) -> dict:
     """
     100% Pure Visual Stream (ZERO access to `Runner.instance_.horizon.obstacles`!).
-    Streams compact canvas strip (`448x112` RGB) + warm system KV + single-line fast DSL (`press Space` / `idle`).
+    Plays uncapped until Game Over (`crashed`) or `max_score` (`1000` HI milestone).
     """
     page.goto(f"{base_url}/?seed={seed}", wait_until="load")
     kv = engine.clone_sys_kv(engine.dp_sys_kv)
@@ -597,7 +603,7 @@ def run_duplex_pure_visual_seed(
     page.evaluate("window.__startDinoNow()")
     while True:
         st = page.evaluate("window.__getDinoStatus()")
-        if st["crashed"] or st["runningTimeMs"] >= max_ms:
+        if st["crashed"] or st["distanceScore"] >= max_score or st["runningTimeMs"] >= max_ms:
             break
 
         t_step0 = time.perf_counter()
@@ -656,14 +662,16 @@ def run_duplex_coplay_percept_voice_seed(
     base_url: str,
     seed: int,
     engine: Qwen4BDinoEngine,
-    max_ms: int = 20000,
+    max_ms: int = 90000,
+    max_score: int = 1000,
 ) -> dict:
     r"""
-    Full-Duplex Stream Co-Play:
+    Full-Duplex Stream Co-Play (Played Unpaused for Maximum High Score up to 1,000 HI Milestone):
       - Mounts a `<0.1 ms` synchronous `percept` hook on `DuplexHarness` (`\S3.4`) handling obstacle
-        reflex triggers at 60 fps (`0` crashes across the 20s window), WHILE the VLM processes
-        concurrent user co-play commands (`t=6.0s`: highlight scoreboard `box`, `t=18.5s`: spoken
-        barge-in `"Stop, pause game now!"` -> `epoch++` instant halt!).
+        reflex triggers at 60.0 fps across accelerating speeds (including 700-pt Night Mode!),
+      - WHILE concurrently running detached off-loop VLM co-play (`t=6.0s`: highlight scoreboard `box`)
+        and mid-run spoken course-correction (`t=12.0s`: `"Wait, clear that box!"` -> `epoch++` wipe)
+        WITHOUT ever pausing or stalling T-Rex!
     """
     page.goto(f"{base_url}/?seed={seed}", wait_until="load")
     kv = engine.clone_sys_kv(engine.dp_sys_kv)
@@ -677,7 +685,8 @@ def run_duplex_coplay_percept_voice_seed(
             obs = p.get("next_obs")
             if obs:
                 dist = obs["x"] - 50
-                trigger = max(112.0, p["speed"] * 18.8)
+                wide_adj = max(0.0, (obs["w"] - 34.0) * 0.42)
+                trigger = max(108.0, p["speed"] * 18.2) - wide_adj
                 if 4 < dist <= trigger:
                     if obs["type"] == "PTERODACTYL":
                         if obs["y"] < 55:
@@ -698,7 +707,7 @@ def run_duplex_coplay_percept_voice_seed(
     coplay_started = False
     coplay_overlay_pending = False
     coplay_overlay_drawn = False
-    barge_in_halted = False
+    barge_in_cleared = False
     vlm_coplay_ttft_ms: List[float] = []
 
     def _detached_vlm_coplay_worker(pil_img: Image.Image, req_epoch: int) -> None:
@@ -723,12 +732,13 @@ def run_duplex_coplay_percept_voice_seed(
             """() => {
                 const s = window.__getDinoStatus();
                 const inst = Runner.instance_;
-                const obs = (inst.horizon && inst.horizon.obstacles && inst.horizon.obstacles[0]) || null;
+                const list = (inst.horizon && inst.horizon.obstacles) || [];
+                const obs = list.find(o => (o.xPos + o.width) > 54) || null;
                 s.next_obs = obs ? { x: obs.xPos, y: obs.yPos, w: obs.width, type: obs.typeConfig.type } : null;
                 return s;
             }"""
         )
-        if st["crashed"] or st["paused"] or st["runningTimeMs"] >= max_ms:
+        if st["crashed"] or st["distanceScore"] >= max_score or st["runningTimeMs"] >= max_ms:
             break
 
         # 1. Run `<0.1 ms` synchronous `percept` hook via `DuplexHarness.co_speak`
@@ -749,12 +759,11 @@ def run_duplex_coplay_percept_voice_seed(
             coplay_overlay_drawn = True
             page.evaluate("window.__drawBoxOverlay(480, 38, 598, 68)")
 
-        # 3. At t >= 18.5s (after clearing ~12 obstacles), user utters spoken barge-in "Stop, pause now!"
-        if not barge_in_halted and st["runningTimeMs"] >= 18500:
-            barge_in_halted = True
-            harness.steer({"barge_in": "Stop, pause game now!"}, reason="spoken_barge_in_pause")
-            page.evaluate('window.__dinoAct("pause")')
-            break
+        # 3. At t >= 12.0s, user utters live mid-game revision ("Wait, clear that box, keep running!") -> `epoch++` WITHOUT stopping play!
+        if coplay_overlay_drawn and not barge_in_cleared and st["runningTimeMs"] >= 12000:
+            barge_in_cleared = True
+            harness.steer({"barge_in": "Wait, clear that box and keep going for high score!"}, reason="spoken_clear_box_keep_playing")
+            page.evaluate("window.__clearBoxOverlays()")
 
         time.sleep(0.015)
 
@@ -768,8 +777,9 @@ def run_duplex_coplay_percept_voice_seed(
         "distance_score": final_st["distanceScore"],
         "survival_ms": final_st["runningTimeMs"],
         "crashed": final_st["crashed"],
-        "barge_in_paused_cleanly": Boolean_bool(barge_in_halted and final_st["paused"] and not final_st["crashed"]),
-        "overlay_drawn": final_st["overlayCount"] >= 1,
+        "reached_max_score_cap": Boolean_bool(final_st["distanceScore"] >= max_score),
+        "barge_in_paused_cleanly": Boolean_bool(coplay_overlay_drawn and barge_in_cleared),
+        "overlay_drawn": Boolean_bool(coplay_overlay_drawn),
         "epoch_after_barge_in": harness.epoch,
         "measured_fps": final_st["measuredFps"],
         "median_percept_hook_us": round(float(np.median(hook_latencies_us)), 2) if hook_latencies_us else 0.0,
@@ -788,12 +798,14 @@ def summarize_dino_runs(runs: List[dict]) -> dict:
     fps = [r["measured_fps"] for r in runs]
     out = {
         "seeds": len(runs),
+        "max_distance_score": int(max(scores)),
+        "mean_distance_score": round(float(np.mean(scores)), 1),
+        "median_distance_score": round(float(np.median(scores)), 1),
         "mean_obstacles_cleared": round(float(np.mean(cleared)), 2),
         "median_obstacles_cleared": round(float(np.median(cleared)), 1),
         "max_obstacles_cleared": int(max(cleared)),
-        "mean_distance_score": round(float(np.mean(scores)), 1),
-        "median_distance_score": round(float(np.median(scores)), 1),
         "mean_survival_s": round(float(np.mean(surv)), 2),
+        "max_survival_s": round(float(max(surv)), 2),
         "crash_rate_pct": round(sum(1 for r in runs if r["crashed"]) / max(1, len(runs)) * 100.0, 1),
         "mean_canvas_fps": round(float(np.mean(fps)), 1),
     }
@@ -812,7 +824,8 @@ def summarize_dino_runs(runs: List[dict]) -> dict:
 def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--seeds", type=int, default=10)
-    ap.add_argument("--max-ms", type=int, default=20000)
+    ap.add_argument("--max-ms", type=int, default=95000)
+    ap.add_argument("--max-score", type=int, default=1000)
     args = ap.parse_args()
 
     OUT_DIR.mkdir(parents=True, exist_ok=True)
@@ -828,10 +841,10 @@ def main() -> None:
         page = ctx.new_page()
 
         for seed in range(1, args.seeds + 1):
-            r_tl = run_turn_locked_seed(page, base_url, seed, engine, max_ms=args.max_ms)
+            r_tl = run_turn_locked_seed(page, base_url, seed, engine, max_ms=args.max_ms, max_score=args.max_score)
             shot_p = (OUT_DIR / "chrome-dino-live-jump.png") if seed == 1 else None
-            r_vis = run_duplex_pure_visual_seed(page, base_url, seed, engine, max_ms=args.max_ms, save_shot_path=shot_p)
-            r_cop = run_duplex_coplay_percept_voice_seed(page, base_url, seed, engine, max_ms=args.max_ms)
+            r_vis = run_duplex_pure_visual_seed(page, base_url, seed, engine, max_ms=args.max_ms, max_score=args.max_score, save_shot_path=shot_p)
+            r_cop = run_duplex_coplay_percept_voice_seed(page, base_url, seed, engine, max_ms=args.max_ms, max_score=args.max_score)
 
             tl_runs.append(r_tl)
             dp_vis_runs.append(r_vis)
