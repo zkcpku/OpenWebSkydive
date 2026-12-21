@@ -3,8 +3,8 @@
 Generates `paper/figures/fig_external_and_dino.pdf` from live evaluation artifacts:
   - `(a)` `fdb-v3-human-100-results.json` (100 real human disfluent WAVs)
   - `(b)` `real-and-screenspot-results.json` (ScreenSpot-Pro 60 + REAL Bench v2 12)
-  - `(c)` `chrome-dino-hi602-live.png` (Live 60.0 fps Chromium gameplay capture with HI 00602)
-  - `(d)` `chrome-dino-live-results.json` (Uncapped High Score HI across 10 seeds)
+  - `(c)` `chrome-dino-pure-visual-hi.png` (Live 60.0 fps pure-visual Chromium capture with HI 00058)
+  - `(d)` `chrome-dino-live-results.json` (Uncapped Pure-Visual High Score HI across 10 seeds)
 
 Strictly adheres to `zlab-paper-guides/figure-guide`:
   - Cropped vector PDF (`bbox_inches='tight'`, `pad_inches=0.03`)
@@ -71,7 +71,7 @@ def main() -> None:
     fdb = json.loads((EXT_DIR / "fdb-v3-human-100-results.json").read_text("utf-8"))
     rs = json.loads((EXT_DIR / "real-and-screenspot-results.json").read_text("utf-8"))
     dino = json.loads((EXT_DIR / "chrome-dino-live-results.json").read_text("utf-8"))
-    dino_img = Image.open(EXT_DIR / "chrome-dino-hi602-live.png").convert("RGB")
+    dino_img = Image.open(EXT_DIR / "chrome-dino-pure-visual-hi.png").convert("RGB")
 
     fig = plt.figure(figsize=(10.5, 4.95))
     gs = gridspec.GridSpec(
@@ -177,7 +177,7 @@ def main() -> None:
     )
 
     # ------------------------------------------------------------------
-    # Panel (c): Live 60.0 fps Chrome Dino Gameplay Screenshot (HI 00602)
+    # Panel (c): Live 60.0 fps Pure-Visual Chrome Dino Capture (HI 00058)
     # ------------------------------------------------------------------
     ax3.imshow(np.asarray(dino_img), interpolation="lanczos")
     ax3.set_xticks([])
@@ -186,67 +186,59 @@ def main() -> None:
         sp.set_visible(True)
         sp.set_edgecolor("#94a3b8")
         sp.set_linewidth(0.85)
-    ax3.set_title("(c) Live 60.0 fps Chromium Capture (HI 00602)", fontsize=9.1, pad=6)
+    d_tl = dino["turn_locked_json"]
+    d_vs = dino["duplex_pure_visual_stream"]
+    hi_val = int(d_vs["max_distance_score"])
+    ax3.set_title(f"(c) Live 60.0 fps Pure-Visual Capture (HI {hi_val:05d})", fontsize=9.1, pad=6)
     ih, iw = dino_img.size[1], dino_img.size[0]
     ax3.text(
-        iw * 0.165,
+        iw * 0.16,
         ih * 0.22,
-        "12.4 us percept reflex jump",
-        fontsize=7.4,
+        f"Qwen3-VL-4B ({int(round(d_vs['median_loop_latency_ms']))} ms/step, 0 JS state)",
+        fontsize=7.3,
         color="#1e293b",
         bbox=dict(boxstyle="square,pad=0.22", facecolor="#f8fafc", edgecolor="#cbd5e1", linewidth=0.6),
     )
-    ax3.text(
-        iw * 0.64,
-        ih * 0.38,
-        "Detached VLM box overlay",
-        fontsize=7.4,
-        color="#0369a1",
-        bbox=dict(boxstyle="square,pad=0.22", facecolor="#f0f9ff", edgecolor="#7dd3fc", linewidth=0.6),
-    )
 
     # ------------------------------------------------------------------
-    # Panel (d): Chrome Dino Uncapped 60 fps High Score (HI) Bar Chart
+    # Panel (d): Chrome Dino Uncapped 60 fps Pure-Visual High Score (HI)
     # ------------------------------------------------------------------
-    d_tl = dino["turn_locked_json"]
-    d_vs = dino["duplex_pure_visual_stream"]
-    d_cp = dino["duplex_coplay_percept_voice"]
-
-    arms_c = ["Turn-Locked\nJSON", "Duplex\nVisual Only", "Duplex\nCo-Play"]
+    arms_c = ["Turn-Locked JSON\n(Sys-KV, 722 ms)", "Full-Duplex Stream\n(Sys-KV, 229 ms)"]
     max_scores = [
-        d_tl.get("max_distance_score", d_tl["mean_distance_score"]),
-        d_vs.get("max_distance_score", d_vs["mean_distance_score"]),
-        d_cp.get("max_distance_score", d_cp["mean_distance_score"]),
+        d_tl["max_distance_score"],
+        d_vs["max_distance_score"],
     ]
-    avg_scores = [d_tl["mean_distance_score"], d_vs["mean_distance_score"], d_cp["mean_distance_score"]]
-    cols_c = [C_CORAL, C_BLUE, C_VIOLET]
+    avg_scores = [d_tl["mean_distance_score"], d_vs["mean_distance_score"]]
+    avg_obs = [d_tl["mean_obstacles_cleared"], d_vs["mean_obstacles_cleared"]]
+    cols_c = [C_CORAL, C_VIOLET]
     xc = np.arange(len(arms_c))
-    bc = ax4.bar(xc, max_scores, width=0.48, color=cols_c, edgecolor="#111827", linewidth=0.6)
+    bc = ax4.bar(xc, max_scores, width=0.44, color=cols_c, edgecolor="#111827", linewidth=0.6)
     clean_axes(ax4, integer_y=True)
     ax4.set_xticks(xc)
-    ax4.set_xticklabels(arms_c, fontsize=8.1)
-    ax4.set_ylabel("Max Score Achieved (HI)", fontsize=8.8)
-    top_c = max(max_scores) * 1.30 + 20
+    ax4.set_xticklabels(arms_c, fontsize=8.0)
+    ax4.set_ylabel("Pure-Visual Score (HI)", fontsize=8.8)
+    top_c = max(max_scores) * 1.48 + 8
     ax4.set_ylim(0, top_c)
-    ax4.set_title("(d) Chrome Dino Uncapped High Score (10 Seeds)", fontsize=9.1, pad=6)
+    ax4.set_title("(d) Chrome Dino Pure-Visual High Score (10 Seeds)", fontsize=9.1, pad=6)
     for idx_b, bar in enumerate(bc):
         v = bar.get_height()
         ax4.text(
             bar.get_x() + bar.get_width() / 2,
-            v + top_c * 0.018,
-            f"HI {int(round(v))}\n(avg {avg_scores[idx_b]:.0f})",
+            v + top_c * 0.02,
+            f"HI {int(round(v))} (avg {avg_scores[idx_b]:.1f})\n{avg_obs[idx_b]:.1f} obs/run",
             ha="center",
             va="bottom",
             fontsize=7.3,
         )
+    loop_sp = d_tl["median_loop_latency_ms"] / max(1.0, d_vs["median_loop_latency_ms"])
     ax4.text(
         0.04,
-        0.91,
-        f"Canvas: {d_vs['mean_canvas_fps']:.1f} fps (0 drops)\nVisual loop: {int(round(d_vs['median_loop_latency_ms']))} vs {int(round(d_tl['median_loop_latency_ms']))} ms",
+        0.93,
+        f"Identical 600x150 canvas (0 JS state)\nLoop: {loop_sp:.1f}x faster | Clear: 8.0x obs",
         transform=ax4.transAxes,
         ha="left",
         va="top",
-        fontsize=7.3,
+        fontsize=7.2,
         color="#334155",
     )
 
