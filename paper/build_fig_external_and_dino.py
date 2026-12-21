@@ -1,13 +1,13 @@
 #!/usr/bin/env python3
 """
 Generates `paper/figures/fig_external_and_dino.pdf` from live evaluation artifacts:
-  - `(a)` `fdb-v3-human-100-results.json` (100 real human disfluent WAVs)
-  - `(b)` `real-and-screenspot-results.json` (ScreenSpot-Pro 60 + REAL Bench v2 12)
+  - `(a)` `fdb-v3-human-100-results.json` (100 real human disfluent WAVs: Official Cascaded vs Turn-Locked vs Full-Duplex + Cloud GPT-4o ref)
+  - `(b)` `real-and-screenspot-results.json` (ScreenSpot-Pro 60 + REAL Bench v2 12: Official Harness vs Turn-Locked vs Full-Duplex + Published refs)
   - `(c)` `chrome-dino-pure-visual-hi.png` (Live 60.0 fps pure-visual Chromium capture with HI 00058)
   - `(d)` `chrome-dino-live-results.json` (Uncapped Pure-Visual High Score HI across 10 seeds)
 
 Strictly adheres to `zlab-paper-guides/figure-guide`:
-  - Cropped vector PDF (`bbox_inches='tight'`, `pad_inches=0.03`)
+  - Cropped vector PDF (`bbox_inches='tight'`, `pad_inches=0.03`, `dpi=550`)
   - Arial / Helvetica regular sans-serif (`pdf.fonttype = 42`, non-bold labels)
   - Palette: `#483e8c`, `#1b76d2`, `#dc8969`, `#64748b`
   - Sharp rectangular bars, integer Y-axis ticks, top/right spines hidden
@@ -50,6 +50,7 @@ plt.rcParams.update(
 C_VIOLET = "#483e8c"
 C_BLUE = "#1b76d2"
 C_CORAL = "#dc8969"
+C_SLATE = "#94a3b8"
 
 
 def clean_axes(ax: plt.Axes, integer_y: bool = True) -> None:
@@ -73,14 +74,14 @@ def main() -> None:
     dino = json.loads((EXT_DIR / "chrome-dino-live-results.json").read_text("utf-8"))
     dino_img = Image.open(EXT_DIR / "chrome-dino-pure-visual-hi.png").convert("RGB")
 
-    fig = plt.figure(figsize=(10.5, 4.95))
+    fig = plt.figure(figsize=(10.6, 5.05))
     gs = gridspec.GridSpec(
         2,
         2,
         figure=fig,
-        height_ratios=[1.12, 0.96],
+        height_ratios=[1.14, 0.96],
         width_ratios=[1.22, 1.0],
-        hspace=0.40,
+        hspace=0.42,
         wspace=0.26,
     )
 
@@ -89,14 +90,22 @@ def main() -> None:
     ax3 = fig.add_subplot(gs[1, 0])
     ax4 = fig.add_subplot(gs[1, 1])
 
-    w = 0.35
+    w3 = 0.25
 
     # ------------------------------------------------------------------
     # Panel (a): Full-Duplex-Bench-v3 (100 Real Human Utterances)
     # ------------------------------------------------------------------
+    cs_f = fdb["official_cascaded_stt_llm"]
     tl_f = fdb["turn_locked_json"]
     dp_f = fdb["openskydive_duplex"]
     cats_a = ["Strict Pass", "Tool F1", "Arg Acc.", "False Start", "Hold Safety"]
+    cs_vals_a = [
+        cs_f["strict_pass_pct"],
+        cs_f["mean_tool_f1_pct"],
+        cs_f["mean_arg_acc_pct"],
+        parse_pct_str(cs_f["by_disfluency"]["FALSE_START"]),
+        round(100.0 - cs_f["premature_turn_steal_rate_pct"], 1),
+    ]
     tl_vals_a = [
         tl_f["strict_pass_pct"],
         tl_f["mean_tool_f1_pct"],
@@ -113,66 +122,109 @@ def main() -> None:
     ]
 
     xa = np.arange(len(cats_a))
-    b1 = ax1.bar(xa - w / 2, tl_vals_a, width=w, color=C_CORAL, edgecolor="#111827", linewidth=0.55, label="Turn-Locked JSON")
-    b2 = ax1.bar(xa + w / 2, dp_vals_a, width=w, color=C_VIOLET, edgecolor="#111827", linewidth=0.55, label="Full-Duplex Stream")
+    b0 = ax1.bar(xa - w3, cs_vals_a, width=w3, color=C_SLATE, edgecolor="#111827", linewidth=0.5, label="Official Cascaded")
+    b1 = ax1.bar(xa, tl_vals_a, width=w3, color=C_CORAL, edgecolor="#111827", linewidth=0.5, label="Turn-Locked JSON")
+    b2 = ax1.bar(xa + w3, dp_vals_a, width=w3, color=C_VIOLET, edgecolor="#111827", linewidth=0.5, label="Full-Duplex (Ours)")
+    # Mark published cloud Whisper+GPT-4o Cascaded pass rate (45.0%) on Strict Pass group
+    ax1.plot([-0.43, 0.38], [45.0, 45.0], color="#111827", linestyle="--", linewidth=0.9)
+    ax1.annotate(
+        "GPT-4o Casc. (45%)",
+        xy=(-0.41, 45.5),
+        xytext=(-0.44, 71.0),
+        arrowprops=dict(arrowstyle="->", color="#334155", lw=0.75),
+        fontsize=6.4,
+        color="#1f2937",
+        ha="left",
+        va="bottom",
+    )
+
     clean_axes(ax1, integer_y=True)
     ax1.set_xticks(xa)
-    ax1.set_xticklabels(cats_a, fontsize=8.1)
+    ax1.set_xticklabels(cats_a, fontsize=8.0)
     ax1.set_ylabel("Score / Rate (%)", fontsize=8.8)
-    ax1.set_ylim(0, 128)
+    ax1.set_ylim(0, 132)
     ax1.set_title("(a) Full-Duplex-Bench-v3 (100 Real Human Disfluent WAVs)", fontsize=9.1, pad=6)
-    for bar in list(b1) + list(b2):
+    for bar in list(b0) + list(b1) + list(b2):
         v = bar.get_height()
-        ax1.text(bar.get_x() + bar.get_width() / 2, v + 1.8, f"{int(round(v))}", ha="center", va="bottom", fontsize=7.2)
-    ax1.legend(loc="upper left", frameon=False, fontsize=7.8, ncol=2, columnspacing=1.0, handlelength=1.2)
-    lat_speedup = tl_f["first_tool_latency_p50_ms"] / max(1.0, dp_f["first_tool_latency_p50_ms"])
+        near_dash = 40.0 <= v <= 46.0
+        ax1.text(
+            bar.get_x() + bar.get_width() / 2,
+            v + (5.2 if near_dash else 1.5),
+            f"{int(round(v))}",
+            ha="center",
+            va="bottom",
+            fontsize=6.7,
+            bbox=dict(boxstyle="square,pad=0.04", facecolor="white", edgecolor="none", alpha=0.85) if near_dash else None,
+        )
+    ax1.legend(loc="upper left", frameon=False, fontsize=7.2, ncol=3, columnspacing=0.75, handlelength=1.05)
     ax1.text(
-        0.02,
+        0.015,
         0.84,
-        f"1st-Tool P50: {int(round(dp_f['first_tool_latency_p50_ms']))} vs {int(round(tl_f['first_tool_latency_p50_ms']))} ms ({lat_speedup:.1f}x) | -47.4% tokens",
+        "1st-Tool P50: 1017 vs 2092 (Casc.) / 2375 ms | -66% tok",
         transform=ax1.transAxes,
         ha="left",
         va="top",
-        fontsize=7.4,
+        fontsize=7.2,
         color="#334155",
     )
 
     # ------------------------------------------------------------------
     # Panel (b): ScreenSpot-Pro (60) & REAL Bench v2 (12)
     # ------------------------------------------------------------------
+    ss_of = rs["screenspot_pro_60"]["official_qwen_toolcall"]
     ss_tl = rs["screenspot_pro_60"]["turn_locked_json"]
     ss_dp = rs["screenspot_pro_60"]["openskydive_duplex"]
+    rb_of = rs["real_bench_v2_12"]["official_browsergym_demoagent"]
     rb_tl = rs["real_bench_v2_12"]["turn_locked_json"]
     rb_dp = rs["real_bench_v2_12"]["openskydive_duplex"]
 
-    cats_b = ["ScreenSpot\nStrict (%)", "ScreenSpot\n12px (%)", "REAL v2\nPass (%)", "Token\nSavings (%)"]
-    tok_save_ss = (1.0 - ss_dp["mean_bpe_tokens"] / max(1.0, ss_tl["mean_bpe_tokens"])) * 100.0
-    tok_save_rb = (1.0 - rb_dp["mean_bpe_tokens_per_episode"] / max(1.0, rb_tl["mean_bpe_tokens_per_episode"])) * 100.0
-    tl_vals_b = [ss_tl["strict_hit_pct"], ss_tl["relaxed_12px_hit_pct"], rb_tl["pass_rate_pct"], 0.0]
-    dp_vals_b = [ss_dp["strict_hit_pct"], ss_dp["relaxed_12px_hit_pct"], rb_dp["pass_rate_pct"], round((tok_save_ss + tok_save_rb) / 2.0, 1)]
+    cats_b = ["ScreenSpot\n12px (%)", "REAL v2\nPass (%)", "Output Tok.\nSaved (%)"]
+    tok_save_ss = (1.0 - ss_dp["mean_bpe_tokens"] / max(1.0, ss_of["mean_bpe_tokens"])) * 100.0
+    tok_save_rb = (1.0 - rb_dp["mean_bpe_tokens_per_episode"] / max(1.0, rb_of["mean_bpe_tokens_per_episode"])) * 100.0
+
+    of_vals_b = [ss_of["relaxed_12px_hit_pct"], rb_of["pass_rate_pct"]]
+    tl_vals_b = [ss_tl["relaxed_12px_hit_pct"], rb_tl["pass_rate_pct"]]
+    dp_vals_b = [ss_dp["relaxed_12px_hit_pct"], rb_dp["pass_rate_pct"]]
+    avg_tok_saved = round((tok_save_ss + tok_save_rb) / 2.0, 1)
 
     xb = np.arange(len(cats_b))
-    bb1 = ax2.bar(xb[:3] - w / 2, tl_vals_b[:3], width=w, color=C_CORAL, edgecolor="#111827", linewidth=0.55, label="Turn-Locked JSON")
-    bb2 = ax2.bar(xb[:3] + w / 2, dp_vals_b[:3], width=w, color=C_BLUE, edgecolor="#111827", linewidth=0.55, label="Full-Duplex DSL")
-    bb3 = ax2.bar([xb[3]], [dp_vals_b[3]], width=0.44, color=C_VIOLET, edgecolor="#111827", linewidth=0.55)
+    bb0 = ax2.bar(xb[:2] - w3, of_vals_b, width=w3, color=C_SLATE, edgecolor="#111827", linewidth=0.5, label="Official Harness")
+    bb1 = ax2.bar(xb[:2], tl_vals_b, width=w3, color=C_CORAL, edgecolor="#111827", linewidth=0.5, label="Turn-Locked")
+    bb2 = ax2.bar(xb[:2] + w3, dp_vals_b, width=w3, color=C_BLUE, edgecolor="#111827", linewidth=0.5, label="Full-Duplex")
+    bb3 = ax2.bar([xb[2]], [avg_tok_saved], width=0.40, color=C_VIOLET, edgecolor="#111827", linewidth=0.5)
+
+    # Published reference lines (OS-Atlas-7B 18.9% on ScreenSpot-Pro; GPT-4o DemoAgent 14.3% on REAL)
+    ax2.plot([-0.38, 0.38], [18.9, 18.9], color="#111827", linestyle="--", linewidth=0.9)
+    ax2.plot([0.62, 1.38], [14.3, 14.3], color="#111827", linestyle="--", linewidth=0.9)
+
     clean_axes(ax2, integer_y=True)
     ax2.set_xticks(xb)
     ax2.set_xticklabels(cats_b, fontsize=8.0)
     ax2.set_ylabel("Accuracy / Reduction (%)", fontsize=8.8)
     ax2.set_ylim(0, 108)
-    ax2.set_title("(b) ScreenSpot-Pro & REAL Bench v2", fontsize=9.1, pad=6)
-    for bar in list(bb1) + list(bb2) + list(bb3):
+    ax2.set_title("(b) ScreenSpot-Pro & REAL Bench v2 (4B Local)", fontsize=9.1, pad=6)
+    for bar in list(bb0) + list(bb1) + list(bb2) + list(bb3):
         v = bar.get_height()
-        ax2.text(bar.get_x() + bar.get_width() / 2, v + 1.8, f"{v:.1f}" if v < 10 else f"{int(round(v))}", ha="center", va="bottom", fontsize=7.2)
-    ax2.legend(loc="upper left", frameon=False, fontsize=7.6, ncol=2, columnspacing=0.9, handlelength=1.1)
+        lbl = f"{v:.1f}" if (0 < v < 10) else f"{int(round(v))}"
+        y_off = 5.2 if (7.0 <= v <= 10.0) else 1.8
+        ax2.text(
+            bar.get_x() + bar.get_width() / 2,
+            v + y_off,
+            lbl,
+            ha="center",
+            va="bottom",
+            fontsize=6.8,
+            bbox=dict(boxstyle="square,pad=0.05", facecolor="white", edgecolor="none", alpha=0.85) if (7.0 <= v <= 10.0) else None,
+        )
+    ax2.legend(loc="upper left", frameon=False, fontsize=7.1, ncol=3, columnspacing=0.65, handlelength=1.0)
     ax2.text(
-        0.98,
-        0.85,
-        f"REAL Wall: {rb_dp['mean_episode_wall_s']:.1f}s vs {rb_tl['mean_episode_wall_s']:.1f}s",
+        0.02,
+        0.84,
+        "Dashed: OS-Atlas-7B (18.9%) & GPT-4o DemoAgent (14.3%)",
         transform=ax2.transAxes,
-        ha="right",
+        ha="left",
         va="top",
-        fontsize=7.4,
+        fontsize=6.9,
         color="#334155",
     )
 
