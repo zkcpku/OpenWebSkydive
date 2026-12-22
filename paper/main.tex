@@ -130,7 +130,7 @@ In full-duplex agents, real-time responsiveness becomes the foremost priority of
 We rethink the agent harness from discrete turns to continuous streams and implement a non-blocking runtime across Rust, TypeScript, and Python, with core safety invariants mathematically verified in Appendix~\ref{app:proofs}.
 Our loop separates tool execution by speed: sub-millisecond UI actions (\eg, clicks and visual highlights) execute inline on the live stream, whereas slow operations (\eg, confirmation gates and background file writes) run asynchronously off-loop and inject only actionable state-change receipts back into the stream.
 Meanwhile, a monotonic integer epoch lets user interruptions cancel in-flight work immediately while keeping conversation history append-only so the model's prefix key-value (KV) cache stays warm during ongoing speech.
-Evaluated across $8.7\text{B}$ omni-modal and $4\text{B}$ vision-language models over $34$ continuous Mandarin and English spoken streams ($170$ checkpoints spanning a frozen multi-page news portal, e-commerce, and developer issue tracking under multi-speaker noise and speaker echo) on an Apple Mac mini (M4 Pro, $64\text{ GB}$), our harness improves task completion by $+50.0\text{ pp}$ over a feature-matched, prefix-cached turn-locked baseline ($97\%$ \vs $47\%$ on news; $90\%$ across bilingual multi-site workflows).
+Evaluated across $8.7\text{B}$ omni-modal and $4\text{B}$ vision-language models over $34$ continuous Mandarin and English spoken streams ($170$ checkpoints spanning a frozen multi-page news portal, e-commerce, and developer issue tracking under multi-speaker noise and speaker echo) on an Apple Mac mini (M4 Pro, $64\text{ GB}$), our harness improves task completion by $+50.0$--$57.1\text{ pp}$ over a feature-matched, prefix-cached turn-locked baseline ($97.0\%$ \vs $47.0\%$ on news; $90.0\%$ \vs $32.9\%$ across bilingual multi-site workflows).
 Median time-to-first-token drops to $174$--$220\text{ ms}$ ($165\text{ ms}$ on same-page hits \vs $3.5\text{ s}$ turn-locked), matching the ${\sim}200\text{ ms}$ threshold of unblocked human conversational perception while accelerating action dispatch by $8.0$--$9.2\times$ and cutting output token generation cost by $79.9\%$.
 Validation on community benchmarks (\texttt{Full-Duplex-Bench-v3} with $100$ real human disfluent recordings, \texttt{ScreenSpot-Pro}, and \texttt{REAL Bench v2}) and a pure-visual unpaused $60\text{ fps}$ \texttt{Chrome Dino} testbed against both official open-source harnesses (\texttt{CascadedVoiceAgent}, \texttt{BrowserGym DemoAgent}) and published cloud baselines (\eg, \texttt{Whisper+GPT-4o}, \texttt{Gemini Live}, \texttt{OS-Atlas}) shows $50.0\%$ pass and $86.8\%$ tool F1 on \texttt{FDB-v3} (surpassing local official cascaded $41.0\%$ and cloud \texttt{Whisper+GPT-4o} $45.0\%$ at $2.1$--$2.3\times$ faster dispatch), $+16.7\text{ pp}$ over \texttt{BrowserGym DemoAgent} on \texttt{REAL v2} ($16.7\%$ \vs $0.0\%$), and $8.0\times$ more obstacles cleared ($\text{HI } 58$ \vs $\text{HI } 31$) on $60\text{ fps}$ \texttt{Chrome Dino}.
 Code, proofs, plugins, and frozen benchmarks are available at \url{https://github.com/zkcpku/OpenWebSkydive}.
@@ -174,7 +174,7 @@ Our main contributions are summarized as follows:
 \begin{itemize}[leftmargin=14pt,itemsep=3pt,parsep=0pt]
   \item[\ding{182}] \textbf{Real-Time Full-Duplex Agent Loop:} We redesign the agent harness around non-blocking concurrent streams, combining inline fast tools, asynchronous slow tools with selective stream receipts, monotonic epoch cancellation, and background prefix KV pre-warming across Rust, TypeScript, and Python (\url{https://github.com/zkcpku/OpenWebSkydive}).
   \item[\ding{183}] \textbf{Non-Blocking Hook and Plugin Architecture:} We adapt ergonomic event hooks to live $60\text{ fps}$ streams via microsecond fail-closed inline guards, an always-enabled safety allowlist, and LIFO hot-reload, shipping cross-language plugin suites with mathematically verified core invariants (Appendix~\ref{app:proofs}).
-  \item[\ding{184}] \textbf{Bilingual Streaming, Community, and Live-Clock Evaluation:} Across $8.7\text{B}$ and $4\text{B}$ models on an M4 Pro Mac mini, our harness improves completion by $+50.0\text{ pp}$ over a feature-matched turn-locked baseline across $34$ Mandarin and English spoken streams ($97\%$ \vs $47\%$ on news; $90\%$ on bilingual multi-site workflows) at $174$--$220\text{ ms}$ median TTFT, while outperforming official open-source harnesses (\texttt{CascadedVoiceAgent}, \texttt{BrowserGym DemoAgent}) and controlled turn-locked baselines across \texttt{Full-Duplex-Bench-v3} ($50.0\%$ pass, $86.8\%$ tool F1, surpassing cloud \texttt{Whisper+GPT-4o} $45.0\%$), \texttt{ScreenSpot-Pro}, \texttt{REAL Bench v2}, and pure-visual $60.0\text{ fps}$ \texttt{Chrome Dino}.
+  \item[\ding{184}] \textbf{Bilingual Streaming, Community, and Live-Clock Evaluation:} Across $8.7\text{B}$ and $4\text{B}$ models on an M4 Pro Mac mini, our harness improves completion by $+50.0$--$57.1\text{ pp}$ over a feature-matched turn-locked baseline across $34$ Mandarin and English spoken streams ($97.0\%$ \vs $47.0\%$ on news; $90.0\%$ \vs $32.9\%$ on bilingual multi-site workflows) at $174$--$261\text{ ms}$ median TTFT, while outperforming official open-source harnesses (\texttt{CascadedVoiceAgent}, \texttt{BrowserGym DemoAgent}) and controlled turn-locked baselines across \texttt{Full-Duplex-Bench-v3} ($50.0\%$ pass, $86.8\%$ tool F1, surpassing cloud \texttt{Whisper+GPT-4o} $45.0\%$), \texttt{ScreenSpot-Pro}, \texttt{REAL Bench v2}, and pure-visual $60.0\text{ fps}$ \texttt{Chrome Dino}.
 \end{itemize}
 
 \section{Why Turn-Based Harnesses Stall}
@@ -430,7 +430,7 @@ Our experiments answer six research questions:
 \textbf{RQ2:} Does response latency across all clauses meet the ${\sim}200\text{ ms}$ human perceptual real-time threshold, and how much token cost does line streaming save?
 \textbf{RQ3:} What runtime overhead do line parsing and inline safety guards add?
 \textbf{RQ4:} What failure modes occur in continuous streams, and does negation detection over-trigger on normal speech?
-\textbf{RQ5:} How well does the harness generalize across Mandarin and English speakers, noisy acoustics, speaker echo, and stateful multi-site web apps?
+\textbf{RQ5:} How well does the harness generalize over a feature-matched turn-locked baseline across Mandarin and English speakers, noisy acoustics, speaker echo, and stateful multi-site web apps?
 \textbf{RQ6:} How does the harness perform on community human-speech, high-resolution desktop grounding, and live web benchmarks, as well as unpaused $60\text{ fps}$ gameplay, while keeping local desktop load low?
 
 \subsection{Apples-to-Apples Baseline and Multi-Model Comparison (RQ1)}
@@ -539,7 +539,7 @@ Inline URL-scoped allowlist checks, destructive-click rewrites, and macro expans
 \begin{figure*}[t]
   \centering
   \includegraphics[width=0.98\textwidth]{figures/fig4_qqnews_live_traces.pdf}
-  \caption{\textbf{Frozen multi-page \texttt{news.qq.com} execution and suite completion across benchmarks.} \textbf{(a)} Live Chromium capture during \benchname (\texttt{S16-CP1}) showing our \texttt{digest} plugin framing the lead science report while saving a background summary note. \textbf{(b)} Checkpoint completion across Suites I--IV and \msbench comparing \emph{Turn-Locked (Parity + Sys-KV)} ($47\%$), \emph{Duplex \texttt{Qwen3-VL-4B}} ($87\%$), and \emph{Duplex \texttt{MiniCPM-o-4.5}} ($97\%$ on news, $90\%$ on bilingual multi-site streams).}
+  \caption{\textbf{Frozen multi-page \texttt{news.qq.com} execution and suite completion across benchmarks.} \textbf{(a)} Live Chromium capture during \benchname (\texttt{S16-CP1}) showing our \texttt{digest} plugin framing the lead science report while saving a background summary note. \textbf{(b)} Checkpoint completion across Suites I--IV and \msbench comparing \emph{Turn-Locked (Parity + Sys-KV)} ($47.0\%$ news, $32.9\%$ bilingual multi-site), \emph{Duplex \texttt{Qwen3-VL-4B}} ($87.0\%$ news), and \emph{Duplex \texttt{MiniCPM-o-4.5}} ($97.0\%$ news, $90.0\%$ bilingual multi-site).}
   \label{fig:live-qqnews}
 \end{figure*}
 
@@ -549,10 +549,10 @@ Inspecting the $20$ full-episode flame charts (Appendix~\ref{app:flames}) explai
 \ding{184}~in \texttt{S02-CP4}, scrolling $520\text{ px}$ down a secondary article moved the top favorite button above the viewport before Clause~\#10 scrolled back up and returned home cleanly.
 
 \paragraph{Negation False-Positive and Acoustic Echo Micro-Benchmark.}
-Evaluating our intent classifier and reference-based echo filter across $43$ spoken waveforms shows:
-\ding{182}~$\mathbf{0/15}$ ($\mathbf{0.0\%}$) false-positive aborts or false self-repairs on adversarial non-abort sentences containing negation words (\eg, \emph{``No, I think this article is well written, click like''});
+Evaluating our intent classifier and reference-based echo filter against a naive negation-keyword and unfiltered-loopback baseline across $43$ spoken waveforms shows:
+\ding{182}~$\mathbf{0/15}$ ($\mathbf{0.0\%}$) false-positive aborts or false self-repairs on adversarial non-abort sentences containing negation words (\eg, \emph{``No, I think this article is well written, click like''}), whereas naive negation-keyword matching falsely aborts all $15/15$ ($100\%$);
 \ding{183}~$\mathbf{10/10}$ ($\mathbf{100\%}$) recall on both standalone aborts and mid-sentence self-repairs; and
-\ding{184}~$\mathbf{4/4}$ ($\mathbf{100\%}$) suppression of $-11\text{ dB}$ speaker-to-mic \texttt{say} echo alongside $\mathbf{4/4}$ ($\mathbf{100\%}$) detection of zero-pause user barge-ins ($74.9\text{ ms}$ median probe latency).
+\ding{184}~$\mathbf{4/4}$ ($\mathbf{100\%}$) suppression of $-11\text{ dB}$ speaker-to-mic \texttt{say} echo (\vs $4/4$ self-triggered interrupts without reference filtering) alongside $\mathbf{4/4}$ ($\mathbf{100\%}$) detection of zero-pause user barge-ins ($74.9\text{ ms}$ median probe latency).
 
 \subsection{Bilingual Multi-Domain and Acoustic Generalization (RQ5)}
 \label{sec:rq5}
@@ -562,28 +562,29 @@ Evaluating our intent classifier and reference-based echo filter across $43$ spo
   \footnotesize
   \renewcommand{\arraystretch}{1.13}
   \resizebox{\columnwidth}{!}{%
-  \begin{tabular}{@{}llrr@{}}
+  \begin{tabular}{@{}llrrr@{}}
     \toprule
-    \textbf{Suite (\msbench)} & \textbf{Language, UI \& Acoustic Condition} & \textbf{Pass} & \textbf{P50 TTFT} \\
+    \textbf{Suite} & \textbf{Language, UI \& Acoustic} & \textbf{TL} & \textbf{Ours} & \textbf{P50 TTFT (TL / Ours)} \\
     \midrule
-    \texttt{M01--M03, M06} (ZH) & \texttt{ShopFlow} SKU/cart/promo + cross-app & $\mathbf{19/20}$ & $221\text{ ms}$ \\
-    \texttt{M04--M05} (ZH) & \texttt{DevHub} docs \texttt{v3.0} + issue CRUD form & $7/10$ & $233\text{ ms}$ \\
-    \texttt{A01--A02} (ZH Noisy) & \texttt{zh\_TW} stutters + $15\text{ dB}$/$10\text{ dB}$ cafe noise & $\mathbf{10/10}$ & $345\text{ ms}$ \\
-    \texttt{A03--A04} (ZH Echo/2-Spk) & $-11\text{ dB}$ \texttt{say} echo + 0-pause + $12\text{ dB}$ 2-spk & $\mathbf{10/10}$ & $278\text{ ms}$ \\
-    \texttt{E01--E02} (EN \texttt{ShopFlow}) & \texttt{en\_US}/\texttt{en\_GB} + $15\text{ dB}$ SNR + order abort & $8/10$ & $263\text{ ms}$ \\
-    \texttt{E03--E04} (EN \texttt{DevHub}/Hop) & 2-spk $12\text{ dB}$ SNR + delete/clear aborts & $\mathbf{9/10}$ & $163\text{ ms}$ \\
+    \texttt{M01--03,06} & ZH \texttt{ShopFlow} + cross-app & $5/20$ & $\mathbf{19/20}$ & $3{,}217$ / $\mathbf{276\text{ ms}}$ \\
+    \texttt{M04--M05} & ZH \texttt{DevHub} \texttt{v3.0} + CRUD & $3/10$ & $\mathbf{7/10}$ & $2{,}661$ / $\mathbf{226\text{ ms}}$ \\
+    \texttt{A01--A02} & ZH \texttt{zh\_TW} stutter + $10$--$15\text{ dB}$ & $4/10$ & $\mathbf{10/10}$ & $2{,}927$ / $\mathbf{345\text{ ms}}$ \\
+    \texttt{A03--A04} & ZH $-11\text{ dB}$ echo + 0-pause & $3/10$ & $\mathbf{10/10}$ & $3{,}241$ / $\mathbf{248\text{ ms}}$ \\
+    \texttt{E01--E02} & EN \texttt{ShopFlow} $15\text{ dB}$ + abort & $2/10$ & $\mathbf{8/10}$ & $3{,}193$ / $\mathbf{403\text{ ms}}$ \\
+    \texttt{E03--E04} & EN \texttt{DevHub}/hop $12\text{ dB}$ 2-spk & $6/10$ & $\mathbf{9/10}$ & $2{,}162$ / $\mathbf{218\text{ ms}}$ \\
     \midrule
-    \textbf{Total ($25.0$--$55.7\text{ s}$)} & \textbf{14 Mandarin \& English Streams} & $\mathbf{63/70}$ & $\mathbf{261\text{ ms}}$ \\
+    \textbf{Total ($14$)} & \textbf{ZH \& EN ($25.0$--$55.7\text{ s}$)} & $23/70$ & $\mathbf{63/70}$ & $3{,}032$ / $\mathbf{261\text{ ms}}$ \\
     \bottomrule
   \end{tabular}%
   }
-  \caption{\textbf{Bilingual multi-domain and acoustic-stress evaluation on \msbench across stateful e-commerce (\texttt{ShopFlow}) and developer issue tracking (\texttt{DevHub}) ($90.0\%$ overall: $46/50$ Mandarin, $17/20$ English, zero unsafe mutations).}}
+  \caption{\textbf{Apples-to-apples comparison on \msbench between \emph{Turn-Locked (Parity + Sys-KV)} (\textbf{TL}: $23/70 = 32.9\%$, $3{,}032\text{ ms}$ P50 TTFT) and our \emph{Full-Duplex} harness (\textbf{Ours}: $63/70 = 90.0\%$, $\mathbf{+57.1\text{ pp}}$, $261\text{ ms}$ P50 TTFT, $\mathbf{11.6\times}$ faster) on identical $4$-bit \texttt{MiniCPM-o-4.5} weights, plugins, and $5\text{ s}$ confirmation guards.}}
   \label{tab:multisite-acoustic}
 \end{table}
 
-Table~\ref{tab:multisite-acoustic} reports generalization on \msbench across $14$ variable-length ($25.0$--$55.7\text{ s}$) Mandarin and English spoken streams ($70$ checkpoints).
-Overall, \texttt{MiniCPM-o-4.5} passes $\mathbf{63/70}$ ($\mathbf{90.0\%}$) checkpoints at $\mathbf{260.5\text{ ms}}$ all-clause P50 TTFT, achieving $\mathbf{46/50}$ ($\mathbf{92.0\%}$) on Mandarin streams (including $\mathbf{20/20}$ across $10$--$15\text{ dB}$ noise, \texttt{zh\_TW} spoken stutters, $-11\text{ dB}$ \texttt{say} echo loopback, and zero-pause payment cancellation) and $\mathbf{17/20}$ ($\mathbf{85.0\%}$) on spoken English streams across American (\texttt{Samantha}) and British (\texttt{Daniel}) voices ($5/5$ at $162.7\text{ ms}$ P50 TTFT on multi-speaker $12\text{ dB}$ \texttt{E03}), with \textbf{zero unsafe checkout, cart-clear, or ticket-deletion mutations} across all $14$ streams.
-The three missed English checkpoints stem from one initial tab coordinate slip in \texttt{E01-CP1} (immediately corrected by spoken English self-repair in \texttt{E01-CP2}) and two post-navigation image re-prefill delays in \texttt{E02-CP4}/\texttt{E04-CP3} where the $5\text{ s}$ confirmation rewrite landed $0.3\text{ s}$ after the early checkpoint probe while still successfully gating and aborting both destructive actions.
+Table~\ref{tab:multisite-acoustic} compares \emph{Turn-Locked (Parity + Sys-KV)} against our full-duplex harness across all $14$ variable-length ($25.0$--$55.7\text{ s}$) Mandarin and English spoken streams ($70$ checkpoints) of \msbench, holding $4$-bit \texttt{MiniCPM-o-4.5}, all three multi-site plugins, the $5\text{ s}$ confirmation guard, and the $1{,}270$-token system-prompt KV cache identical.
+While \emph{Turn-Locked (Parity + Sys-KV)} passes $5/5$ on lighter-DOM \texttt{E03} ($2{,}002\text{ ms}$ P50 TTFT within $3.4$--$3.6\text{ s}$ clause gaps), per-turn screenshot re-prefill and synchronous blocking push overall median TTFT to $3{,}032.0\text{ ms}$ and stall completion at $\mathbf{23/70}$ ($\mathbf{32.9\%}$: $15/50$ Mandarin, $8/20$ English), suffering severe queue drift on dense \texttt{ShopFlow} SKU grids ($5/20$), fast $215\text{ wpm}$ noisy speech ($4/10$), and $-11\text{ dB}$ \texttt{say} echo with zero-pause aborts ($3/10$).
+Switching to our full-duplex loop raises completion by $\mathbf{+57.1\text{ pp}}$ to $\mathbf{63/70}$ ($\mathbf{90.0\%}$) and cuts all-clause P50 TTFT by $\mathbf{11.6\times}$ to $\mathbf{260.5\text{ ms}}$ ($\mathbf{46/50} = \mathbf{92.0\%}$ Mandarin, including $\mathbf{20/20}$ across $10$--$15\text{ dB}$ noise, \texttt{zh\_TW} stutters, and $-11\text{ dB}$ \texttt{say} echo; $\mathbf{17/20} = \mathbf{85.0\%}$ English across \texttt{Samantha} and \texttt{Daniel} voices, $5/5$ at $162.7\text{ ms}$ on \texttt{E03}), with \textbf{zero unsafe checkout, cart-clear, or ticket-deletion mutations}.
+The three missed English checkpoints stem from one initial tab slip in \texttt{E01-CP1} (repaired in \texttt{E01-CP2}) and two post-navigation re-prefill delays in \texttt{E02-CP4}/\texttt{E04-CP3} where the $5\text{ s}$ confirmation rewrite landed $0.3\text{ s}$ after the early checkpoint probe while still safely gating and aborting both destructive actions.
 
 \subsection{Community Benchmarks and Unpaused $60\text{ fps}$ Gameplay (RQ6)}
 \label{sec:rq6}
@@ -656,7 +657,7 @@ Human conversation relies on ${\sim}200\text{ ms}$ turn transitions and overlapp
 
 We rethought the agent harness from discrete turns to continuous streams for full-duplex web agents.
 By running fast UI actions inline with post-navigation coordinate fencing, detaching slow tools in the background with selective state-change receipts, cancelling superseded work via monotonic epochs and append-only history, isolating plugins behind microsecond fail-closed guards, and pre-warming prefix KV caches during speech, our harness ensures tools and plugins never drag down a streaming model.
-Across $34$ continuous Mandarin and English spoken streams ($170$ checkpoints), $100$ real human disfluent utterances in \texttt{Full-Duplex-Bench-v3}, \texttt{ScreenSpot-Pro}, \texttt{REAL Bench v2}, and pure-visual unpaused $60\text{ fps}$ \texttt{Chrome Dino} gameplay on a local M4 Pro Mac mini ($\texttt{loadavg}\ 2.33$--$3.57$, $\le 6.89\text{ GB}$ GPU memory), our Rust, TypeScript, and Python harness improves streaming web completion by $+50.0\text{ pp}$ ($97\%$ \vs $47\%$ on news; $90\%$ across bilingual workflows), outperforms both official open-source harnesses (\texttt{CascadedVoiceAgent}, \texttt{BrowserGym DemoAgent}) and cloud \texttt{Whisper+GPT-4o} on \texttt{Full-Duplex-Bench-v3} ($50.0\%$ pass, $86.8\%$ tool F1), reaches $174$--$220\text{ ms}$ median TTFT, and cuts output token cost by $66$--$91\%$.
+Across $34$ continuous Mandarin and English spoken streams ($170$ checkpoints), $100$ real human disfluent utterances in \texttt{Full-Duplex-Bench-v3}, \texttt{ScreenSpot-Pro}, \texttt{REAL Bench v2}, and pure-visual unpaused $60\text{ fps}$ \texttt{Chrome Dino} gameplay on a local M4 Pro Mac mini ($\texttt{loadavg}\ 2.33$--$3.57$, $\le 6.89\text{ GB}$ GPU memory), our Rust, TypeScript, and Python harness improves streaming web completion by $+50.0$--$57.1\text{ pp}$ ($97.0\%$ \vs $47.0\%$ on news; $90.0\%$ \vs $32.9\%$ across bilingual multi-site workflows), outperforms both official open-source harnesses (\texttt{CascadedVoiceAgent}, \texttt{BrowserGym DemoAgent}) and cloud \texttt{Whisper+GPT-4o} on \texttt{Full-Duplex-Bench-v3} ($50.0\%$ pass, $86.8\%$ tool F1), reaches $174$--$220\text{ ms}$ median TTFT, and cuts output token cost by $66$--$91\%$.
 
 \paragraph{Limitations and Future Work.}
 Three directions remain open for future study:

@@ -232,15 +232,17 @@ def build_fig4_replica_and_suites(ablations: dict) -> None:
         "S4: Plugins/Safety",
         "Bilingual-14 (ZH/EN)",
     ]
-    tl_rates = [52.0, 24.0, 40.0, 72.0, 0.0]
-    qw_rates = [72.0, 92.0, 92.0, 92.0, 0.0]
+    tl_rates = [52.0, 24.0, 40.0, 72.0, 32.9]
+    qw_rates = [72.0, 92.0, 92.0, 92.0]
     mc_rates = [88.0, 100.0, 100.0, 100.0, 90.0]
 
     y_pos = np.arange(len(names))
     h = 0.25
-    ax2.barh(y_pos[:4] - h, tl_rates[:4], height=h, color=C_CORAL, edgecolor="#111827", linewidth=0.4, label="Turn-Locked (Parity+SysKV)")
-    ax2.barh(y_pos[:4], qw_rates[:4], height=h, color=C_BLUE, edgecolor="#111827", linewidth=0.4, label="Duplex Qwen3-VL-4B")
-    r_mc = ax2.barh(y_pos + np.array([h, h, h, h, 0.0]), mc_rates, height=h, color=C_VIOLET, edgecolor="#111827", linewidth=0.4, label="Duplex MiniCPM-o-4.5")
+    tl_y = np.array([0 - h, 1 - h, 2 - h, 3 - h, 4 - h / 2])
+    mc_y = np.array([0 + h, 1 + h, 2 + h, 3 + h, 4 + h / 2])
+    r_tl = ax2.barh(tl_y, tl_rates, height=h, color=C_CORAL, edgecolor="#111827", linewidth=0.4, label="Turn-Locked (Parity+SysKV)")
+    ax2.barh(y_pos[:4], qw_rates, height=h, color=C_BLUE, edgecolor="#111827", linewidth=0.4, label="Duplex Qwen3-VL-4B")
+    r_mc = ax2.barh(mc_y, mc_rates, height=h, color=C_VIOLET, edgecolor="#111827", linewidth=0.4, label="Duplex MiniCPM-o-4.5")
     ax2.spines["top"].set_visible(False)
     ax2.spines["right"].set_visible(False)
     ax2.xaxis.set_major_locator(MaxNLocator(nbins=5, integer=True))
@@ -252,6 +254,15 @@ def build_fig4_replica_and_suites(ablations: dict) -> None:
     ax2.set_xlabel("Checkpoint Completion Rate (%)", fontsize=9.0)
     ax2.set_title("(b) Suite & Multi-Site Completion Comparison", fontsize=9.3, pad=6)
     ax2.set_xlim(0, 124)
+    ax2.text(
+        tl_rates[4] + 2.0,
+        r_tl[4].get_y() + r_tl[4].get_height() / 2,
+        f"{tl_rates[4]:.0f}%",
+        ha="left",
+        va="center",
+        fontsize=7.3,
+        color="#991b1b",
+    )
     for rect, val in zip(r_mc, mc_rates):
         ax2.text(
             val + 2.0,

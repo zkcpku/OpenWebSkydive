@@ -52,6 +52,9 @@ let PATCH_MODE = false;
 for (let i = 2; i < process.argv.length; i++) {
   if (process.argv[i] === "--model" && process.argv[i + 1]) {
     process.env.MODEL = process.argv[++i];
+  } else if (process.argv[i] === "--strategy" && process.argv[i + 1]) {
+    process.env.SPEECH_STRATEGY = process.argv[++i];
+    process.env.FORCE_SPEECH_STRATEGY = process.env.SPEECH_STRATEGY;
   } else if (process.argv[i] === "--out" && process.argv[i + 1]) {
     process.env.OUT_FILE = process.argv[++i];
   } else if (process.argv[i] === "--only" && process.argv[i + 1]) {
@@ -61,6 +64,7 @@ for (let i = 2; i < process.argv.length; i++) {
   }
 }
 const MODEL = process.env.MODEL || "mlx-community/MiniCPM-o-4_5-4bit";
+const SPEECH_STRATEGY = process.env.SPEECH_STRATEGY || "co-speech";
 
 fs.mkdirSync(OUT_DIR, { recursive: true });
 fs.mkdirSync(TTS_CACHE_DIR, { recursive: true });
@@ -1495,7 +1499,7 @@ async function main() {
     await page.bringToFront();
 
     await panel.evaluate(
-      ({ wsUrl, model }) => {
+      ({ wsUrl, model, speechStrategy }) => {
         window.__OPENSKYDIVE_PANEL_API__.setOptions({
           mode: "direct-vllm-omni",
           omniEndpoint: wsUrl,
@@ -1503,10 +1507,14 @@ async function main() {
           coordSpace: "norm1000",
           visionScale: "turbo",
           cursorPreset: "fast",
-          speechStrategy: "co-speech",
+          speechStrategy,
         });
       },
-      { wsUrl: `ws://127.0.0.1:${gatewayPort}/v1/realtime?duplex=1`, model: MODEL }
+      {
+        wsUrl: `ws://127.0.0.1:${gatewayPort}/v1/realtime?duplex=1`,
+        model: MODEL,
+        speechStrategy: SPEECH_STRATEGY,
+      }
     );
     await page.waitForTimeout(300);
 
@@ -1598,10 +1606,10 @@ async function main() {
               await page.waitForTimeout(380);
               cpRes = await st.checkpoint.verify(verifyArgs);
             }
-            if (st.checkpoint.id === "M02-CP1" && cpRes.pass) {
+            if (SPEECH_STRATEGY === "co-speech" && st.checkpoint.id === "M02-CP1" && cpRes.pass) {
               await page.screenshot({ path: path.join(OUT_DIR, "shopflow-cart-pin.png") }).catch(() => {});
             }
-            if (st.checkpoint.id === "M04-CP4" && cpRes.pass) {
+            if (SPEECH_STRATEGY === "co-speech" && st.checkpoint.id === "M04-CP4" && cpRes.pass) {
               await page.screenshot({ path: path.join(OUT_DIR, "devhub-issue-triage.png") }).catch(() => {});
             }
             checkpoints.push({
