@@ -33,6 +33,7 @@ REQUIRED_FIGURES = [
     "figures/fig_accel_and_scaling.pdf",
     "figures/fig3_parser_and_valve.pdf",
     "figures/fig4_qqnews_live_traces.pdf",
+    "figures/fig_cadence_stress.pdf",
     "figures/fig_external_and_dino.pdf",
     "figures/fig_flame_s1.pdf",
     "figures/fig_flame_s2.pdf",
