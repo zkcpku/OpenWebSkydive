@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """
 Generates `paper/figures/fig_external_and_dino.pdf` from live evaluation artifacts:
-  - `(a)` `fdb-v3-human-100-results.json` (100 real human disfluent WAVs: Official Cascaded vs Turn-Locked vs Full-Duplex + Cloud GPT-4o ref)
-  - `(b)` `real-and-screenspot-results.json` (ScreenSpot-Pro 60 + REAL Bench v2 12: Official Harness vs Turn-Locked vs Full-Duplex + Published refs)
+  - `(a)` `fdb-v3-human-100-results.json` (Full 100 real human disfluent WAVs: Official Cascaded vs Turn-Locked vs Full-Duplex + Cloud GPT-4o ref)
+  - `(b)` `full-external-gui-web-results.json` (Full ScreenSpot-Pro 1,581 + Full REAL Bench v2 121: Official Harness vs Turn-Locked vs Full-Duplex + Published refs)
   - `(c)` `chrome-dino-pure-visual-hi.png` (Live 60.0 fps pure-visual Chromium capture with HI 00058)
   - `(d)` `chrome-dino-live-results.json` (Uncapped Pure-Visual High Score HI across 10 seeds)
 
@@ -70,7 +70,7 @@ def parse_pct_str(s: str) -> float:
 
 def main() -> None:
     fdb = json.loads((EXT_DIR / "fdb-v3-human-100-results.json").read_text("utf-8"))
-    rs = json.loads((EXT_DIR / "real-and-screenspot-results.json").read_text("utf-8"))
+    rs = json.loads((EXT_DIR / "full-external-gui-web-results.json").read_text("utf-8"))
     dino = json.loads((EXT_DIR / "chrome-dino-live-results.json").read_text("utf-8"))
     dino_img = Image.open(EXT_DIR / "chrome-dino-pure-visual-hi.png").convert("RGB")
 
@@ -169,62 +169,66 @@ def main() -> None:
     )
 
     # ------------------------------------------------------------------
-    # Panel (b): ScreenSpot-Pro (60) & REAL Bench v2 (12)
+    # Panel (b): Full ScreenSpot-Pro (1,581) & Full REAL Bench v2 (121)
     # ------------------------------------------------------------------
-    ss_of = rs["screenspot_pro_60"]["official_qwen_toolcall"]
-    ss_tl = rs["screenspot_pro_60"]["turn_locked_json"]
-    ss_dp = rs["screenspot_pro_60"]["openskydive_duplex"]
-    rb_of = rs["real_bench_v2_12"]["official_browsergym_demoagent"]
-    rb_tl = rs["real_bench_v2_12"]["turn_locked_json"]
-    rb_dp = rs["real_bench_v2_12"]["openskydive_duplex"]
+    ss_of = rs["screenspot_pro_full_1581"]["official_qwen_toolcall"]
+    ss_tl = rs["screenspot_pro_full_1581"]["turn_locked_json"]
+    ss_dp = rs["screenspot_pro_full_1581"]["openskydive_duplex"]
+    rb_of = rs["real_bench_v2_full_121"]["official_browsergym_demoagent"]
+    rb_tl = rs["real_bench_v2_full_121"]["turn_locked_json"]
+    rb_dp = rs["real_bench_v2_full_121"]["openskydive_duplex"]
 
-    cats_b = ["ScreenSpot\n12px (%)", "REAL v2\nPass (%)", "Output Tok.\nSaved (%)"]
+    cats_b = ["SS-1581\nStrict", "SS-1581\n12px", "REAL-121\nPass", "Tok.\nSaved"]
     tok_save_ss = (1.0 - ss_dp["mean_bpe_tokens"] / max(1.0, ss_of["mean_bpe_tokens"])) * 100.0
     tok_save_rb = (1.0 - rb_dp["mean_bpe_tokens_per_episode"] / max(1.0, rb_of["mean_bpe_tokens_per_episode"])) * 100.0
 
-    of_vals_b = [ss_of["relaxed_12px_hit_pct"], rb_of["pass_rate_pct"]]
-    tl_vals_b = [ss_tl["relaxed_12px_hit_pct"], rb_tl["pass_rate_pct"]]
-    dp_vals_b = [ss_dp["relaxed_12px_hit_pct"], rb_dp["pass_rate_pct"]]
+    of_vals_b = [ss_of["strict_hit_pct"], ss_of["relaxed_12px_hit_pct"], rb_of["pass_rate_pct"]]
+    tl_vals_b = [ss_tl["strict_hit_pct"], ss_tl["relaxed_12px_hit_pct"], rb_tl["pass_rate_pct"]]
+    dp_vals_b = [ss_dp["strict_hit_pct"], ss_dp["relaxed_12px_hit_pct"], rb_dp["pass_rate_pct"]]
     avg_tok_saved = round((tok_save_ss + tok_save_rb) / 2.0, 1)
 
     xb = np.arange(len(cats_b))
-    bb0 = ax2.bar(xb[:2] - w3, of_vals_b, width=w3, color=C_SLATE, edgecolor="#111827", linewidth=0.5, label="Official Harness")
-    bb1 = ax2.bar(xb[:2], tl_vals_b, width=w3, color=C_CORAL, edgecolor="#111827", linewidth=0.5, label="Turn-Locked")
-    bb2 = ax2.bar(xb[:2] + w3, dp_vals_b, width=w3, color=C_BLUE, edgecolor="#111827", linewidth=0.5, label="Full-Duplex")
-    bb3 = ax2.bar([xb[2]], [avg_tok_saved], width=0.40, color=C_VIOLET, edgecolor="#111827", linewidth=0.5)
+    wb = 0.24
+    bb0 = ax2.bar(xb[:3] - wb, of_vals_b, width=wb, color=C_SLATE, edgecolor="#111827", linewidth=0.5, label="Official")
+    bb1 = ax2.bar(xb[:3], tl_vals_b, width=wb, color=C_CORAL, edgecolor="#111827", linewidth=0.5, label="Turn-Locked")
+    bb2 = ax2.bar(xb[:3] + wb, dp_vals_b, width=wb, color=C_BLUE, edgecolor="#111827", linewidth=0.5, label="Full-Duplex")
+    bb3 = ax2.bar([xb[3]], [avg_tok_saved], width=0.38, color=C_VIOLET, edgecolor="#111827", linewidth=0.5)
 
     # Published reference lines (OS-Atlas-7B 18.9% on ScreenSpot-Pro; GPT-4o DemoAgent 14.3% on REAL)
-    ax2.plot([-0.38, 0.38], [18.9, 18.9], color="#111827", linestyle="--", linewidth=0.9)
-    ax2.plot([0.62, 1.38], [14.3, 14.3], color="#111827", linestyle="--", linewidth=0.9)
+    ax2.plot([-0.37, 0.37], [18.9, 18.9], color="#111827", linestyle="--", linewidth=0.9, zorder=3)
+    ax2.plot([1.63, 2.37], [14.3, 14.3], color="#111827", linestyle="--", linewidth=0.9, zorder=3)
 
     clean_axes(ax2, integer_y=True)
     ax2.set_xticks(xb)
-    ax2.set_xticklabels(cats_b, fontsize=8.0)
+    ax2.set_xticklabels(cats_b, fontsize=7.8)
     ax2.set_ylabel("Accuracy / Reduction (%)", fontsize=8.8)
     ax2.set_ylim(0, 108)
-    ax2.set_title("(b) ScreenSpot-Pro & REAL Bench v2 (4B Local)", fontsize=9.1, pad=6)
-    for bar in list(bb0) + list(bb1) + list(bb2) + list(bb3):
+    ax2.set_title("(b) Full ScreenSpot-Pro (1,581) & REAL v2 (121)", fontsize=9.0, pad=6)
+    for idx_b, bar in enumerate(list(bb0) + list(bb1) + list(bb2) + list(bb3)):
         v = bar.get_height()
         lbl = f"{v:.1f}" if (0 < v < 10) else f"{int(round(v))}"
-        y_off = 5.2 if (7.0 <= v <= 10.0) else 1.8
+        near_os = (abs(bar.get_x() - 0.0) < 0.45) and (17.5 <= v <= 22.0)
+        in_real = abs(bar.get_x() - 2.0) < 0.45
+        y_off = 5.2 if near_os else (0.7 if in_real else 1.6)
         ax2.text(
             bar.get_x() + bar.get_width() / 2,
             v + y_off,
             lbl,
             ha="center",
             va="bottom",
-            fontsize=6.8,
-            bbox=dict(boxstyle="square,pad=0.05", facecolor="white", edgecolor="none", alpha=0.85) if (7.0 <= v <= 10.0) else None,
+            fontsize=6.3,
+            zorder=5,
+            bbox=dict(boxstyle="square,pad=0.03", facecolor="white", edgecolor="none", alpha=0.90) if (near_os or in_real) else None,
         )
-    ax2.legend(loc="upper left", frameon=False, fontsize=7.1, ncol=3, columnspacing=0.65, handlelength=1.0)
+    ax2.legend(loc="upper left", frameon=False, fontsize=7.0, ncol=3, columnspacing=0.6, handlelength=1.0)
     ax2.text(
         0.02,
         0.84,
-        "Dashed: OS-Atlas-7B (18.9%) & GPT-4o DemoAgent (14.3%)",
+        "Dashed: OS-Atlas-7B (18.9%) & GPT-4o (14.3%)",
         transform=ax2.transAxes,
         ha="left",
         va="top",
-        fontsize=6.9,
+        fontsize=6.8,
         color="#334155",
     )
 
