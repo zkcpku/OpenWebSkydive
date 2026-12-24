@@ -5,12 +5,13 @@
 ### 基于本地 4B 多模态模型的全双工语音浏览器助手（Chrome MV3 + SDK + MCP）
 
 [![CI](https://github.com/zkcpku/OpenWebSkydive/actions/workflows/ci.yml/badge.svg)](https://github.com/zkcpku/OpenWebSkydive/actions/workflows/ci.yml)
+[![Paper PDF](https://img.shields.io/badge/Paper-PDF_(30_Pages)-b31b1b.svg)](./paper/main.pdf)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](./LICENSE)
 [![Local Model](https://img.shields.io/badge/Local_Model-Qwen_4B_(~3.2GB)-10b981.svg)](#一键本地启动)
 [![Node](https://img.shields.io/badge/Node.js-%3E%3D20-339933.svg)](./package.json)
 [![Chrome MV3](https://img.shields.io/badge/Chrome-Manifest_V3-4285F4.svg)](./packages/chrome-extension/manifest.json)
 
-**[简体中文](./README.md) | [English](./README.en.md)**
+**[简体中文](./README.md) | [English](./README.en.md) | [📄 Paper PDF (`paper/main.pdf`)](./paper/main.pdf)**
 
 </div>
 
@@ -18,7 +19,24 @@
 
 OpenAI Skydive 展示了「实时语音 + 屏幕理解 + 键鼠操控」的全双工交互方式，但目前仅面向 ChatGPT Pro 订阅开放（`$100–$200/月`，Fastest 档需 `$500/月`），限定 macOS 26+ 桌面端，且麦克风开启监听期间即使不说话也会持续计入每周配额。
 
-**OpenWebSkydive** 提供了一套可本地离线运行的开源实现：默认采用本地 `Qwen3-VL-4B-Instruct-4bit` + `SenseVoiceSmall` 组合（统一内存占用约 `3.2 GB`），在 8GB / 16GB Apple Silicon Mac 或单卡机器上即可完成日常网页浏览、瀑布流翻页、常规表单填写与页面视觉标注，无订阅与 API 调用费。遇到超出 `4B` 小模型能力的复杂跨站任务时，可在侧边栏按需切换至本地 `MiniCPM-o 4.5 (8.7B)` 或云端 `Gemini 2.5`、`百炼 Qwen-Omni`。
+**OpenWebSkydive** 提供了一套可本地离线运行的开源全双工 Agent 运行时与浏览器助手：默认采用本地 `Qwen3-VL-4B-Instruct-4bit` + `SenseVoiceSmall` 组合（统一内存占用约 `3.2 GB`）或原生端到端全模态 `MiniCPM-o 4.5 (8.7B)`，在 Apple Silicon Mac 或单卡机器上即可完成连续语音打断纠偏、边说边点、瀑布流翻页、表单填写与页面视觉标注，无订阅与 API 调用费；遇到复杂跨站任务时，也可在侧边栏一键切换云端 `Gemini 2.5`、`百炼 Qwen-Omni`。
+
+> **📄 技术论文与形式化验证（Technical Paper）**
+> - **论文标题**：*Full-Duplex Agents: Rethinking the Agent Harness from Turns to Streams*（Kechi Zhang, `cs.SE` / `cs.AI`）
+> - **在线阅读 / 下载 PDF**：**[`paper/main.pdf`](./paper/main.pdf)**（完整 30 页：含双速流式 Harness 架构、Rattle/AnTT 核心安全不变量证明、社区全集与实机基准评测，以及 20 集 60s+ 实机时序火焰图）
+> - **源码与构建包**：[`paper/main.tex`](./paper/main.tex) · [`paper/arxiv_submission.tar.gz`](./paper/arxiv_submission.tar.gz)
+
+---
+
+## 重要分支、版本里程碑与多语言实现导览
+
+本仓库采用**同一套流式全双工微内核设计**，在 **TypeScript、Rust、Python 与 Rattle/AnTT** 四套技术栈上完成了 1:1 概念对齐与交叉验证。不同分支与标签的作用如下：
+
+| 分支 / 标签 | 定位与适用读者 | 核心包含内容 |
+| :--- | :--- | :--- |
+| **[`main`](https://github.com/zkcpku/OpenWebSkydive/tree/main)**（默认主干） | **最新完整版（推荐直接克隆）**：工程落地 + 论文全量复现一体主干 | Chrome MV3 插件与 TS 同构 SDK（[`packages/`](./packages)）、Rust 原生亚微秒双工网关（[`crates/rattle-duplex-gateway/`](./crates/rattle-duplex-gateway)）、Python 零依赖极简实现（[`python/`](./python)）、Rattle/AnTT 机器证明（[`rattle-duplex/`](./rattle-duplex)）、全套冻结与第三方基准（[`benchmarks/`](./benchmarks)）及论文 PDF（[`paper/main.pdf`](./paper/main.pdf)） |
+| **[`feat/rattle-duplex`](https://github.com/zkcpku/OpenWebSkydive/tree/feat/rattle-duplex)** | **论文研发与形式化验证分支**：保留完整实验演进与定理验证提交链 | 完整记录从 TS 微内核演进至 Rattle 契约 + AnTT 立方类型论证明（7 模块 / 71 声明 / 22 定理 / 0 公理）、多语言对齐、冻结双语多站点复刻、`ScreenSpot-Pro (1,581)` / `REAL Bench v2 (121)` / `FDB-v3 (100)` 全集评测及论文排版的逐步提交历史（当前与 `main` 同步对齐） |
+| **[`v0.1.0`](https://github.com/zkcpku/OpenWebSkydive/releases/tag/v0.1.0)**（Tag） | **初代纯 TypeScript 轻量快照**：仅需对照早期纯前端/Node 原型的读者 | 初版五包四层 TypeScript 微内核（`@openskydive/stream` / `duplex-core` / `protocol` / `omni-gateway` / `chrome-extension`）与基础 Chrome MV3 插件里程碑 |
 
 ---
 
@@ -206,21 +224,25 @@ curl -X POST http://127.0.0.1:8787/api/extensions/reload
 
 ## 复现实验与基准评测
 
-仓库内置自动化评测脚本，可在本地直接复现各项时延与准确率数据：
+仓库内置冻结网页复刻环境、连续语音压力测试与第三方权威全集评测脚本（论文实验环境：Apple Mac mini M4 Pro 64GB，详见 [`paper/main.pdf`](./paper/main.pdf) 第 5 章）：
 
 ```bash
-pnpm eval            # 协议微基准 + 6 项 Chromium MV3 标准任务（约 5 秒，免 GPU）
-pnpm eval:hupu       # 12 项中文门户（虎扑）滚动、轮播拖拽、搜索、多标签页与视觉标注评测
-pnpm bench:co-speech # 8.45 秒真实语音流驱动本地模型「边说边填表」端到端计时
+pnpm eval                                              # 协议微基准 + 6 项 Chromium MV3 标准任务（约 5 秒，免 GPU）
+node benchmarks/tencent-news-stream-20-eval.mjs        # 冻结腾讯新闻 20 集 60s+ 连续口语纠偏评测 (TencentNews-Stream-20)
+node benchmarks/multisite-and-acoustic-eval.mjs        # 双语多站点（新闻/电商/Issue）+ 真人噪声回声 14 集评测
+node benchmarks/continuous-cadence-stress-eval.mjs     # 4 档高密度连续指令压测（换气间隔从 3.50s 压缩至 0.24s，89% 占空比）
+python3 benchmarks/run-full-external-benchmarks.py     # 第三方权威全集：FDB-v3 (100) + ScreenSpot-Pro (1,581) + REAL Bench v2 (121)
+python3 benchmarks/chrome-dino-live-eval.py            # 60fps 无暂停纯视觉 Chrome 小恐龙实时反应评测
 ```
 
-| 评测项 | 整句触发基线 (`Turn-EOS`) | 本地 `Qwen3-VL-4B` + `SenseVoiceSmall` | 本地 `MiniCPM-o 4.5` (`8.7B`) |
+| 基准测试集（规模与模态） | 同功能回合制基线 (`Turn-Locked + Prefix-KV`) / 官方基线 | 全双工流式 Harness (`OpenWebSkydive`) | 核心延迟与开销收益 |
 | :--- | :--- | :--- | :--- |
-| **单子句 GPU 首包 (TTFT)** | `339.0 – 864.3 ms`（整句结束后） | **`158.1 – 398.3 ms`**（说话期间已预热 KV） | `341.0 – 756.7 ms` |
-| **首字符写入输入框时刻** | `9,854 ms`（语音结束后 `+1.4s`） | **`3,749 ms`（整句说完前 `-4.7s` 已开始输入）** | `4,120 ms`（提前 `-4.3s`） |
-| **语音结束至表单提交完成等待** | `1,946 – 3,016 ms` | **`573 ms`（`0.57 秒`）** | `880 ms`（`0.88 秒`） |
-| **MV3 标准评测 (`pnpm eval`)** | — | **`6 / 6 (100%)`** | **`6 / 6 (100%)`** |
-| **门户探索与标注评测 (`pnpm eval:hupu`)** | — | **`12 / 12 (100%)`** | **`12 / 12 (100%)`** |
+| **`TencentNews-Stream-20`**（20 集 × 62s 连续中文语音，100 检查点） | `47.0%`（P50 TTFT `3,489 ms`） | **`97.0%`（`+50.0 pp`）** | 同页热命中 P50 TTFT **`165 ms`**（全局中位 `220 ms`），动作派发快 **`8.0×`**，省 **`79.9%`** 输出 Token |
+| **`Continuous-Cadence`**（`0.24 s` 极短换气连续指令，`89%` 语音占空比） | `20.0%`（`5/25`，短换气吞并 12 条指令） | **`88.0%`（`22/25`，`4.4×`）** | 重叠边听边做，中位 TTFT **`328 ms`**（基线积压至 `4,650 ms`） |
+| **`MultiSite-Bilingual-14`**（中英双语电商/工单 + 扬声器回声与人声干扰，70 检查点） | `32.9%`（`23/70`，P50 TTFT `3,032 ms`） | **`90.0%`（`63/70`，`+57.1 pp`）** | `Qwen3-VL-4B` 全量 20 集亦达 **`98.0%`**（热命中 P50 **`86 ms`**） |
+| **`Full-Duplex-Bench-v3`**（社区全集 `100/100` 真人不流利语音 WAV） | 官方 `CascadedVoiceAgent` `41.0%` / 云端 `Whisper+GPT-4o` `45.0%` | **`50.0%` Pass · `86.8%` Tool F1** | P50 响应 **`1,017 ms`**（较官方级联基线 `2,092 ms` 快 **`2.1×`**） |
+| **`ScreenSpot-Pro` & `REAL Bench v2`**（全集 `1,581` 桌面高分屏 + 全集 `121` 真实 Web 应用） | 多步回合制 `19.9%`（ScreenSpot） / 官方 `DemoAgent` `3.3%`（REAL v2） | **`21.4%` strict / `32.4%` 12px · REAL v2 `5.8%`（`1.75×`）** | 单步延迟分别降低 **`28.4%`** 与 **`37.4%`**，Token 节省 **`72.5%–73.7%`** |
+| **`Chrome Dino` 60fps**（纯视觉无暂停实时跳过障碍） | 回合制 `HI 31`（平均跳过 `0.8` 个障碍） | **`HI 58`（平均跳过 `6.4` 个障碍，`8.0×`）** | 动作循环延迟缩短 **`4.3×`**，不阻塞游戏物理帧 |
 
 ---
 
@@ -277,20 +299,29 @@ OpenWebSkydive/
 ├── examples/
 │   ├── duplex-paradigm-demo.mjs         # 全双工内核与插件机制可运行演示 (pnpm demo:duplex)
 │   └── extensions/                      # 单文件 .ts/.mjs DuplexExtension 示例（渐进激活、比价锚点、共览领航、黑匣子）
-├── packages/
+├── packages/                # [TypeScript 版] 同构浏览器插件、网关与全双工微内核
 │   ├── stream/              # @openskydive/stream：同构全双工模型流底座（EventStream / CascadedDuplex / vLLM-Omni / Gemini / DashScope）
 │   ├── duplex-core/         # @openskydive/duplex-core：零依赖通用全双工微内核（kernel / timeline / bus / stream-parser / spans）
 │   ├── protocol/            # @openskydive/protocol：浏览器 DuplexAgent、单表 34 指令、HostSessionCoordinator、EBNF、VFS
 │   ├── omni-gateway/        # @openskydive/omni-gateway：双工网关、鉴权 WS 控制面、扩展热加载器、SDK、YAML、MCP
 │   └── chrome-extension/    # @openskydive/chrome-extension：Chrome MV3 插件、共览标注层、CDP 控制器
+├── rattle-duplex/           # [Rattle / AnTT 版] 依值类型规范与 7 模块 22 条形式化安全不变量机器证明
+├── crates/                  # [Rust 原生版] rattle-duplex-gateway 亚微秒级全双工网关与动态插件宿主
+├── python/                  # [Python 极简版] 零第三方依赖参考实现（stream / kernel / parser / timeline / protocol，1:1 对齐 TS 与 Rattle）
+├── paper/                   # [学术论文] main.pdf (30 页全文)、main.tex、矢量图生成脚本与 arXiv 源码包
 ├── scripts/
-│   ├── mlx-omni-realtime-server.py      # Apple Silicon 本地 Qwen 4B + SenseVoice 双工推理服务
+│   ├── mlx-omni-realtime-server.py      # Apple Silicon 本地 MiniCPM-o 4.5 / Qwen 4B + SenseVoice 零损加速双工推理服务
 │   ├── launch-browser.mjs               # 持久化登录态并预加载插件的 Chromium 启动器
 │   └── benchmark-act-while-speaking.mjs # 真实语音流端到端基准测试
 └── benchmarks/
-    ├── run-eval.mjs                     # 6 项 Chromium MV3 基础评测 (pnpm eval)
-    ├── duplex-extension-live-eval.mjs   # 本地 4B 零样本驱动自定义 pin 动词与点击改写评测 (pnpm eval:duplex-live)
-    └── hupu-explore-eval.mjs            # 12 项门户浏览与视觉标注评测 (pnpm eval:hupu)
+    ├── tencent-news-replica/            # 冻结腾讯新闻门户快照与可复现评测站点
+    ├── multisite-webapps/               # 双语电商与开发者工单可复现评测站点
+    ├── tencent-news-stream-20-eval.mjs  # TencentNews-Stream-20 连续 60s+ 口语纠偏评测
+    ├── multisite-and-acoustic-eval.mjs  # 双语多站点 + 真人背景音/回声鲁棒性评测
+    ├── continuous-cadence-stress-eval.mjs # 4 档极短换气间隔 (3.50s -> 0.24s) 连续语音压测
+    ├── run-full-external-benchmarks.py  # FDB-v3 (100) / ScreenSpot-Pro (1,581) / REAL Bench v2 (121) 全集评测
+    ├── chrome-dino-live-eval.py         # 60fps Chrome Dino 纯视觉实时操控评测
+    └── run-eval.mjs                     # 6 项 Chromium MV3 基础评测 (pnpm eval)
 ```
 
 ---

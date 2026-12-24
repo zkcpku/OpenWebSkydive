@@ -6,9 +6,9 @@
 ---
 
 ## 1. Categories & License
-- **Primary Category**: `cs.AI` (Artificial Intelligence)
-- **Cross-List Categories**: `cs.HC` (Human-Computer Interaction), `cs.SE` (Software Engineering), `cs.PL` (Programming Languages)
-- **License**: `CC BY 4.0` (or `arXiv.org perpetual, non-exclusive license`)
+- **Primary Category**: `cs.SE` (Software Engineering)
+- **Cross-List Categories**: `cs.AI` (Artificial Intelligence)
+- **License**: `arXiv.org perpetual, non-exclusive license` (or `CC BY 4.0`)
 
 ---
 

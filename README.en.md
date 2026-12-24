@@ -5,12 +5,13 @@
 ### Local 4B Multimodal Full-Duplex Voice Browser Agent (Chrome MV3 + SDK + MCP)
 
 [![CI](https://github.com/zkcpku/OpenWebSkydive/actions/workflows/ci.yml/badge.svg)](https://github.com/zkcpku/OpenWebSkydive/actions/workflows/ci.yml)
+[![Paper PDF](https://img.shields.io/badge/Paper-PDF_(30_Pages)-b31b1b.svg)](./paper/main.pdf)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](./LICENSE)
 [![Local Model](https://img.shields.io/badge/Local_Model-Qwen_4B_(~3.2GB_RAM)-10b981.svg)](#one-command-local-quickstart)
 [![Node](https://img.shields.io/badge/Node.js-%3E%3D20-339933.svg)](./package.json)
 [![Chrome MV3](https://img.shields.io/badge/Chrome-Manifest_V3-4285F4.svg)](./packages/chrome-extension/manifest.json)
 
-**[简体中文](./README.md) | [English](./README.en.md)**
+**[简体中文](./README.md) | [English](./README.en.md) | [📄 Paper PDF (`paper/main.pdf`)](./paper/main.pdf)**
 
 </div>
 
@@ -18,7 +19,24 @@
 
 OpenAI Skydive demonstrated full-duplex voice + screen co-browsing, but currently requires a ChatGPT Pro subscription (`$100–$200/mo`, or `$500/mo` for the `Fastest` tier), macOS 26+, and continuously counts background listening time against weekly quotas.
 
-**OpenWebSkydive** is an open-source implementation designed to run offline on consumer hardware. By default, it pairs `Qwen3-VL-4B-Instruct-4bit` with `SenseVoiceSmall` (~`3.2 GB` unified memory on Apple Silicon) for everyday feed browsing, scrolling, form filling, and visual page annotations with zero API fees — while allowing 1-click fallback to local `MiniCPM-o 4.5 (8.7B)` or cloud APIs (`Gemini 2.5`, `DashScope Qwen-Omni`) for complex multi-site workflows.
+**OpenWebSkydive** is an open-source full-duplex stream agent harness and browser co-pilot designed to run offline on consumer hardware. By default, it pairs `Qwen3-VL-4B-Instruct-4bit` + `SenseVoiceSmall` (~`3.2 GB` unified memory on Apple Silicon) or native omni-modal `MiniCPM-o 4.5 (8.7B)` for continuous mid-speech interruption, co-speech browsing, form filling, and visual page annotations with zero API fees — while allowing 1-click fallback to cloud APIs (`Gemini 2.5`, `DashScope Qwen-Omni`).
+
+> **📄 Technical Paper & Formal Proofs**
+> - **Title**: *Full-Duplex Agents: Rethinking the Agent Harness from Turns to Streams* (Kechi Zhang, `cs.SE` / `cs.AI`)
+> - **Read / Download PDF**: **[`paper/main.pdf`](./paper/main.pdf)** (30 pages: dual-speed stream harness architecture, Rattle/AnTT formal safety proofs, full-split community & live evaluations, and all 20 full-episode 60s+ real-machine flame charts)
+> - **LaTeX Source & Bundle**: [`paper/main.tex`](./paper/main.tex) · [`paper/arxiv_submission.tar.gz`](./paper/arxiv_submission.tar.gz)
+
+---
+
+## Branches, Release Tags & Multi-Language Layout
+
+This repository implements **one unified full-duplex microkernel architecture** across **four aligned stacks** (TypeScript, native Rust, zero-dependency Python, and Rattle/AnTT cubical type theory):
+
+| Branch / Tag | Purpose & Target Audience | Included Components |
+| :--- | :--- | :--- |
+| **[`main`](https://github.com/zkcpku/OpenWebSkydive/tree/main)** *(default)* | **Complete Production + Paper Trunk (Recommended)** | Isomorphic TypeScript SDK & Chrome MV3 extension ([`packages/`](./packages)), native Rust sub-microsecond gateway ([`crates/rattle-duplex-gateway/`](./crates/rattle-duplex-gateway)), zero-dependency Python runtime ([`python/`](./python)), Rattle/AnTT proofs ([`rattle-duplex/`](./rattle-duplex)), frozen & community benchmarks ([`benchmarks/`](./benchmarks)), and compiled paper PDF ([`paper/main.pdf`](./paper/main.pdf)) |
+| **[`feat/rattle-duplex`](https://github.com/zkcpku/OpenWebSkydive/tree/feat/rattle-duplex)** | **Research, Formal Verification & Paper Branch** | Full commit history of the AnTT/Rattle formalization (7 modules, 71 declarations, 22 axiom-free theorems), Rust/Python/TS parity, frozen multi-site replicas, full-split `ScreenSpot-Pro (1,581)` / `REAL Bench v2 (121)` / `FDB-v3 (100)` evaluations, and ACL LaTeX build scripts (synced with `main`) |
+| **[`v0.1.0`](https://github.com/zkcpku/OpenWebSkydive/releases/tag/v0.1.0)** *(tag)* | **Initial Pure-TypeScript Snapshot** | Lightweight milestone containing only the original 5-package TypeScript MV3 extension and gateway before the Rust/Python/AnTT and paper additions |
 
 ---
 
@@ -144,18 +162,25 @@ bus.feed("run echo ok\nrun rm -rf /tmp/demo\n");
 
 ## Verified Benchmarks
 
+Full evaluation suites (measured on an Apple Mac mini M4 Pro 64 GB; see [`paper/main.pdf`](./paper/main.pdf) §5 for complete tables and traces):
+
 ```bash
-pnpm eval            # Protocol microbenchmarks + 6-task Chromium MV3 WebBench (~5s, no GPU needed)
-pnpm eval:hupu       # 12-case dense portal browsing, carousel drag, search & visual annotation suite
-pnpm bench:co-speech # Real 8.45s spoken utterance co-speech benchmark on Apple Silicon Metal
+pnpm eval                                              # Protocol microbenchmarks + 6-task Chromium MV3 WebBench (~5s, no GPU needed)
+node benchmarks/tencent-news-stream-20-eval.mjs        # Frozen multi-page news portal: 20 continuous 62s spoken streams (100 checkpoints)
+node benchmarks/multisite-and-acoustic-eval.mjs        # Bilingual multi-site (news, e-commerce, issue tracker) + speaker echo & noise (70 checkpoints)
+node benchmarks/continuous-cadence-stress-eval.mjs     # 4-tier back-to-back speech cadence sweep (3.50s -> 0.24s breath gaps, 89% duty cycle)
+python3 benchmarks/run-full-external-benchmarks.py     # Full official splits: FDB-v3 (100) + ScreenSpot-Pro (1,581) + REAL Bench v2 (121)
+python3 benchmarks/chrome-dino-live-eval.py            # Pure-visual unpaused 60fps Chrome Dino real-time reflex benchmark
 ```
 
-| Metric | Turn-EOS Baseline | Local `Qwen3-VL-4B` + `SenseVoiceSmall` | Local `MiniCPM-o 4.5` (`8.7B`) |
+| Benchmark Suite | Feature-Matched Turn-Locked (`+Prefix-KV`) / Official Baseline | Full-Duplex Stream Harness (`OpenWebSkydive`) | Latency & Token Efficiency |
 | :--- | :--- | :--- | :--- |
-| **Warm Clause GPU TTFT** | `339.0 – 864.3 ms` (after EOS) | **`158.1 – 398.3 ms`** (KV pre-warmed during speech) | `341.0 – 756.7 ms` |
-| **Post-speech wait to form submit** | `1,946 – 3,016 ms` | **`573 ms` (`0.57s`)** | `880 ms` (`0.88s`) |
-| **MV3 WebBench (`pnpm eval`)** | — | **`6 / 6 (100%)`** | **`6 / 6 (100%)`** |
-| **Portal & Annotation Suite (`pnpm eval:hupu`)** | — | **`12 / 12 (100%)`** | **`12 / 12 (100%)`** |
+| **`TencentNews-Stream-20`** (20 × 62s streams, 100 checkpoints) | `47.0%` (`3,489 ms` P50 TTFT) | **`97.0%` (`+50.0 pp`)** | **`165 ms`** warm same-page P50 TTFT (`220 ms` overall P50), **`8.0×`** faster dispatch, **`-79.9%`** output tokens |
+| **`Continuous-Cadence`** (`0.24 s` breath gaps, `89%` speech duty) | `20.0%` (`5/25`, merges 12 back-to-back clauses) | **`88.0%` (`22/25`, `4.4×`)** | **`328 ms`** P50 TTFT under continuous overlapped execution (vs. `4,650 ms` turn-locked) |
+| **`MultiSite-Bilingual-14`** (EN/ZH e-commerce & issue tracker + echo, 70 checkpoints) | `32.9%` (`23/70`, `3,032 ms` P50 TTFT) | **`90.0%` (`63/70`, `+57.1 pp`)** | `Qwen3-VL-4B` also reaches **`98.0%`** across all 20 news streams at **`86 ms`** warm P50 TTFT |
+| **`Full-Duplex-Bench-v3`** (All `100/100` human disfluent WAVs) | Official `CascadedVoiceAgent` `41.0%` / `Whisper+GPT-4o` `45.0%` | **`50.0%` Pass · `86.8%` Tool F1** | **`1,017 ms`** P50 latency (**`2.1×`** faster than official local cascaded `2,092 ms`) |
+| **`ScreenSpot-Pro (1,581)` & `REAL Bench v2 (121)`** (100% full official splits) | 5-step Turn-Locked `19.9%` / Official `DemoAgent` `3.3%` | **`21.4%` strict (`32.4%` 12px) · REAL v2 `5.8%` (`1.75×`)** | **`28.4%–37.4%`** lower step latency and **`72.5%–73.7%`** fewer tokens |
+| **`Chrome Dino` 60fps** (Unpaused pure-visual obstacle clearance) | Turn-Locked `HI 31` (`0.8` obstacles cleared) | **`HI 58` (`6.4` obstacles cleared, `8.0×`)** | **`4.3×`** tighter perception-action loop without freezing game physics |
 
 ---
 
