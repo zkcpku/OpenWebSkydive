@@ -40,6 +40,26 @@ This repository implements **one unified full-duplex microkernel architecture** 
 
 ---
 
+## Architecture Explainer Video & Interactive Whiteboard (53s Codebase Trace)
+
+Built with a deterministic `window.seek(t)` canvas state machine locked to neural voice timestamps, tracing a real co-speech + mid-countdown barge-in session across all 7 runtime modules (`mlx-omni-realtime-server.py` → `timeline.ts` → `dsl_parser.rs` → `plugins.rs` → `duplex-agent.ts` → `kernel.rs` → `Concurrency.antt`):
+
+<div align="center">
+
+<a href="https://github.com/zkcpku/OpenWebSkydive/raw/main/docs/assets/architecture-explainer-en.mp4">
+  <img src="./docs/assets/architecture-explainer-preview.gif" width="720" alt="OpenWebSkydive Full-Duplex Architecture 7-Stage Codebase Trace" />
+</a>
+
+<br />
+
+[![🔊 Play English Narration (1080p MP4 · 53s)](https://img.shields.io/badge/%F0%9F%94%8A_Play_English_Narration-1080p_MP4_(53s)-4f46e5?style=flat-square)](https://github.com/zkcpku/OpenWebSkydive/raw/main/docs/assets/architecture-explainer-en.mp4)
+[![🔊 播放中文旁白版 (1080p MP4 · 54s)](https://img.shields.io/badge/%F0%9F%94%8A_Mandarin_Narration-1080p_MP4_(54s)-0284c7?style=flat-square)](https://github.com/zkcpku/OpenWebSkydive/raw/main/docs/assets/architecture-explainer-zh.mp4)
+[![🧭 Interactive HTML Whiteboard](https://img.shields.io/badge/%F0%9F%A7%AD_Interactive_Whiteboard-architecture--explainer.html-10b981?style=flat-square)](./docs/assets/architecture-explainer.html)
+
+</div>
+
+---
+
 ## Live Camera Demo (Local 4B Model Voice-Browsing Xiaohongshu)
 
 <div align="center">

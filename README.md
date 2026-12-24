@@ -44,6 +44,26 @@ OpenAI Skydive 展示了「实时语音 + 屏幕理解 + 键鼠操控」的全�
 
 ---
 
+## 架构有声讲解视频与可交互白板（54s 真实代码数据流逐帧拆解）
+
+基于确定性时间状态机（`window.seek(t)`）+ 旁白词级打轴渲染的 **7 阶段架构拆解短片**与**可点击交互白板**（完整追踪一条连续语音共览与中途打断指令穿过 `mlx-omni-realtime-server.py` → `timeline.ts` → `dsl_parser.rs` → `plugins.rs` → `duplex-agent.ts` → `kernel.rs` → `Concurrency.antt` 的实时中间状态跃迁）：
+
+<div align="center">
+
+<a href="https://github.com/zkcpku/OpenWebSkydive/raw/main/docs/assets/architecture-explainer-zh.mp4">
+  <img src="./docs/assets/architecture-explainer-preview.gif" width="720" alt="OpenWebSkydive 全双工流式架构 7 阶段代码数据流讲解" />
+</a>
+
+<br />
+
+[![🔊 播放中文旁白版 (1080p MP4 · 54s)](https://img.shields.io/badge/%F0%9F%94%8A_%E4%B8%AD%E6%96%87%E6%9C%89%E5%A3%B0%E8%AE%B2%E8%A7%A3-1080p_MP4_(54s)-0284c7?style=flat-square)](https://github.com/zkcpku/OpenWebSkydive/raw/main/docs/assets/architecture-explainer-zh.mp4)
+[![🔊 Play English Narration (1080p MP4 · 53s)](https://img.shields.io/badge/%F0%9F%94%8A_English_Narration-1080p_MP4_(53s)-4f46e5?style=flat-square)](https://github.com/zkcpku/OpenWebSkydive/raw/main/docs/assets/architecture-explainer-en.mp4)
+[![🧭 打开可交互架构白板 (HTML Artifact)](https://img.shields.io/badge/%F0%9F%A7%AD_%E5%8F%AF%E4%BA%A4%E4%BA%92%E7%99%BD%E6%9D%BF-architecture--explainer.html-10b981?style=flat-square)](./docs/assets/architecture-explainer.html)
+
+</div>
+
+---
+
 ## 实机演示：本地 4B 模型语音刷小红书
 
 <div align="center">
