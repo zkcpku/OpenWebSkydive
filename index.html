@@ -1,0 +1,854 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Full-Duplex Agents: Rethinking the Agent Harness from Turns to Streams</title>
+  <meta name="description" content="We rethink the multimodal agent harness from discrete turns to continuous non-blocking streams across Rust, TypeScript, and Python, achieving 165 ms warm P50 TTFT and +50-68 pp higher live streaming task completion on an M4 Pro Mac mini." />
+
+  <!-- Google Scholar / Highwire Press Indexing Metadata -->
+  <meta name="citation_title" content="Full-Duplex Agents: Rethinking the Agent Harness from Turns to Streams" />
+  <meta name="citation_author" content="Zhang, Kechi" />
+  <meta name="citation_publication_date" content="2026/12/25" />
+  <meta name="citation_online_date" content="2026/12/25" />
+  <meta name="citation_technical_report_institution" content="OpenWebSkydive Open-Source Research" />
+  <meta name="citation_pdf_url" content="https://zkcpku.github.io/OpenWebSkydive/paper.pdf" />
+  <meta name="citation_public_url" content="https://zkcpku.github.io/OpenWebSkydive/" />
+  <meta name="citation_language" content="en" />
+  <meta name="citation_keywords" content="Full-Duplex Agents; Agent Harness; Multimodal Large Language Models; Streaming Systems; Browser Agents; Formal Verification" />
+
+  <!-- Open Graph / X Card -->
+  <meta property="og:type" content="article" />
+  <meta property="og:title" content="Full-Duplex Agents: Rethinking the Agent Harness from Turns to Streams" />
+  <meta property="og:description" content="Non-blocking dual-speed stream agent harness across Rust, TypeScript & Python. 165 ms warm TTFT, +50–68 pp completion over turn-locked loops, 22 machine-checked AnTT theorems." />
+  <meta property="og:url" content="https://zkcpku.github.io/OpenWebSkydive/" />
+  <meta property="og:image" content="https://zkcpku.github.io/OpenWebSkydive/paper-figures/fig1_paradigm_overview.png" />
+  <meta name="twitter:card" content="summary_large_image" />
+  <meta name="twitter:title" content="Full-Duplex Agents: Rethinking the Agent Harness from Turns to Streams" />
+  <meta name="twitter:description" content="Fast tools (<1ms) inline, slow tools async detached, monotonic epoch preemption, and 165ms warm prefix-KV TTFT across Rust, TypeScript, and Python." />
+  <meta name="twitter:image" content="https://zkcpku.github.io/OpenWebSkydive/paper-figures/fig1_paradigm_overview.png" />
+
+  <!-- Schema.org ScholarlyArticle -->
+  <script type="application/ld+json">
+  {
+    "@context": "https://schema.org",
+    "@type": "ScholarlyArticle",
+    "headline": "Full-Duplex Agents: Rethinking the Agent Harness from Turns to Streams",
+    "author": [{
+      "@type": "Person",
+      "name": "Kechi Zhang",
+      "email": "zhangkechi@pku.edu.cn",
+      "identifier": "https://orcid.org/0000-0002-3290-0244",
+      "url": "https://zkcpku.github.io/"
+    }],
+    "datePublished": "2026-12-25",
+    "url": "https://zkcpku.github.io/OpenWebSkydive/",
+    "sameAs": "https://github.com/zkcpku/OpenWebSkydive",
+    "encoding": {
+      "@type": "MediaObject",
+      "contentUrl": "https://zkcpku.github.io/OpenWebSkydive/paper.pdf",
+      "encodingFormat": "application/pdf"
+    }
+  }
+  </script>
+
+  <style>
+    :root {
+      --bg: #faf9f6;
+      --surface: #ffffff;
+      --surface-alt: #f3f1ec;
+      --ink: #141413;
+      --ink-secondary: #4a4843;
+      --ink-muted: #737067;
+      --border: #e4e1d8;
+      --border-strong: #cfc9bc;
+      --accent: #1d4ed8;
+      --accent-soft: #eff6ff;
+      --emerald: #047857;
+      --amber: #b45309;
+      --serif: "Charter", "Source Serif 4", "Iowan Old Style", "Georgia", serif;
+      --sans: "Inter", -apple-system, BlinkMacSystemFont, "PingFang SC", "Segoe UI", sans-serif;
+      --mono: "SF Mono", "JetBrains Mono", Menlo, Consolas, monospace;
+    }
+
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    html { scroll-behavior: smooth; }
+    body {
+      background: var(--bg);
+      color: var(--ink);
+      font-family: var(--sans);
+      line-height: 1.68;
+      -webkit-font-smoothing: antialiased;
+    }
+
+    /* Sticky Top Nav */
+    header.topbar {
+      position: sticky;
+      top: 0;
+      z-index: 50;
+      background: rgba(250, 249, 246, 0.90);
+      backdrop-filter: blur(12px);
+      border-bottom: 1px solid var(--border);
+    }
+    .topbar-inner {
+      max-width: 1120px;
+      margin: 0 auto;
+      padding: 12px 24px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 16px;
+    }
+    .brand {
+      font-family: var(--mono);
+      font-weight: 700;
+      font-size: 14px;
+      color: var(--ink);
+      text-decoration: none;
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+    .brand-dot {
+      width: 9px;
+      height: 9px;
+      border-radius: 50%;
+      background: var(--accent);
+    }
+    nav.topnav {
+      display: flex;
+      gap: 20px;
+      flex-wrap: wrap;
+      font-size: 13.5px;
+      font-weight: 500;
+    }
+    nav.topnav a {
+      color: var(--ink-secondary);
+      text-decoration: none;
+      transition: color 0.15s;
+    }
+    nav.topnav a:hover { color: var(--accent); }
+
+    .container {
+      max-width: 1040px;
+      margin: 0 auto;
+      padding: 0 24px;
+    }
+
+    /* Hero Header */
+    section.hero {
+      padding: 64px 0 42px;
+      text-align: center;
+      border-bottom: 1px solid var(--border);
+    }
+    .eyebrow {
+      display: inline-block;
+      font-family: var(--mono);
+      font-size: 12px;
+      letter-spacing: 0.08em;
+      text-transform: uppercase;
+      color: var(--accent);
+      background: var(--accent-soft);
+      border: 1px solid #bfdbfe;
+      padding: 5px 14px;
+      border-radius: 999px;
+      margin-bottom: 22px;
+      font-weight: 600;
+    }
+    h1.paper-title {
+      font-family: var(--serif);
+      font-size: clamp(2.05rem, 4.2vw, 3.15rem);
+      line-height: 1.18;
+      letter-spacing: -0.02em;
+      font-weight: 700;
+      color: var(--ink);
+      max-width: 900px;
+      margin: 0 auto 22px;
+    }
+    .author-line {
+      font-size: 17px;
+      color: var(--ink);
+      font-weight: 600;
+      margin-bottom: 6px;
+    }
+    .author-line a {
+      color: var(--ink);
+      text-decoration: underline;
+      text-decoration-color: var(--border-strong);
+      text-underline-offset: 4px;
+    }
+    .author-meta {
+      font-size: 14px;
+      color: var(--ink-muted);
+      margin-bottom: 28px;
+    }
+    .author-meta code {
+      font-family: var(--mono);
+      font-size: 13px;
+      color: var(--ink-secondary);
+    }
+
+    .cta-row {
+      display: flex;
+      justify-content: center;
+      flex-wrap: wrap;
+      gap: 10px;
+      margin-bottom: 40px;
+    }
+    .btn {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      padding: 10px 18px;
+      border-radius: 9px;
+      font-size: 14px;
+      font-weight: 600;
+      text-decoration: none;
+      border: 1px solid var(--border-strong);
+      background: var(--surface);
+      color: var(--ink);
+      transition: all 0.15s ease;
+      cursor: pointer;
+    }
+    .btn:hover {
+      border-color: var(--ink);
+      transform: translateY(-1px);
+      box-shadow: 0 4px 12px rgba(0, 0, 0, 0.06);
+    }
+    .btn-primary {
+      background: var(--ink);
+      color: #ffffff;
+      border-color: var(--ink);
+    }
+    .btn-primary:hover {
+      background: #292826;
+    }
+
+    /* Headline Metrics Strip */
+    .metrics-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(185px, 1fr));
+      gap: 14px;
+      text-align: left;
+    }
+    .metric-card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 18px 18px;
+    }
+    .metric-val {
+      font-family: var(--serif);
+      font-size: 28px;
+      font-weight: 700;
+      color: var(--ink);
+      line-height: 1.15;
+      margin-bottom: 6px;
+    }
+    .metric-lbl {
+      font-size: 13px;
+      font-weight: 600;
+      color: var(--ink-secondary);
+      margin-bottom: 3px;
+    }
+    .metric-sub {
+      font-size: 12px;
+      color: var(--ink-muted);
+      line-height: 1.45;
+    }
+
+    /* Content Sections */
+    section.block {
+      padding: 52px 0;
+      border-bottom: 1px solid var(--border);
+    }
+    h2.sec-title {
+      font-family: var(--serif);
+      font-size: 28px;
+      font-weight: 700;
+      color: var(--ink);
+      margin-bottom: 10px;
+      letter-spacing: -0.01em;
+    }
+    p.sec-lead {
+      font-size: 16px;
+      color: var(--ink-secondary);
+      margin-bottom: 24px;
+      max-width: 860px;
+    }
+
+    /* Abstract Box */
+    .abstract-card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-left: 4px solid var(--ink);
+      border-radius: 12px;
+      padding: 28px 32px;
+      font-family: var(--serif);
+      font-size: 17px;
+      line-height: 1.76;
+      color: #22211f;
+    }
+
+    /* Video Switcher Card */
+    .media-card {
+      background: #0b1120;
+      border-radius: 16px;
+      padding: 18px;
+      color: #f8fafc;
+      box-shadow: 0 18px 42px rgba(15, 23, 42, 0.16);
+    }
+    .media-tabs {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 10px;
+      margin-bottom: 14px;
+    }
+    .tab-group {
+      display: flex;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+    button.vtab {
+      background: #1e293b;
+      color: #cbd5e1;
+      border: 1px solid #334155;
+      border-radius: 8px;
+      padding: 7px 14px;
+      font-size: 13px;
+      font-weight: 600;
+      cursor: pointer;
+      transition: all 0.15s;
+    }
+    button.vtab:hover { background: #334155; color: #fff; }
+    button.vtab.active {
+      background: #0284c7;
+      border-color: #38bdf8;
+      color: #ffffff;
+    }
+    video.explainer-player {
+      width: 100%;
+      max-height: 580px;
+      border-radius: 10px;
+      background: #070b14;
+      display: block;
+    }
+    .media-caption {
+      margin-top: 12px;
+      font-size: 13px;
+      color: #94a3b8;
+      display: flex;
+      justify-content: space-between;
+      flex-wrap: wrap;
+      gap: 8px;
+    }
+    .media-caption a { color: #38bdf8; text-decoration: none; font-weight: 600; }
+
+    /* Interactive Whiteboard Embed */
+    .whiteboard-frame-wrap {
+      width: 100%;
+      border-radius: 16px;
+      overflow: hidden;
+      border: 1px solid #1e293b;
+      background: #070b14;
+      box-shadow: 0 16px 38px rgba(15, 23, 42, 0.14);
+    }
+    iframe.whiteboard-iframe {
+      width: 100%;
+      height: 680px;
+      border: none;
+      display: block;
+    }
+
+    /* Figures & Pillars */
+    .figure-card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      padding: 22px;
+      margin-bottom: 24px;
+    }
+    .figure-card img {
+      width: 100%;
+      height: auto;
+      display: block;
+      border-radius: 6px;
+    }
+    .fig-cap {
+      margin-top: 14px;
+      font-size: 13.5px;
+      color: var(--ink-secondary);
+      line-height: 1.58;
+      border-top: 1px solid var(--border);
+      padding-top: 12px;
+    }
+    .fig-cap strong { color: var(--ink); }
+
+    .pillars-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(290px, 1fr));
+      gap: 16px;
+      margin-top: 22px;
+    }
+    .pillar {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 22px;
+    }
+    .pillar h3 {
+      font-size: 16.5px;
+      font-weight: 700;
+      margin-bottom: 8px;
+      color: var(--ink);
+    }
+    .pillar p {
+      font-size: 14px;
+      color: var(--ink-secondary);
+      line-height: 1.6;
+    }
+
+    .two-col-figs {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(440px, 1fr));
+      gap: 20px;
+    }
+
+    /* Benchmark Table */
+    .table-wrap {
+      overflow-x: auto;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      margin-bottom: 26px;
+    }
+    table.bench-table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 13.8px;
+      text-align: left;
+    }
+    table.bench-table th {
+      background: var(--surface-alt);
+      color: var(--ink);
+      font-weight: 700;
+      padding: 13px 16px;
+      border-bottom: 1px solid var(--border-strong);
+      white-space: nowrap;
+    }
+    table.bench-table td {
+      padding: 12px 16px;
+      border-bottom: 1px solid var(--border);
+      color: var(--ink-secondary);
+    }
+    table.bench-table tr:last-child td { border-bottom: none; }
+    table.bench-table td.win {
+      color: var(--emerald);
+      font-weight: 700;
+    }
+    table.bench-table code {
+      font-family: var(--mono);
+      font-size: 12.5px;
+      background: var(--surface-alt);
+      padding: 2px 6px;
+      border-radius: 4px;
+      color: var(--ink);
+    }
+
+    /* Inline PDF Viewer */
+    .pdf-frame {
+      width: 100%;
+      height: 780px;
+      border: 1px solid var(--border-strong);
+      border-radius: 12px;
+      background: #525659;
+    }
+
+    /* BibTeX Block */
+    .bib-wrap {
+      position: relative;
+      background: #141413;
+      color: #f8fafc;
+      border-radius: 12px;
+      padding: 22px 24px;
+      font-family: var(--mono);
+      font-size: 13px;
+      line-height: 1.62;
+      overflow-x: auto;
+    }
+    button.copy-btn {
+      position: absolute;
+      top: 14px;
+      right: 14px;
+      background: #292826;
+      color: #f8fafc;
+      border: 1px solid #474540;
+      border-radius: 7px;
+      padding: 6px 12px;
+      font-size: 12px;
+      font-weight: 600;
+      cursor: pointer;
+    }
+    button.copy-btn:hover { background: #3b3935; }
+
+    footer {
+      padding: 40px 0 56px;
+      text-align: center;
+      font-size: 13.5px;
+      color: var(--ink-muted);
+    }
+    footer a { color: var(--ink-secondary); }
+
+    @media (max-width: 680px) {
+      .two-col-figs { grid-template-columns: 1fr; }
+      iframe.whiteboard-iframe { height: 520px; }
+      .abstract-card { padding: 20px; font-size: 15.5px; }
+    }
+  </style>
+</head>
+<body>
+
+  <header class="topbar">
+    <div class="topbar-inner">
+      <a href="#" class="brand">
+        <span class="brand-dot"></span>
+        <span>OpenWebSkydive · Full-Duplex Agents</span>
+      </a>
+      <nav class="topnav">
+        <a href="#video-explainer">Video</a>
+        <a href="#interactive-whiteboard">Interactive Trace</a>
+        <a href="#architecture">Architecture</a>
+        <a href="#benchmarks">Benchmarks</a>
+        <a href="#paper-pdf">Paper PDF</a>
+        <a href="#bibtex">BibTeX</a>
+        <a href="https://github.com/zkcpku/OpenWebSkydive" target="_blank" rel="noopener">GitHub ↗</a>
+      </nav>
+    </div>
+  </header>
+
+  <main class="container">
+    <!-- HERO -->
+    <section class="hero">
+      <div class="eyebrow">Technical Report · Open-Source Systems &amp; Formal Verification</div>
+      <h1 class="paper-title">Full-Duplex Agents: Rethinking the Agent Harness from Turns to Streams</h1>
+      <div class="author-line">
+        <a href="https://zkcpku.github.io/" target="_blank" rel="noopener">Kechi Zhang</a><sup>*</sup>
+      </div>
+      <div class="author-meta">
+        <code>zhangkechi@pku.edu.cn</code> &nbsp;·&nbsp;
+        <a href="https://orcid.org/0000-0002-3290-0244" target="_blank" rel="noopener" style="color:inherit;">ORCID 0000-0002-3290-0244</a> &nbsp;·&nbsp;
+        <span><sup>*</sup>Independent research project built in spare time on personal hardware</span>
+      </div>
+
+      <div class="cta-row">
+        <a class="btn btn-primary" href="./paper.pdf" target="_blank" rel="noopener">📄 Read Paper PDF (29 Pages)</a>
+        <a class="btn" href="https://github.com/zkcpku/OpenWebSkydive" target="_blank" rel="noopener">💻 GitHub Repository (Rust · TS · Python · AnTT)</a>
+        <a class="btn" href="#video-explainer">🎬 53s Narrated Architecture Video</a>
+        <a class="btn" href="./assets/architecture-explainer.html" target="_blank" rel="noopener">🧭 Fullscreen 7-Stage Whiteboard</a>
+        <a class="btn" href="#bibtex">📋 Cite / BibTeX</a>
+      </div>
+
+      <div class="metrics-grid">
+        <div class="metric-card">
+          <div class="metric-val">165 ms</div>
+          <div class="metric-lbl">Warm Same-Page P50 TTFT</div>
+          <div class="metric-sub">Matches ~200 ms human conversational turn gap (vs. 3,463 ms turn-locked; 8.0–9.2× faster dispatch).</div>
+        </div>
+        <div class="metric-card">
+          <div class="metric-val">+50–68 pp</div>
+          <div class="metric-lbl">Live Streaming Completion</div>
+          <div class="metric-sub">97% vs. 47% on News; 90% vs. 33% bilingual multi-site; 88% vs. 20% at 0.24 s non-stop cadence.</div>
+        </div>
+        <div class="metric-card">
+          <div class="metric-val">-79.9%</div>
+          <div class="metric-lbl">Output Token Serialization</div>
+          <div class="metric-sub">11.8 BPE tokens/action single-line DSL (vs. 58.7 OpenAI JSON), parsed at 6.64M lines/s in Rust.</div>
+        </div>
+        <div class="metric-card">
+          <div class="metric-val">22 / 22</div>
+          <div class="metric-lbl">AnTT Verified Theorems</div>
+          <div class="metric-sub">71 declarations, 0 axioms across causal epoch preemption, 0x0F safety allowlists &amp; LIFO hot-reload.</div>
+        </div>
+        <div class="metric-card">
+          <div class="metric-val">1,802</div>
+          <div class="metric-lbl">Full-Split Community Tasks</div>
+          <div class="metric-sub">100% splits of FDB-v3 (100 WAVs, 86.8% F1), ScreenSpot-Pro (1,581), REAL v2 (121) &amp; 60fps Dino.</div>
+        </div>
+      </div>
+    </section>
+
+    <!-- NARRATED EXPLAINER VIDEO -->
+    <section id="video-explainer" class="block">
+      <h2 class="sec-title">Narrated Codebase Architecture Video</h2>
+      <p class="sec-lead">
+        Rendered deterministically from our codebase via <code>window.seek(t)</code> locked to millisecond narration timestamps — tracing a live spoken co-browsing and mid-countdown barge-in session across all 7 runtime modules.
+      </p>
+      <div class="media-card">
+        <div class="media-tabs">
+          <div class="tab-group">
+            <button id="vtab-en" class="vtab active" onclick="switchVideo('en')">🔊 English Narration (53s · 1080p)</button>
+            <button id="vtab-zh" class="vtab" onclick="switchVideo('zh')">🔊 中文有声架构拆解 (54s · 1080p)</button>
+            <button id="vtab-cam" class="vtab" onclick="switchVideo('cam')">📱 Live Camera Local 4B Demo (38s)</button>
+          </div>
+          <span style="font-family:var(--mono);font-size:12px;color:#94a3b8;">Unmute speaker for audio narration</span>
+        </div>
+        <video id="main-video" class="explainer-player" controls preload="metadata" playsinline poster="./assets/architecture-explainer-poster.jpg">
+          <source id="main-video-src" src="./assets/architecture-explainer-en.mp4" type="video/mp4" />
+        </video>
+        <div class="media-caption">
+          <span id="video-desc">Tracing <code>mlx-omni-realtime-server.py</code> → <code>timeline.ts</code> → <code>dsl_parser.rs</code> → <code>plugins.rs</code> → <code>duplex-agent.ts</code> → <code>kernel.rs</code> → <code>Concurrency.antt</code>.</span>
+          <span>
+            <a href="./assets/architecture-explainer-en.mp4" download>Download EN MP4</a> ·
+            <a href="./assets/architecture-explainer-zh.mp4" download>下载中文 MP4</a>
+          </span>
+        </div>
+      </div>
+    </section>
+
+    <!-- ABSTRACT -->
+    <section class="block">
+      <h2 class="sec-title">Abstract</h2>
+      <div class="abstract-card" style="margin-top:16px;">
+        Multimodal foundation models are shifting from discrete turn-taking chat systems toward continuous full-duplex streams, where live video perception and uninterrupted user speech overlap with real-time browser actions. However, existing agent harnesses remain built around a blocking request-response <code>while</code> loop: verbose JSON tool calls, synchronous plugin hooks, and slow tool waits stall token generation, while mid-session screenshot insertions evict cached attention prefixes and spoken corrections cannot cancel actions already in flight. <strong>In full-duplex agents, real-time responsiveness becomes the foremost priority of the harness — tool execution and plugin hooks must never drag down the streaming model.</strong> We rethink the agent harness from discrete turns to continuous streams and implement a non-blocking runtime across Rust, TypeScript, and Python, with 22 core safety invariants formally verified in Anthropic’s Rattle and AnTT cubical proof assistant. Fast UI actions (&lt;1 ms clicks and visual highlights) execute inline on the live stream, whereas slow operations (5 s user confirmation gates and background file writes) run asynchronously off-loop and inject only actionable state-change receipts back into the stream. Meanwhile, a monotonic integer <code>epoch</code> lets user interruptions cancel in-flight work immediately while keeping conversation history append-only so the model’s prefix KV cache stays warm during ongoing speech.
+      </div>
+    </section>
+
+    <!-- INTERACTIVE 7-STAGE WHITEBOARD -->
+    <section id="interactive-whiteboard" class="block">
+      <h2 class="sec-title">Interactive 7-Stage Codebase State-Machine Explorer</h2>
+      <p class="sec-lead">
+        Click any of the <strong>7 pipeline stages</strong> along the bottom (or drag the timeline / toggle <code>中文视图</code> and <code>English</code>) to inspect the exact source code and live intermediate struct transformations at each step.
+      </p>
+      <div class="whiteboard-frame-wrap">
+        <iframe class="whiteboard-iframe" src="./assets/architecture-explainer.html" title="OpenWebSkydive Interactive 7-Stage Architecture Whiteboard" loading="lazy"></iframe>
+      </div>
+    </section>
+
+    <!-- CORE ARCHITECTURE -->
+    <section id="architecture" class="block">
+      <h2 class="sec-title">Rethinking the Agent Loop: From Blocking Turns to Dual-Speed Streams</h2>
+      <p class="sec-lead">
+        Instead of locking token generation behind synchronous tool calls and between-turn middleware, our harness separates multimodal I/O, inline sub-millisecond UI primitives, and detached background tasks coordinated by a single monotonic integer <code>epoch</code>.
+      </p>
+
+      <div class="figure-card">
+        <img src="./paper-figures/fig1_paradigm_overview.png" alt="Figure 1: Turn-Based vs. Full-Duplex Agent Loop and Flame-Chart Stages" />
+        <div class="fig-cap">
+          <strong>Figure 1: Agent loop architecture and matching execution flame-chart stages.</strong>
+          <strong>(a,c)</strong> Turn-based harnesses stall model decoding on blocking tool waits, block mid-turn spoken interruption (<em>“Stop!”</em>), and force cold screenshot re-prefills.
+          <strong>(b,d)</strong> Our full-duplex stream harness streams live video and speech into warm-KV decoding, executes fast UI primitives inline (&lt;1 ms), and detaches slow 5 s confirmation gates and file writes asynchronously with instant <code>epoch++</code> cancellation.
+        </div>
+      </div>
+
+      <div class="pillars-grid">
+        <div class="pillar">
+          <h3>① Dual-Speed Tool Split &amp; Nav Fence</h3>
+          <p>Pointer primitives (<code>click</code>, Shadow DOM <code>box</code>) run inline in &lt;1 ms with post-navigation coordinate fencing (<code>awaiting_fresh_frame</code>). Slow 5 s confirmation rings and VFS writes detach off-loop tagged with <code>src_epoch</code> and inject only state-changing receipts.</p>
+        </div>
+        <div class="pillar">
+          <h3>② Append-Only Prefix KV &amp; <code>epoch++</code></h3>
+          <p><code>TimelineLedger</code> separates append-only text history <code>H_clean</code> from the single transient viewport frame <code>τ_k</code>. Spoken self-repairs append <code>[superseded@eN]</code> rather than mutating history, preserving 100% GPU prefix-KV cache hits.</p>
+        </div>
+        <div class="pillar">
+          <h3>③ 12.5 µs Fail-Closed Guards &amp; <code>0x0F</code></h3>
+          <p><code>pi.on("before_action")</code> forbids <code>async await</code> stalls, rewriting destructive clicks into 5 s voice-cancellable countdowns in 12.5 µs while reserving bits <code>0x0F</code> (<code>confirm</code>, <code>stop</code>, <code>idle</code>, <code>release</code>) as an uncheatable safety allowlist.</p>
+        </div>
+      </div>
+    </section>
+
+    <!-- BENCHMARKS & RESULTS -->
+    <section id="benchmarks" class="block">
+      <h2 class="sec-title">Evaluation on Apple Mac mini (M4 Pro, 64 GB Unified Memory)</h2>
+      <p class="sec-lead">
+        All local experiments run serialized on a single consumer M4 Pro Mac mini (<code>loadavg 2.28–3.70</code>, ≤ 6.89 GB active Metal GPU memory) with strict feature parity, identical 4-bit quantized weights (<code>MiniCPM-o-4.5</code> 8.7B &amp; <code>Qwen3-VL-4B</code>), identical plugins, and system-prompt KV caching enabled on all baselines.
+      </p>
+
+      <div class="table-wrap">
+        <table class="bench-table">
+          <thead>
+            <tr>
+              <th>Benchmark Suite &amp; Scale</th>
+              <th>Model</th>
+              <th>Turn-Locked (+Sys-KV) / Official Baseline</th>
+              <th>Full-Duplex Stream (Ours)</th>
+              <th>Latency &amp; Token Gain</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td><code>TencentNews-Stream-20</code> (20 × 62s streams, 100 CPs)</td>
+              <td>MiniCPM-o-4.5 (8.7B)</td>
+              <td>47.0% (3,463 ms P50 TTFT)</td>
+              <td class="win">97.0% (+50.0 pp · 17/20 flawless)</td>
+              <td><strong>165 ms</strong> warm P50 · <strong>8.0×</strong> faster · <strong>-79.9%</strong> tok</td>
+            </tr>
+            <tr>
+              <td><code>TencentNews-Stream-20</code> ( Lightweight 4B Scaling)</td>
+              <td>Qwen3-VL-4B (4.0B)</td>
+              <td>47.0% (Turn-Locked Parity)</td>
+              <td class="win">87.0% (26/26 negations/aborts)</td>
+              <td><strong>174 ms</strong> all-clause P50 · <strong>9.2×</strong> faster</td>
+            </tr>
+            <tr>
+              <td><code>Continuous-Cadence</code> (0.24 s breath gaps, 89% speech duty)</td>
+              <td>MiniCPM-o-4.5 (8.7B)</td>
+              <td>20.0% (5/25, merges 12 clauses)</td>
+              <td class="win">88.0% (22/25 · +68.0 pp · 4.4×)</td>
+              <td><strong>328 ms</strong> P50 under overlapped execution</td>
+            </tr>
+            <tr>
+              <td><code>MultiSite-Bilingual-14</code> (EN/ZH shop &amp; issues + echo, 70 CPs)</td>
+              <td>MiniCPM-o-4.5 (8.7B)</td>
+              <td>32.9% (23/70 · 3,032 ms P50)</td>
+              <td class="win">90.0% (63/70 · +57.1 pp · 0 unsafe)</td>
+              <td><strong>261 ms</strong> P50 TTFT (<strong>11.6×</strong> faster)</td>
+            </tr>
+            <tr>
+              <td><code>Full-Duplex-Bench-v3</code> (Full 100 human disfluent WAVs)</td>
+              <td>MiniCPM-o-4.5 (8.7B)</td>
+              <td>41.0% Official Cascaded / 45.0% GPT-4o</td>
+              <td class="win">50.0% Pass · 86.8% Tool F1</td>
+              <td><strong>1,017 ms</strong> P50 (<strong>2.1–2.3×</strong> faster · 0% steals)</td>
+            </tr>
+            <tr>
+              <td><code>ScreenSpot-Pro</code> (Full 1,581 desktop tasks across 26 apps)</td>
+              <td>Qwen3-VL-4B (4.0B)</td>
+              <td>19.9% strict / 28.9% 12px (5-step Turn)</td>
+              <td class="win">21.4% strict / 32.4% 12px (beats 7B Atlas)</td>
+              <td><strong>1,906 ms</strong> P50 (<strong>-28.4%</strong> vs official · <strong>-72.5%</strong> tok)</td>
+            </tr>
+            <tr>
+              <td><code>REAL Bench v2</code> (Full 121 deterministic React/Next.js tasks)</td>
+              <td>Qwen3-VL-4B (4.0B)</td>
+              <td>3.3% Official BrowserGym DemoAgent</td>
+              <td class="win">5.8% (1.75× DemoAgent · 2.2× 32B VLM)</td>
+              <td><strong>-37.4%</strong> step latency · <strong>-73.7%</strong> output tokens</td>
+            </tr>
+            <tr>
+              <td><code>Chrome Dino 60 fps</code> (Unpaused pure-visual reflex, 0 JS state)</td>
+              <td>Qwen3-VL-4B (4.0B)</td>
+              <td>HI 31 (0.2 obstacles cleared, 722 ms)</td>
+              <td class="win">HI 58 (1.6 obstacles cleared · 8.0×)</td>
+              <td><strong>229 ms</strong> loop latency (<strong>3.1×</strong> faster · <strong>-90.6%</strong> tok)</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+
+      <div class="figure-card">
+        <img src="./paper-figures/fig_cadence_stress.png" alt="Figure 6: Continuous Back-to-Back Command Cadence Stress Test" loading="lazy" />
+        <div class="fig-cap">
+          <strong>Continuous Back-to-Back Command Cadence Sweep (3.50 s → 0.24 s breath gaps, 89% active speech duty cycle).</strong>
+          Once inter-clause breath pauses cross below the 720 ms turn-end VAD threshold, <em>Turn-Locked (Parity + Sys-KV)</em> merges all 12 spoken clauses and collapses from 84% to 20%, whereas our full-duplex loop sustains <strong>88.0% (+68.0 pp, 4.4×)</strong> at 328 ms median TTFT.
+        </div>
+      </div>
+
+      <div class="two-col-figs">
+        <div class="figure-card" style="margin-bottom:0;">
+          <img src="./paper-figures/fig2_ttft_and_tokens.png" alt="Figure 2: All-Clause TTFT and Token Savings" loading="lazy" />
+          <div class="fig-cap">
+            <strong>Human-Speed Latency &amp; Serialization Cost:</strong> 165 ms warm P50 TTFT (111 ms min) across 192 clauses and 79.9% fewer BPE tokens than OpenAI tool JSON.
+          </div>
+        </div>
+        <div class="figure-card" style="margin-bottom:0;">
+          <img src="./paper-figures/fig_accel_and_scaling.png" alt="Figure 3: Five-Stage Acceleration and Model Scaling" loading="lazy" />
+          <div class="fig-cap">
+            <strong>Critical-Path Serving Ablation &amp; Scaling:</strong> Wired Metal weights, fused audio suffixes, token-0 priority, and 80 ms pause pre-encoding reach 112 ms (8.7B) and 86 ms (4B) warm TTFT.
+          </div>
+        </div>
+      </div>
+
+      <div class="figure-card" style="margin-top:20px;margin-bottom:0;">
+        <img src="./paper-figures/fig_external_and_dino.png" alt="Figure 7: Community Benchmarks and Unpaused 60fps Chrome Dino" loading="lazy" />
+        <div class="fig-cap">
+          <strong>Full-Split Public Benchmarks &amp; 60.0 fps Pure-Visual Chrome Dino:</strong> Outperforming official <code>CascadedVoiceAgent</code> and cloud <code>Whisper+GPT-4o</code> on all 100 <code>Full-Duplex-Bench-v3</code> recordings, evaluating 100% splits of <code>ScreenSpot-Pro (1,581)</code> and <code>REAL Bench v2 (121)</code>, and clearing 8.0× more obstacles on unpaused 60 fps <code>chrome://dino</code>.
+        </div>
+      </div>
+    </section>
+
+    <!-- INLINE PAPER PDF -->
+    <section id="paper-pdf" class="block">
+      <h2 class="sec-title">Full Technical Paper (29 Pages, with Formal Proofs &amp; All 20 Episode Flame Charts)</h2>
+      <p class="sec-lead">
+        Read the complete manuscript inline below, or <a href="./paper.pdf" target="_blank" rel="noopener" style="color:var(--accent);font-weight:600;">open / download <code>paper.pdf</code> (1.6 MB) in a new tab</a>.
+      </p>
+      <object class="pdf-frame" data="./paper.pdf#view=FitH" type="application/pdf">
+        <p style="padding:24px;color:#fff;">
+          Your browser does not support inline PDF embedding.
+          <a href="./paper.pdf" style="color:#93c5fd;">Click here to view or download paper.pdf directly.</a>
+        </p>
+      </object>
+    </section>
+
+    <!-- BIBTEX -->
+    <section id="bibtex" class="block" style="border-bottom:none;">
+      <h2 class="sec-title">Citation (BibTeX)</h2>
+      <p class="sec-lead">
+        If you build upon our full-duplex agent harness, cross-language runtimes, AnTT formalization, or frozen streaming benchmarks, please cite:
+      </p>
+      <div class="bib-wrap">
+        <button id="copy-bib-btn" class="copy-btn" onclick="copyBibtex()">📋 Copy BibTeX</button>
+<pre id="bibtex-code">@techreport{zhang2026fullduplex,
+  title       = {Full-Duplex Agents: Rethinking the Agent Harness from Turns to Streams},
+  author      = {Kechi Zhang},
+  year        = {2026},
+  month       = dec,
+  institution = {OpenWebSkydive Open-Source Research},
+  url         = {https://zkcpku.github.io/OpenWebSkydive/},
+  note        = {Code, AnTT proofs, and benchmarks: \url{https://github.com/zkcpku/OpenWebSkydive}}
+}</pre>
+      </div>
+    </section>
+  </main>
+
+  <footer>
+    <div class="container">
+      OpenWebSkydive is released under the <a href="https://github.com/zkcpku/OpenWebSkydive/blob/main/LICENSE">MIT License</a> ·
+      <a href="https://github.com/zkcpku/OpenWebSkydive">GitHub Repository</a> ·
+      <a href="./paper.pdf">Paper PDF</a> ·
+      <a href="./assets/architecture-explainer.html">Interactive 7-Stage Whiteboard</a>
+    </div>
+  </footer>
+
+  <script>
+    const VIDEO_SOURCES = {
+      en: {
+        src: "./assets/architecture-explainer-en.mp4",
+        desc: "English Narration (53s): Tracing mlx-omni-realtime-server.py → timeline.ts → dsl_parser.rs → plugins.rs → duplex-agent.ts → kernel.rs → Concurrency.antt."
+      },
+      zh: {
+        src: "./assets/architecture-explainer-zh.mp4",
+        desc: "中文有声架构拆解 (54s)：逐帧追踪真实连续语音共览与中途打断指令在 7 个核心源码模块中的实时数据结构变换。"
+      },
+      cam: {
+        src: "./assets/real-shoot-38s.mp4",
+        desc: "Live Camera Shoot (38s): Local 4-bit Qwen3-VL-4B + SenseVoiceSmall running on Apple Silicon Mac co-browsing Xiaohongshu by voice."
+      }
+    };
+
+    function switchVideo(key) {
+      const v = document.getElementById("main-video");
+      const s = document.getElementById("main-video-src");
+      const d = document.getElementById("video-desc");
+      ["en", "zh", "cam"].forEach((k) => {
+        document.getElementById("vtab-" + k).classList.toggle("active", k === key);
+      });
+      s.src = VIDEO_SOURCES[key].src;
+      d.textContent = VIDEO_SOURCES[key].desc;
+      v.load();
+      v.play().catch(() => {});
+    }
+
+    function copyBibtex() {
+      const txt = document.getElementById("bibtex-code").innerText;
+      navigator.clipboard.writeText(txt).then(() => {
+        const btn = document.getElementById("copy-bib-btn");
+        btn.textContent = "✓ Copied!";
+        setTimeout(() => { btn.textContent = "📋 Copy BibTeX"; }, 2000);
+      });
+    }
+  </script>
+</body>
+</html>
