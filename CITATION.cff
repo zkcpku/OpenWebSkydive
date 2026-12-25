@@ -1,0 +1,33 @@
+cff-version: 1.2.0
+title: "OpenWebSkydive: Full-Duplex Stream Agent Harness"
+message: "If you use OpenWebSkydive, our frozen streaming benchmarks, or the verified full-duplex harness in your research, please cite the following paper."
+type: software
+authors:
+  - family-names: "Zhang"
+    given-names: "Kechi"
+    email: "zhangkechi@pku.edu.cn"
+    orcid: "https://orcid.org/0000-0002-3290-0244"
+repository-code: "https://github.com/zkcpku/OpenWebSkydive"
+url: "https://zkcpku.github.io/OpenWebSkydive/"
+license: MIT
+version: "0.2.0"
+date-released: "2026-12-25"
+keywords:
+  - full-duplex-agents
+  - agent-harness
+  - multimodal-llm
+  - browser-agent
+  - streaming-systems
+  - formal-verification
+preferred-citation:
+  type: report
+  title: "Full-Duplex Agents: Rethinking the Agent Harness from Turns to Streams"
+  authors:
+    - family-names: "Zhang"
+      given-names: "Kechi"
+      email: "zhangkechi@pku.edu.cn"
+      orcid: "https://orcid.org/0000-0002-3290-0244"
+  year: 2026
+  month: 12
+  url: "https://zkcpku.github.io/OpenWebSkydive/"
+  notes: "OpenWebSkydive Technical Report (29 pages, with AnTT/Rattle formal proofs and full-split benchmarks)"

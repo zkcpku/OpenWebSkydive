@@ -1,0 +1,39 @@
+{
+  "upload_type": "publication",
+  "publication_type": "preprint",
+  "title": "Full-Duplex Agents: Rethinking the Agent Harness from Turns to Streams",
+  "creators": [
+    {
+      "name": "Zhang, Kechi",
+      "orcid": "0000-0002-3290-0244"
+    }
+  ],
+  "description": "<p>Multimodal foundation models are shifting from discrete turn-taking chat systems toward continuous full-duplex streams, where live video perception and uninterrupted user speech overlap with real-time browser actions. However, existing agent harnesses remain built around a blocking request-response loop: verbose JSON tool calls, synchronous plugin hooks, and slow tool waits stall token generation, while mid-session screenshot insertions evict cached attention prefixes and spoken corrections cannot cancel actions already in flight. In full-duplex agents, real-time responsiveness becomes the foremost priority of the harness: tool execution and plugin hooks must never drag down the streaming model.</p><p>We rethink the agent harness from discrete turns to continuous streams across Rust, TypeScript, and Python, with 22 core safety invariants formally verified in Anthropic's Rattle and AnTT cubical proof assistant. Fast UI actions (&lt;1 ms clicks and visual highlights) execute inline on the live stream, whereas slow operations (5 s confirmation gates and background file writes) detach asynchronously off-loop and return only actionable state-change receipts. A monotonic integer epoch cancels superseded work immediately on user barge-in while keeping conversation history append-only so GPU prefix KV caches stay warm during ongoing speech.</p><p>Evaluated locally on an Apple Mac mini (M4 Pro, 64 GB) across 8.7B omni-modal and 4B vision-language models over 34 Mandarin and English spoken streams (170 checkpoints), a 4-tier continuous cadence stress sweep (89% active speech duty cycle at 0.24 s breath gaps), the full splits of Full-Duplex-Bench-v3 (100 human disfluent recordings), ScreenSpot-Pro (1,581 desktop tasks), and REAL Bench v2 (121 web tasks), plus unpaused 60 fps Chrome Dino, our streaming harness lifts completion by +50.0 to +68.0 percentage points over a feature-matched, prefix-cached turn-locked baseline at 165 ms warm median TTFT while cutting output token cost by 79.9%.</p><p>Project Page &amp; Paper PDF: <a href=\"https://zkcpku.github.io/OpenWebSkydive/\">https://zkcpku.github.io/OpenWebSkydive/</a><br/>Source Code, Proofs &amp; Benchmarks: <a href=\"https://github.com/zkcpku/OpenWebSkydive\">https://github.com/zkcpku/OpenWebSkydive</a></p>",
+  "access_right": "open",
+  "license": "cc-by-4.0",
+  "keywords": [
+    "Full-Duplex Agents",
+    "Agent Harness",
+    "Multimodal Large Language Models",
+    "Streaming Systems",
+    "Browser Agents",
+    "GUI Grounding",
+    "Formal Verification",
+    "Software Engineering",
+    "Human-Computer Interaction"
+  ],
+  "related_identifiers": [
+    {
+      "identifier": "https://github.com/zkcpku/OpenWebSkydive",
+      "relation": "isSupplementedBy",
+      "resource_type": "software"
+    },
+    {
+      "identifier": "https://zkcpku.github.io/OpenWebSkydive/paper.pdf",
+      "relation": "isIdenticalTo",
+      "resource_type": "publication-preprint"
+    }
+  ],
+  "version": "0.2.0",
+  "language": "eng"
+}

@@ -5,13 +5,14 @@
 ### Local 4B Multimodal Full-Duplex Voice Browser Agent (Chrome MV3 + SDK + MCP)
 
 [![CI](https://github.com/zkcpku/OpenWebSkydive/actions/workflows/ci.yml/badge.svg)](https://github.com/zkcpku/OpenWebSkydive/actions/workflows/ci.yml)
-[![Paper PDF](https://img.shields.io/badge/Paper-PDF_(30_Pages)-b31b1b.svg)](./paper/main.pdf)
+[![Project Page](https://img.shields.io/badge/Project_Page-zkcpku.github.io-2563eb.svg)](https://zkcpku.github.io/OpenWebSkydive/)
+[![Paper PDF](https://img.shields.io/badge/Paper-PDF_(29_Pages)-b31b1b.svg)](./paper/main.pdf)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](./LICENSE)
 [![Local Model](https://img.shields.io/badge/Local_Model-Qwen_4B_(~3.2GB_RAM)-10b981.svg)](#one-command-local-quickstart)
 [![Node](https://img.shields.io/badge/Node.js-%3E%3D20-339933.svg)](./package.json)
 [![Chrome MV3](https://img.shields.io/badge/Chrome-Manifest_V3-4285F4.svg)](./packages/chrome-extension/manifest.json)
 
-**[简体中文](./README.md) | [English](./README.en.md) | [📄 Paper PDF (`paper/main.pdf`)](./paper/main.pdf)**
+**[简体中文](./README.md) | [English](./README.en.md) | [🌐 Project Page](https://zkcpku.github.io/OpenWebSkydive/) | [📄 Paper PDF](./paper/main.pdf)**
 
 </div>
 
