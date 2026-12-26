@@ -29,5 +29,6 @@ preferred-citation:
       orcid: "https://orcid.org/0000-0002-3290-0244"
   year: 2026
   month: 12
-  url: "https://zkcpku.github.io/OpenWebSkydive/"
-  notes: "OpenWebSkydive Technical Report (29 pages, with AnTT/Rattle formal proofs and full-split benchmarks)"
+  doi: "10.5281/zenodo.25646982"
+  url: "https://doi.org/10.5281/zenodo.25646982"
+  notes: "OpenWebSkydive Preprint / Technical Report (29 pages, with AnTT/Rattle formal proofs and full-split benchmarks)"

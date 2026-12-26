@@ -5,6 +5,7 @@
 ### Local 4B Multimodal Full-Duplex Voice Browser Agent (Chrome MV3 + SDK + MCP)
 
 [![CI](https://github.com/zkcpku/OpenWebSkydive/actions/workflows/ci.yml/badge.svg)](https://github.com/zkcpku/OpenWebSkydive/actions/workflows/ci.yml)
+[![DOI](https://zenodo.org/badge/DOI/10.5281/zenodo.25646982.svg)](https://doi.org/10.5281/zenodo.25646982)
 [![Project Page](https://img.shields.io/badge/Project_Page-zkcpku.github.io-2563eb.svg)](https://zkcpku.github.io/OpenWebSkydive/)
 [![Paper PDF](https://img.shields.io/badge/Paper-PDF_(29_Pages)-b31b1b.svg)](./paper/main.pdf)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](./LICENSE)
@@ -24,6 +25,7 @@ OpenAI Skydive demonstrated full-duplex voice + screen co-browsing, but currentl
 
 > **📄 Technical Paper & Formal Proofs**
 > - **Title**: *Full-Duplex Agents: Rethinking the Agent Harness from Turns to Streams* (Kechi Zhang, `cs.SE` / `cs.AI`)
+> - **Official Citable DOI (CERN Zenodo Preprint)**: **[`10.5281/zenodo.25646982`](https://doi.org/10.5281/zenodo.25646982)**
 > - **Read / Download PDF**: **[`paper/main.pdf`](./paper/main.pdf)** (30 pages: dual-speed stream harness architecture, Rattle/AnTT formal safety proofs, full-split community & live evaluations, and all 20 full-episode 60s+ real-machine flame charts)
 > - **LaTeX Source & Bundle**: [`paper/main.tex`](./paper/main.tex) · [`paper/arxiv_submission.tar.gz`](./paper/arxiv_submission.tar.gz)
 

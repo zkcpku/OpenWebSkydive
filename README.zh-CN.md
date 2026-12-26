@@ -5,6 +5,7 @@
 ### 基于本地 4B 多模态模型的全双工语音浏览器助手（Chrome MV3 + SDK + MCP）
 
 [![CI](https://github.com/zkcpku/OpenWebSkydive/actions/workflows/ci.yml/badge.svg)](https://github.com/zkcpku/OpenWebSkydive/actions/workflows/ci.yml)
+[![DOI](https://zenodo.org/badge/DOI/10.5281/zenodo.25646982.svg)](https://doi.org/10.5281/zenodo.25646982)
 [![Project Page](https://img.shields.io/badge/Project_Page-zkcpku.github.io-2563eb.svg)](https://zkcpku.github.io/OpenWebSkydive/)
 [![Paper PDF](https://img.shields.io/badge/Paper-PDF_(29_Pages)-b31b1b.svg)](./paper/main.pdf)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](./LICENSE)
@@ -24,6 +25,7 @@ OpenAI Skydive 展示了「实时语音 + 屏幕理解 + 键鼠操控」的全�
 
 > **📄 技术论文与形式化验证（Technical Paper）**
 > - **论文标题**：*Full-Duplex Agents: Rethinking the Agent Harness from Turns to Streams*（Kechi Zhang, `cs.SE` / `cs.AI`）
+> - **正式引用 DOI（CERN Zenodo Preprint）**：**[`10.5281/zenodo.25646982`](https://doi.org/10.5281/zenodo.25646982)**
 > - **在线阅读 / 下载 PDF**：**[`paper/main.pdf`](./paper/main.pdf)**（完整 30 页：含双速流式 Harness 架构、Rattle/AnTT 核心安全不变量证明、社区全集与实机基准评测，以及 20 集 60s+ 实机时序火焰图）
 > - **源码与构建包**：[`paper/main.tex`](./paper/main.tex) · [`paper/arxiv_submission.tar.gz`](./paper/arxiv_submission.tar.gz)
 
